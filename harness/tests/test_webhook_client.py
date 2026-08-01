@@ -15,6 +15,11 @@ def test_build_webhook_payload_contains_required_fields() -> None:
     assert payload["occurred_at"].endswith("Z")
 
 
+def test_build_webhook_payload_allows_custom_algorithm() -> None:
+    payload = build_webhook_payload("/tmp/x.zip", "abc", checksum_algorithm="MD5")
+    assert payload["feed"]["checksum_algorithm"] == "MD5"
+
+
 @respx.mock
 async def test_post_feed_arrived_sends_bearer_and_payload() -> None:
     route = respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(

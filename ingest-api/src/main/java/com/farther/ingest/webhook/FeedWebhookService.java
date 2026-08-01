@@ -1,5 +1,7 @@
 package com.farther.ingest.webhook;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -10,15 +12,45 @@ public class FeedWebhookService {
     private static final Logger log = LoggerFactory.getLogger(FeedWebhookService.class);
 
     public FeedArrivedResponse accept(FeedArrivedRequest request) {
+        Path absolutePath = Path.of(request.feed().absolutePath()).normalize();
+        if (!Files.isRegularFile(absolutePath)) {
+            log.warn(
+                    "Rejected feed webhook eventId={} reason=file_missing absolutePath={}",
+                    request.eventId(),
+                    absolutePath);
+            throw new FeedFileNotFoundException(request.eventId(), absolutePath);
+        }
+
+        String computedChecksum;
+        try {
+            computedChecksum = ChecksumCalculator.compute(
+                    absolutePath,
+                    request.feed().checksumAlgorithm());
+        } catch (FeedFileReadException ex) {
+            throw new FeedFileReadException(request.eventId(), absolutePath, ex.getCause());
+        }
+
+        String providedChecksum = request.feed().checksum();
+        if (!computedChecksum.equalsIgnoreCase(providedChecksum)) {
+            log.warn(
+                    "Rejected feed webhook eventId={} reason=checksum_mismatch absolutePath={} algorithm={} provided={} computed={}",
+                    request.eventId(),
+                    absolutePath,
+                    request.feed().checksumAlgorithm(),
+                    providedChecksum,
+                    computedChecksum);
+            throw new ChecksumMismatchException(request.eventId(), providedChecksum, computedChecksum);
+        }
+
         log.info(
                 "Accepted feed webhook eventId={} eventType={} occurredAt={} source={} absolutePath={} checksumAlgorithm={} checksum={}",
                 request.eventId(),
                 request.eventType(),
                 request.occurredAt(),
                 request.source(),
-                request.feed().absolutePath(),
+                absolutePath,
                 request.feed().checksumAlgorithm(),
-                request.feed().checksum());
-        return new FeedArrivedResponse(request.eventId(), "accepted");
+                providedChecksum);
+        return FeedArrivedResponse.accepted(request.eventId());
     }
 }

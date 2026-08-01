@@ -45,7 +45,9 @@ services:
       HARNESS_PORT: 8081
       HARNESS_PUBLIC_BASE_URL: http://localhost:8081
       KEYCLOAK_PUBLIC_BASE_URL: http://localhost:8083
-      KEYCLOAK_INTERNAL_BASE_URL: http://keycloak:8080
+      # Must match token issuer (localhost:8083). Using keycloak:8080 breaks refresh
+      # with "Invalid token issuer. Expected http://localhost:8080/realms/farther".
+      KEYCLOAK_INTERNAL_BASE_URL: http://localhost:8083
       KEYCLOAK_REALM: farther
       KEYCLOAK_CLIENT_ID: harness
       INGEST_API_BASE_URL: http://ingest-api:8080

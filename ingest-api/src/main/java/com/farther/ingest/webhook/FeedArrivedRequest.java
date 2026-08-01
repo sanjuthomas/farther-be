@@ -15,7 +15,7 @@ public record FeedArrivedRequest(
     public record FeedPayload(
             @NotBlank String absolutePath,
             @NotBlank String checksum,
-            @NotBlank String checksumAlgorithm
+            @NotBlank @SupportedChecksumAlgorithm String checksumAlgorithm
     ) {
     }
 }

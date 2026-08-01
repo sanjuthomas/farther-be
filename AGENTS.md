@@ -28,6 +28,7 @@ docker compose up --build
 - **ingest-api:** OAuth2 **Resource Server** (JWT). Only realm role `admin` may `POST` the webhook.
 - Dev user: `admin` / `admin` (realm role `admin`).
 - Harness UI uses Authorization Code + PKCE. Direct access (password) grant is also enabled on the `harness` client for local smoke/automation only.
+- Harness must call Keycloak token endpoints on the same public issuer base URL (`http://localhost:8083`) so refresh tokens validate. Do not use `http://keycloak:8080` for token refresh.
 
 ## Webhook contract
 
@@ -51,10 +52,23 @@ Content-Type: application/json
 }
 ```
 
-Response: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
+Response on success: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
+
+`ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }`. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`).
 
 Zip naming: `/tmp/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
 JSON entries inside zip: `{client_id}.json`.
+
+## Golden evals (harness)
+
+The harness hosts live integration evals against ingest-api:
+
+- `checksum_match` — valid zip + matching SHA-256 → expect `202 accepted`
+- `checksum_mismatch` — valid zip + wrong SHA-256 → expect `422 rejected`
+- `file_missing` — webhook for a non-existent `absolute_path` (no file written) → expect `400 rejected`
+- `unsupported_checksum_algorithm` — webhook with `checksum_algorithm=MD5` → expect `400 rejected` listing accepted values
+
+UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard.
 
 ## Repo layout
 

@@ -1,5 +1,6 @@
 import base64
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -25,7 +26,10 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 def _admin_token() -> str:
-    payload = {"realm_access": {"roles": ["admin"]}}
+    payload = {
+        "realm_access": {"roles": ["admin"]},
+        "exp": int(time.time()) + 3600,
+    }
     body = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
     return f"hdr.{body}.sig"
 
@@ -74,13 +78,42 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     home = client.get("/")
     assert home.status_code == 200
     assert "Generate zip" in home.text
+    assert "Dependency health" in home.text
     assert "admin" in home.text
+
+
+@respx.mock
+def test_dependencies_health_endpoint(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    respx.get("http://keycloak:8080/realms/farther/.well-known/openid-configuration").mock(
+        return_value=httpx.Response(200, json={"issuer": "http://localhost:8083/realms/farther"})
+    )
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    response = client.get("/api/dependencies/health")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "up"
+    names = {item["name"] for item in payload["services"]}
+    assert names == {"keycloak", "ingest-api"}
 
 
 @respx.mock
 def test_generate_flow_for_admin(tmp_path: Path) -> None:
     client = TestClient(create_app(_settings(tmp_path)))
     _login_as_admin(client)
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "id_token": "id-token",
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
 
     respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
         return_value=httpx.Response(202, json={"event_id": "evt-1", "status": "accepted"})
@@ -90,17 +123,137 @@ def test_generate_flow_for_admin(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert "Checksum (SHA-256)" in response.text
     assert "client-portfolio-" in response.text
+    assert "Start integration tests" in response.text
     zips = list(tmp_path.glob("client-portfolio-*.zip"))
     assert len(zips) == 1
+
+
+@respx.mock
+def test_evals_stream_for_admin(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    # force_refresh on /evals/run hits the token endpoint again
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "id_token": "id-token",
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+
+    def webhook_response(request: httpx.Request) -> httpx.Response:
+        import json
+
+        payload = json.loads(request.content.decode("utf-8"))
+        path = payload["feed"]["absolute_path"]
+        if payload["feed"].get("checksum_algorithm") == "MD5":
+            return httpx.Response(
+                400,
+                json={
+                    "event_id": payload["event_id"],
+                    "status": "rejected",
+                    "message": "Unsupported checksum algorithm 'MD5'. Accepted values: SHA-256",
+                },
+            )
+        if "file_missing" in path or "missing-" in Path(path).name:
+            return httpx.Response(
+                400,
+                json={
+                    "event_id": payload["event_id"],
+                    "status": "rejected",
+                    "message": f"Feed file not found or not a regular file: {path}",
+                },
+            )
+        if payload["feed"]["checksum"] == "0" * 64:
+            return httpx.Response(
+                422,
+                json={
+                    "event_id": payload["event_id"],
+                    "status": "rejected",
+                    "message": "Checksum mismatch: expected=x computed=y",
+                },
+            )
+        return httpx.Response(
+            202,
+            json={"event_id": payload["event_id"], "status": "accepted", "message": None},
+        )
+
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        side_effect=webhook_response
+    )
+
+    with client.stream("GET", "/evals/run") as response:
+        assert response.status_code == 200
+        body = "".join(response.iter_text())
+    assert "event: suite_started" in body
+    assert "event: done" in body
+    assert "checksum_match" in body
+    assert "checksum_mismatch" in body
+    assert "file_missing" in body
+    assert "unsupported_checksum_algorithm" in body
 
 
 @respx.mock
 def test_generate_rejects_invalid_count(tmp_path: Path) -> None:
     client = TestClient(create_app(_settings(tmp_path)))
     _login_as_admin(client)
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
     response = client.post("/generate", data={"client_count": "0"})
     assert response.status_code == 400
     assert "between 1 and 10000" in response.text
+
+
+@respx.mock
+def test_evals_stream_reports_auth_error(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    # Login with an already-expired access token so force_refresh cannot fall back.
+    expired_payload = {
+        "realm_access": {"roles": ["admin"]},
+        "exp": int(time.time()) - 10,
+    }
+    expired_body = base64.urlsafe_b64encode(json.dumps(expired_payload).encode("utf-8")).decode(
+        "ascii"
+    ).rstrip("=")
+    expired_token = f"hdr.{expired_body}.sig"
+
+    login = client.get("/login", follow_redirects=False)
+    state = login.headers["location"].split("state=")[1].split("&")[0]
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "access_token": expired_token,
+                    "id_token": "id-token",
+                    "refresh_token": "refresh",
+                },
+            ),
+            httpx.Response(400, text="invalid_grant"),
+        ]
+    )
+    callback = client.get(f"/auth/callback?code=abc&state={state}", follow_redirects=False)
+    assert callback.status_code == 302
+
+    with client.stream("GET", "/evals/run") as response:
+        assert response.status_code == 200
+        body = "".join(response.iter_text())
+    assert "AUTH ERROR" in body
+    assert "event: done" in body
 
 
 def test_auth_callback_rejects_bad_state(tmp_path: Path) -> None:

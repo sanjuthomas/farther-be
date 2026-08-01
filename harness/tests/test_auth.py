@@ -1,5 +1,6 @@
 import base64
 import json
+import time
 
 import httpx
 import pytest
@@ -8,10 +9,13 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from app.auth import (
+    access_token_expired,
     build_authorize_redirect,
     create_pkce_pair,
+    ensure_fresh_admin_session,
     exchange_code_for_tokens,
     extract_roles_from_access_token,
+    refresh_access_token,
     require_admin_session,
 )
 from app.config import Settings
@@ -31,6 +35,14 @@ def _settings() -> Settings:
     )
 
 
+def _token(roles: list[str], *, exp: int | None = None) -> str:
+    payload: dict = {"realm_access": {"roles": roles}}
+    if exp is not None:
+        payload["exp"] = exp
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
+    return f"hdr.{body}.sig"
+
+
 def test_create_pkce_pair() -> None:
     verifier, challenge = create_pkce_pair()
     assert verifier
@@ -47,12 +59,16 @@ def test_build_authorize_redirect_uses_pkce() -> None:
 
 
 def test_extract_roles_from_access_token() -> None:
-    payload = {
-        "realm_access": {"roles": ["admin", "offline_access"]},
-    }
-    body = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
-    token = f"header.{body}.sig"
-    assert extract_roles_from_access_token(token) == ["admin", "offline_access"]
+    assert extract_roles_from_access_token(_token(["admin", "offline_access"])) == [
+        "admin",
+        "offline_access",
+    ]
+
+
+def test_access_token_expired() -> None:
+    assert access_token_expired(_token(["admin"], exp=int(time.time()) - 10))
+    assert not access_token_expired(_token(["admin"], exp=int(time.time()) + 3600))
+    assert access_token_expired(_token(["admin"]))  # missing exp
 
 
 def test_require_admin_session() -> None:
@@ -86,3 +102,76 @@ async def test_exchange_code_for_tokens() -> None:
     )
     payload = await exchange_code_for_tokens(_settings(), "code", "verifier")
     assert payload["access_token"] == "abc"
+
+
+@respx.mock
+async def test_refresh_access_token() -> None:
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(200, json={"access_token": "new-token"})
+    )
+    payload = await refresh_access_token(_settings(), "refresh-1")
+    assert payload["access_token"] == "new-token"
+
+
+@respx.mock
+async def test_ensure_fresh_admin_session_refreshes_expired_token() -> None:
+    expired = _token(["admin"], exp=int(time.time()) - 5)
+    fresh = _token(["admin"], exp=int(time.time()) + 3600)
+    request = Request(
+        {
+            "type": "http",
+            "session": {
+                "access_token": expired,
+                "refresh_token": "refresh-1",
+                "roles": ["admin"],
+                "username": "admin",
+            },
+        }
+    )
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={"access_token": fresh, "refresh_token": "refresh-2", "id_token": "id-2"},
+        )
+    )
+    user = await ensure_fresh_admin_session(request, _settings())
+    assert user["access_token"] == fresh
+    assert request.session["refresh_token"] == "refresh-2"
+
+
+async def test_ensure_fresh_admin_session_keeps_valid_token() -> None:
+    valid = _token(["admin"], exp=int(time.time()) + 3600)
+    request = Request(
+        {
+            "type": "http",
+            "session": {
+                "access_token": valid,
+                "refresh_token": "refresh-1",
+                "roles": ["admin"],
+                "username": "admin",
+            },
+        }
+    )
+    user = await ensure_fresh_admin_session(request, _settings())
+    assert user["access_token"] == valid
+
+
+@respx.mock
+async def test_ensure_fresh_falls_back_to_valid_access_token_when_refresh_fails() -> None:
+    valid = _token(["admin"], exp=int(time.time()) + 3600)
+    request = Request(
+        {
+            "type": "http",
+            "session": {
+                "access_token": valid,
+                "refresh_token": "refresh-1",
+                "roles": ["admin"],
+                "username": "admin",
+            },
+        }
+    )
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(400, text="invalid_token")
+    )
+    user = await ensure_fresh_admin_session(request, _settings(), force_refresh=True)
+    assert user["access_token"] == valid

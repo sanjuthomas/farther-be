@@ -6,11 +6,14 @@
   <title>{{ title }}</title>
   <style>
     :root {
-      --bg: #f3efe6;
       --ink: #1c2430;
       --accent: #0f6a5a;
       --card: #fffdf8;
       --line: #d7d0c3;
+      --pass: #1f7a4d;
+      --fail: #8a1f1f;
+      --skip: #7a5b16;
+      --pending: #5a6675;
     }
     * { box-sizing: border-box; }
     body {
@@ -23,7 +26,7 @@
         linear-gradient(160deg, #f7f2e8, #e8efe9 55%, #f3efe6);
       padding: 2rem;
     }
-    .wrap { width: min(720px, 100%); margin: 0 auto; }
+    .wrap { width: min(960px, 100%); margin: 0 auto; }
     header {
       display: flex;
       justify-content: space-between;
@@ -32,11 +35,20 @@
       margin-bottom: 1.5rem;
     }
     h1 { margin: 0; font-size: 2rem; }
+    h2 { margin: 0; font-size: 1.25rem; }
+    .section-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 0.75rem;
+    }
     .meta { color: #405064; font-size: 0.95rem; }
     .panel {
       background: var(--card);
       border: 1px solid var(--line);
       padding: 1.5rem;
+      margin-bottom: 1.25rem;
     }
     label { display: block; margin-bottom: 0.4rem; }
     input[type="number"] {
@@ -55,6 +67,10 @@
       font: inherit;
       cursor: pointer;
     }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
     .logout {
       background: transparent;
       color: var(--ink);
@@ -67,11 +83,103 @@
     }
     .error { background: #f8e8e8; color: #8a1f1f; }
     .ok { background: #e8f5f1; }
-    code, pre {
+    code, pre, textarea, .mono {
       font-family: "Source Code Pro", Menlo, Consolas, monospace;
       font-size: 0.9rem;
+    }
+    pre, textarea {
       white-space: pre-wrap;
       word-break: break-all;
+    }
+    .dashboard {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.75rem;
+      margin: 1rem 0;
+    }
+    .stat {
+      border: 1px solid var(--line);
+      padding: 0.85rem 0.9rem;
+      background: #fff;
+    }
+    .stat .label {
+      font-size: 0.85rem;
+      color: #405064;
+      margin-bottom: 0.35rem;
+    }
+    .stat .value {
+      font-size: 1.8rem;
+      line-height: 1;
+      font-family: "Source Code Pro", Menlo, Consolas, monospace;
+    }
+    .stat.passed .value { color: var(--pass); }
+    .stat.failed .value { color: var(--fail); }
+    .stat.skipped .value { color: var(--skip); }
+    .cases {
+      list-style: none;
+      margin: 0 0 1rem;
+      padding: 0;
+    }
+    .cases li {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.65rem 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .cases li:last-child { border-bottom: 0; }
+    .badge {
+      text-transform: uppercase;
+      font-size: 0.75rem;
+      letter-spacing: 0.04em;
+      padding: 0.2rem 0.45rem;
+      border: 1px solid var(--line);
+      color: var(--pending);
+      white-space: nowrap;
+      height: fit-content;
+    }
+    .badge.passed { color: var(--pass); border-color: #b7dcc8; background: #eef8f2; }
+    .badge.failed { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
+    .badge.skipped { color: var(--skip); border-color: #e2d3a4; background: #f8f1dc; }
+    .badge.running { color: var(--accent); border-color: #a9d4cb; background: #e8f5f1; }
+    #eval-log {
+      width: 100%;
+      min-height: 220px;
+      resize: vertical;
+      border: 1px solid var(--line);
+      padding: 0.8rem;
+      background: #152028;
+      color: #e7eef2;
+    }
+    .hint { color: #405064; margin: 0 0 1rem; }
+    .health-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+    .health-card {
+      border: 1px solid var(--line);
+      background: #fff;
+      padding: 0.9rem 1rem;
+    }
+    .health-card .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      align-items: center;
+      margin-bottom: 0.35rem;
+    }
+    .health-card .detail {
+      color: #405064;
+      font-size: 0.85rem;
+      word-break: break-all;
+    }
+    .badge.up { color: var(--pass); border-color: #b7dcc8; background: #eef8f2; }
+    .badge.down { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
+    .badge.checking { color: var(--pending); }
+    @media (max-width: 720px) {
+      .dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .health-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -88,6 +196,29 @@
     </header>
 
     <section class="panel">
+      <h2>Dependency health</h2>
+      <p class="hint">Live status for Keycloak and ingest-api. Refreshes every 5 seconds.</p>
+      <div class="health-grid">
+        <div class="health-card" data-service="keycloak">
+          <div class="row">
+            <strong>Keycloak</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+          <div class="detail mono" data-role="detail">Probing…</div>
+        </div>
+        <div class="health-card" data-service="ingest-api">
+          <div class="row">
+            <strong>ingest-api (Spring Boot)</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+          <div class="detail mono" data-role="detail">Probing…</div>
+        </div>
+      </div>
+      <div class="meta" style="margin-top: 0.75rem;" id="health-checked-at">Last checked: —</div>
+    </section>
+
+    <section class="panel">
+      <h2>Generate feed</h2>
       <form method="post" action="/generate">
         <label for="client_count">Number of client JSON files (N)</label>
         <input id="client_count" name="client_count" type="number" min="1" max="10000" value="3" required />
@@ -108,6 +239,180 @@
         </div>
       {% endif %}
     </section>
+
+    <section class="panel">
+      <div class="section-heading">
+        <h2>Integration tests</h2>
+        <button type="button" id="run-evals">Start integration tests</button>
+      </div>
+      <p class="hint">
+        Runs live checks against ingest-api: checksum match (accept) and checksum mismatch (reject).
+      </p>
+
+      <div class="dashboard" id="eval-dashboard">
+        <div class="stat passed"><div class="label">Passed</div><div class="value" id="stat-passed">0</div></div>
+        <div class="stat failed"><div class="label">Failed</div><div class="value" id="stat-failed">0</div></div>
+        <div class="stat skipped"><div class="label">Skipped</div><div class="value" id="stat-skipped">0</div></div>
+        <div class="stat"><div class="label">Total</div><div class="value" id="stat-total">{{ eval_cases|length }}</div></div>
+      </div>
+
+      <ul class="cases" id="eval-cases">
+        {% for case in eval_cases %}
+          <li data-case-id="{{ case.case_id }}">
+            <div>
+              <div><strong>{{ case.name }}</strong></div>
+              <div class="meta">{{ case.description }}</div>
+              <div class="mono meta" data-role="detail"></div>
+            </div>
+            <span class="badge pending" data-role="status">pending</span>
+          </li>
+        {% endfor %}
+      </ul>
+
+      <label for="eval-log" style="margin-top: 1rem;">Live logs</label>
+      <textarea id="eval-log" readonly placeholder="Evaluation logs will stream here..."></textarea>
+    </section>
   </div>
+
+  <script>
+    (() => {
+      const runButton = document.getElementById("run-evals");
+      const logArea = document.getElementById("eval-log");
+      const healthCheckedAt = document.getElementById("health-checked-at");
+      const stats = {
+        passed: document.getElementById("stat-passed"),
+        failed: document.getElementById("stat-failed"),
+        skipped: document.getElementById("stat-skipped"),
+        total: document.getElementById("stat-total"),
+      };
+      let source = null;
+
+      async function refreshDependencyHealth() {
+        try {
+          const response = await fetch("/api/dependencies/health", { credentials: "same-origin" });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const payload = await response.json();
+          (payload.services || []).forEach((service) => {
+            const card = document.querySelector(`.health-card[data-service="${service.name}"]`);
+            if (!card) return;
+            const badge = card.querySelector('[data-role="status"]');
+            const detail = card.querySelector('[data-role="detail"]');
+            badge.textContent = service.status;
+            badge.className = `badge ${service.status}`;
+            detail.textContent = `${service.detail} · ${service.url}`;
+          });
+          healthCheckedAt.textContent = `Last checked: ${payload.checked_at || "—"} · overall ${payload.status || "unknown"}`;
+        } catch (error) {
+          document.querySelectorAll(".health-card").forEach((card) => {
+            const badge = card.querySelector('[data-role="status"]');
+            const detail = card.querySelector('[data-role="detail"]');
+            badge.textContent = "down";
+            badge.className = "badge down";
+            detail.textContent = `Health probe failed: ${error.message || error}`;
+          });
+          healthCheckedAt.textContent = "Last checked: probe failed";
+        }
+      }
+
+      refreshDependencyHealth();
+      setInterval(refreshDependencyHealth, 5000);
+
+      function appendLog(line) {
+        const stamp = new Date().toISOString();
+        logArea.value += `[${stamp}] ${line}\n`;
+        logArea.scrollTop = logArea.scrollHeight;
+      }
+
+      function setSummary(summary) {
+        if (!summary) return;
+        stats.passed.textContent = summary.passed ?? 0;
+        stats.failed.textContent = summary.failed ?? 0;
+        stats.skipped.textContent = summary.skipped ?? 0;
+        stats.total.textContent = summary.total ?? stats.total.textContent;
+      }
+
+      function setCaseResult(result) {
+        const row = document.querySelector(`#eval-cases li[data-case-id="${result.case_id}"]`);
+        if (!row) return;
+        const badge = row.querySelector('[data-role="status"]');
+        const detail = row.querySelector('[data-role="detail"]');
+        badge.textContent = result.status;
+        badge.className = `badge ${result.status}`;
+        detail.textContent = result.detail || "";
+      }
+
+      function resetUi() {
+        logArea.value = "";
+        setSummary({ passed: 0, failed: 0, skipped: 0, total: {{ eval_cases|length }} });
+        document.querySelectorAll("#eval-cases li").forEach((row) => {
+          const badge = row.querySelector('[data-role="status"]');
+          const detail = row.querySelector('[data-role="detail"]');
+          badge.textContent = "pending";
+          badge.className = "badge pending";
+          detail.textContent = "";
+        });
+      }
+
+      function finish() {
+        runButton.disabled = false;
+        if (source) {
+          source.close();
+          source = null;
+        }
+      }
+
+      runButton.addEventListener("click", () => {
+        if (source) source.close();
+        resetUi();
+        runButton.disabled = true;
+        appendLog("Connecting to evaluation stream...");
+
+        source = new EventSource("/evals/run");
+
+        source.addEventListener("log", (event) => {
+          const data = JSON.parse(event.data);
+          appendLog(data.payload.message);
+        });
+
+        source.addEventListener("suite_started", (event) => {
+          const data = JSON.parse(event.data);
+          setSummary(data.payload.summary);
+          (data.payload.cases || []).forEach(setCaseResult);
+        });
+
+        source.addEventListener("case_result", (event) => {
+          const data = JSON.parse(event.data);
+          setCaseResult(data.payload);
+        });
+
+        source.addEventListener("summary", (event) => {
+          const data = JSON.parse(event.data);
+          setSummary(data.payload);
+        });
+
+        source.addEventListener("done", (event) => {
+          const data = JSON.parse(event.data);
+          if (data.payload && data.payload.summary) {
+            setSummary(data.payload.summary);
+          }
+          if (data.payload && data.payload.auth_error) {
+            appendLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
+          } else {
+            appendLog(data.payload && data.payload.busy ? "Runner busy." : "Evaluation stream closed.");
+          }
+          finish();
+        });
+
+        source.onerror = () => {
+          appendLog(
+            "Evaluation stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
+          );
+          finish();
+        };
+      });
+    })();
+  </script>
 </body>
 </html>

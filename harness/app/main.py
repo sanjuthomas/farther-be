@@ -1,23 +1,28 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import secrets
 from pathlib import Path
 
-from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.auth import (
     build_authorize_redirect,
     create_pkce_pair,
+    ensure_fresh_admin_session,
     exchange_code_for_tokens,
     extract_roles_from_access_token,
     require_admin_session,
 )
 from app.checksum import CHECKSUM_ALGORITHM, sha256_file
 from app.config import Settings, load_settings
+from app.evals import EvalRunner, GOLDEN_CASES
 from app.feed_generator import generate_zip
+from app.health import check_dependencies
 from app.webhook_client import post_feed_arrived
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -38,6 +43,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/dependencies/health")
+    async def dependencies_health(request: Request) -> dict:
+        require_admin_session(request)
+        return await check_dependencies(request.app.state.settings)
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
         session = request.session
@@ -56,6 +66,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "roles": session.get("roles", []),
                 "result": None,
                 "error": None,
+                "eval_cases": [
+                    {
+                        "case_id": case.case_id,
+                        "name": case.name,
+                        "description": case.description,
+                    }
+                    for case in GOLDEN_CASES
+                ],
             },
         )
 
@@ -120,11 +138,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/generate", response_class=HTMLResponse)
     async def generate(request: Request, client_count: int = Form(...)) -> HTMLResponse:
         settings = request.app.state.settings
-        session_user = require_admin_session(request)
         error = None
         result = None
+        session_user = {
+            "username": request.session.get("username", "admin"),
+            "roles": request.session.get("roles") or [],
+        }
 
         try:
+            session_user = await ensure_fresh_admin_session(
+                request,
+                settings,
+                force_refresh=True,
+            )
             if client_count < 1 or client_count > 10_000:
                 raise ValueError("Enter a client count between 1 and 10000.")
 
@@ -147,8 +173,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             if response.status_code >= 400:
                 error = f"Webhook failed with HTTP {response.status_code}"
+        except HTTPException as exc:
+            error = str(exc.detail)
         except Exception as exc:  # noqa: BLE001 - surface to UI for harness
             error = str(exc)
+
+        if not request.session.get("access_token"):
+            return RedirectResponse("/login", status_code=302)
 
         return templates.TemplateResponse(
             request,
@@ -159,8 +190,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "roles": session_user["roles"],
                 "result": result,
                 "error": error,
+                "eval_cases": [
+                    {
+                        "case_id": case.case_id,
+                        "name": case.name,
+                        "description": case.description,
+                    }
+                    for case in GOLDEN_CASES
+                ],
             },
             status_code=400 if error and result is None else 200,
+        )
+
+    @app.get("/evals/run")
+    async def run_evals(request: Request) -> StreamingResponse:
+        settings = request.app.state.settings
+
+        async def event_stream():
+            try:
+                session_user = await ensure_fresh_admin_session(
+                    request,
+                    settings,
+                    force_refresh=True,
+                )
+            except HTTPException as exc:
+                payload = {
+                    "type": "log",
+                    "timestamp": "",
+                    "payload": {
+                        "message": (
+                            f"AUTH ERROR: {exc.detail}. "
+                            "Log out and log in again, then retry."
+                        )
+                    },
+                }
+                yield f"event: log\ndata: {json.dumps(payload)}\n\n"
+                done = {
+                    "type": "done",
+                    "timestamp": "",
+                    "payload": {"auth_error": True, "detail": str(exc.detail)},
+                }
+                yield f"event: done\ndata: {json.dumps(done)}\n\n"
+                return
+
+            runner = EvalRunner(
+                access_token=session_user["access_token"],
+                ingest_api_base_url=settings.ingest_api_base_url,
+                output_dir=Path(settings.output_dir),
+            )
+            async for event in runner.run():
+                data = json.dumps(event.to_dict())
+                yield f"event: {event.type}\ndata: {data}\n\n"
+                await asyncio.sleep(0)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     return app

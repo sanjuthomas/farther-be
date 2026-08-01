@@ -9,7 +9,11 @@ import httpx
 from app.checksum import CHECKSUM_ALGORITHM
 
 
-def build_webhook_payload(absolute_path: str, checksum: str) -> dict[str, Any]:
+def build_webhook_payload(
+    absolute_path: str,
+    checksum: str,
+    checksum_algorithm: str = CHECKSUM_ALGORITHM,
+) -> dict[str, Any]:
     return {
         "event_id": str(uuid4()),
         "event_type": "feed.arrived",
@@ -18,7 +22,7 @@ def build_webhook_payload(absolute_path: str, checksum: str) -> dict[str, Any]:
         "feed": {
             "absolute_path": absolute_path,
             "checksum": checksum,
-            "checksum_algorithm": CHECKSUM_ALGORITHM,
+            "checksum_algorithm": checksum_algorithm,
         },
     }
 
@@ -29,8 +33,9 @@ async def post_feed_arrived(
     absolute_path: str,
     checksum: str,
     client: httpx.AsyncClient | None = None,
+    checksum_algorithm: str = CHECKSUM_ALGORITHM,
 ) -> httpx.Response:
-    payload = build_webhook_payload(absolute_path, checksum)
+    payload = build_webhook_payload(absolute_path, checksum, checksum_algorithm=checksum_algorithm)
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
