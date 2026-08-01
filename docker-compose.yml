@@ -6,7 +6,8 @@ services:
       POSTGRES_USER: farther
       POSTGRES_PASSWORD: farther
     ports:
-      - "5432:5432"
+      # Host 5433 avoids clashing with a local Postgres often bound to localhost:5432.
+      - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
@@ -45,14 +46,20 @@ services:
       - "8080:8080"
     environment:
       SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
+      SPRING_DATASOURCE_USERNAME: farther
+      SPRING_DATASOURCE_PASSWORD: farther
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8083/realms/farther
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
     volumes:
-      - /tmp:/tmp
+      # Same landing mount as harness so webhook absolute_path is readable here.
+      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:
       keycloak:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
 
   harness:
@@ -70,9 +77,9 @@ services:
       KEYCLOAK_CLIENT_ID: harness
       INGEST_API_BASE_URL: http://ingest-api:8080
       SESSION_SECRET: change-me-local-dev-only
-      OUTPUT_DIR: /tmp
+      OUTPUT_DIR: /farther-feed/landing
     volumes:
-      - /tmp:/tmp
+      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:

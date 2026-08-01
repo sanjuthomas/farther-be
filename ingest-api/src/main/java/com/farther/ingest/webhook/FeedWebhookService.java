@@ -1,5 +1,6 @@
 package com.farther.ingest.webhook;
 
+import com.farther.ingest.ops.WebhookEventRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.slf4j.Logger;
@@ -10,6 +11,12 @@ import org.springframework.stereotype.Service;
 public class FeedWebhookService {
 
     private static final Logger log = LoggerFactory.getLogger(FeedWebhookService.class);
+
+    private final WebhookEventRepository webhookEventRepository;
+
+    public FeedWebhookService(WebhookEventRepository webhookEventRepository) {
+        this.webhookEventRepository = webhookEventRepository;
+    }
 
     public FeedArrivedResponse accept(FeedArrivedRequest request) {
         Path absolutePath = Path.of(request.feed().absolutePath()).normalize();
@@ -41,6 +48,8 @@ public class FeedWebhookService {
                     computedChecksum);
             throw new ChecksumMismatchException(request.eventId(), providedChecksum, computedChecksum);
         }
+
+        webhookEventRepository.saveAccepted(request);
 
         log.info(
                 "Accepted feed webhook eventId={} eventType={} occurredAt={} source={} absolutePath={} checksumAlgorithm={} checksum={}",

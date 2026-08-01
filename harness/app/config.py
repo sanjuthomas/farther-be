@@ -65,6 +65,6 @@ def load_settings() -> Settings:
         keycloak_client_id=os.getenv("KEYCLOAK_CLIENT_ID", "harness"),
         ingest_api_base_url=os.getenv("INGEST_API_BASE_URL", "http://localhost:8080"),
         session_secret=os.getenv("SESSION_SECRET", "change-me-local-dev-only"),
-        output_dir=os.getenv("OUTPUT_DIR", "/tmp"),
+        output_dir=os.getenv("OUTPUT_DIR", "/farther-feed/landing"),
         port=int(os.getenv("HARNESS_PORT", "8081")),
     )

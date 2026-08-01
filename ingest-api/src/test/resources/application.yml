@@ -1,4 +1,8 @@
 spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5433/farther_ops
+    username: farther
+    password: farther
   jackson:
     property-naming-strategy: SNAKE_CASE
   security:

@@ -5,17 +5,17 @@
 Client portfolio feed ingest path for a wealth-management platform.
 
 - A zip of per-client JSON files lands on disk.
-- A webhook notifies `ingest-api` (checksum verification today).
-- Postgres holds a versioned portfolio write schema (`portfolio.*`); ETL / unzip into tables is next.
+- A webhook notifies `ingest-api` (checksum verification, then ops persistence).
+- Postgres: `farther` (portfolio user data) and `farther_ops` (ops / webhook tracking). ETL into portfolio tables is next.
 
 ## Services
 
 | Service | Stack | Port | Role |
 |---|---|---|---|
-| `postgres` | PostgreSQL 16 | `5432` | Portfolio write store (`farther`/`farther`/`farther`) |
+| `postgres` | PostgreSQL 16 | `5433` (host) → `5432` (container) | DBs `farther` (portfolio) + `farther_ops` (ops) |
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
-| `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT-secured webhook receiver |
+| `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
 
 Bring everything up with:
 
@@ -55,9 +55,12 @@ Content-Type: application/json
 
 Response on success: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
 
-`ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }`. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`).
+`ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`).
 
-Zip naming: `/tmp/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
+On checksum match: persist the full webhook payload to `farther_ops.ops.webhook_event` (status `accepted`), then return `202`. If persistence fails, the caller does not get accepted.
+
+Zip naming: `/farther-feed/landing/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
+Host dir (default): `/Users/sanjuthomas/work/farther-feed/landing` → mounted in harness + ingest-api as `/farther-feed/landing` (`FEED_LANDING_HOST_PATH` overrides the host side).  
 JSON entries inside zip: `{client_id}.json`.
 
 ## Golden evals (harness)
@@ -71,13 +74,14 @@ The harness hosts live integration evals against ingest-api:
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard.
 
-## Portfolio schema
+## Databases
 
-- DDL: `postgres/init/01_schema.sql` (applied on first Postgres volume init).
-- Human-readable review doc: [README.md](README.md) § Portfolio database schema.
-- Versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
-- Referential integrity: deferred constraint triggers (no declarative FKs / no `*_key` tables). Parent must have a **current** row at COMMIT; insert order inside the transaction does not matter.
+- **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
+- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification.
+- Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
+- Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
 - CQRS read views / mviews: TBD.
+- `ingest-api` datasource points at **`farther_ops` only** today.
 
 ## Repo layout
 

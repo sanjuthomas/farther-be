@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: ingest-api
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/farther_ops}
+    username: ${SPRING_DATASOURCE_USERNAME:farther}
+    password: ${SPRING_DATASOURCE_PASSWORD:farther}
   jackson:
     property-naming-strategy: SNAKE_CASE
   security:

@@ -2,55 +2,74 @@ package com.farther.ingest.webhook;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.farther.ingest.ops.WebhookEventRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.HexFormat;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
 class FeedWebhookServiceTest {
 
-    private final FeedWebhookService service = new FeedWebhookService();
+    private final WebhookEventRepository webhookEventRepository = Mockito.mock(WebhookEventRepository.class);
+    private final FeedWebhookService service = new FeedWebhookService(webhookEventRepository);
 
     @TempDir
     Path tempDir;
 
+    @BeforeEach
+    void resetMocks() {
+        Mockito.reset(webhookEventRepository);
+    }
+
     @Test
-    void acceptReturnsAcceptedWhenChecksumMatches() throws Exception {
+    void acceptPersistsThenReturnsAcceptedWhenChecksumMatches() throws Exception {
         Path zip = tempDir.resolve("client-portfolio-20260801T174000Z.zip");
         Files.writeString(zip, "portfolio-bytes");
         String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
 
-        FeedArrivedResponse response = service.accept(request(zip.toString(), checksum, "SHA-256"));
+        FeedArrivedResponse response = service.accept(request);
 
         assertThat(response.eventId()).isEqualTo("evt-1");
         assertThat(response.status()).isEqualTo("accepted");
         assertThat(response.message()).isNull();
+        verify(webhookEventRepository).saveAccepted(request);
     }
 
     @Test
-    void acceptRejectsWhenChecksumMismatches() throws Exception {
+    void acceptDoesNotPersistWhenChecksumMismatches() throws Exception {
         Path zip = tempDir.resolve("client-portfolio-20260801T174001Z.zip");
         Files.writeString(zip, "portfolio-bytes");
 
         assertThatThrownBy(() -> service.accept(request(zip.toString(), "deadbeef", "SHA-256")))
                 .isInstanceOf(ChecksumMismatchException.class)
                 .hasMessageContaining("Checksum mismatch");
+
+        verifyNoInteractions(webhookEventRepository);
     }
 
     @Test
-    void acceptRejectsWhenFileMissing() {
+    void acceptDoesNotPersistWhenFileMissing() {
         assertThatThrownBy(() -> service.accept(request(tempDir.resolve("missing.zip").toString(), "abc", "SHA-256")))
                 .isInstanceOf(FeedFileNotFoundException.class)
                 .extracting(ex -> ((FeedFileNotFoundException) ex).status())
                 .isEqualTo("rejected");
+
+        verifyNoInteractions(webhookEventRepository);
     }
 
     @Test
-    void acceptRejectsWhenFileUnreadable() throws Exception {
+    void acceptDoesNotPersistWhenFileUnreadable() throws Exception {
         Path zip = tempDir.resolve("client-portfolio-20260801T174003Z.zip");
         Files.writeString(zip, "portfolio-bytes");
         zip.toFile().setReadable(false);
@@ -60,9 +79,25 @@ class FeedWebhookServiceTest {
                     .isInstanceOf(FeedFileReadException.class)
                     .extracting(ex -> ((FeedFileReadException) ex).eventId())
                     .isEqualTo("evt-1");
+            verify(webhookEventRepository, never()).saveAccepted(any());
         } finally {
             zip.toFile().setReadable(true);
         }
+    }
+
+    @Test
+    void acceptDoesNotReturnAcceptedWhenPersistFails() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174004Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(new IllegalStateException("db down"))
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+
+        assertThatThrownBy(() -> service.accept(request))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("db down");
     }
 
     private static FeedArrivedRequest request(String path, String checksum, String algorithm) {

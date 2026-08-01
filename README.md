@@ -13,11 +13,22 @@ docker compose up --build
 | http://localhost:8081 | Harness UI |
 | http://localhost:8080/actuator/health | ingest-api health |
 | http://localhost:8083 | Keycloak |
-| `localhost:5432` | Postgres (`farther` / `farther` / db `farther`) |
+| `localhost:5433` | Postgres — user data db `farther`, ops db `farther_ops` (`farther` / `farther`) |
 
 **Login:** `admin` / `admin` (realm role `admin`)
 
-Flow: login → enter `N` → harness writes `/tmp/client-portfolio-{UTC}.zip` → POSTs webhook to ingest-api with absolute path + SHA-256 checksum.
+Flow: login → enter `N` → harness writes `/farther-feed/landing/client-portfolio-{UTC}.zip` (host: `~/work/farther-feed/landing`) → POSTs webhook to ingest-api with absolute path + SHA-256 checksum → on match, ingest-api persists the webhook to **`farther_ops`**, then returns `202 accepted`.
+
+Feed zips are shared via a bind mount (override host path with `FEED_LANDING_HOST_PATH` if needed).
+
+### Databases
+
+| Database | Purpose | Init |
+|---|---|---|
+| `farther` | Portfolio user data (`portfolio.*`) | `postgres/init/01_schema.sql` |
+| `farther_ops` | Ops / ingest tracking (`ops.*`) | `postgres/init/00_create_ops_db.sql` + `02_ops_schema.sh` |
+
+`ops.webhook_event` stores the webhook payload and denormalized feed fields **only after checksum verification succeeds**. Persistence completes before the API returns accepted; failures to write do not return `202`.
 
 ## Local tests
 
@@ -255,7 +266,7 @@ Feed client `CLT-29481` with accounts `ACC-10042` / `ACC-10043`, holdings in `VT
 
 ```bash
 docker compose up -d postgres
-psql postgresql://farther:farther@localhost:5432/farther -c '\dt portfolio.*'
+psql postgresql://farther:farther@localhost:5433/farther -c '\dt portfolio.*'
 ```
 
 > **Note:** Postgres init scripts run only on an empty data volume. After changing DDL, either `docker compose down -v` (wipes DB) or apply a follow-up migration manually.

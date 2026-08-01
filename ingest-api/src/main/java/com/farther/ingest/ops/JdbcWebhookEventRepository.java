@@ -1,0 +1,60 @@
+package com.farther.ingest.ops;
+
+import com.farther.ingest.webhook.FeedArrivedRequest;
+import java.sql.Timestamp;
+import java.time.Instant;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+
+@Repository
+public class JdbcWebhookEventRepository implements WebhookEventRepository {
+
+    private static final String INSERT_ACCEPTED = """
+            INSERT INTO ops.webhook_event (
+                event_id,
+                event_type,
+                occurred_at,
+                source,
+                absolute_path,
+                checksum,
+                checksum_algorithm,
+                payload,
+                status,
+                recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'accepted', ?)
+            """;
+
+    private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
+
+    public JdbcWebhookEventRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public void saveAccepted(FeedArrivedRequest request) {
+        Instant recordedAt = Instant.now();
+        jdbcTemplate.update(
+                INSERT_ACCEPTED,
+                request.eventId(),
+                request.eventType(),
+                Timestamp.from(request.occurredAt()),
+                request.source(),
+                request.feed().absolutePath(),
+                request.feed().checksum(),
+                request.feed().checksumAlgorithm(),
+                toJson(request),
+                Timestamp.from(recordedAt));
+    }
+
+    private String toJson(FeedArrivedRequest request) {
+        try {
+            return objectMapper.writeValueAsString(request);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed to serialize webhook payload for eventId=" + request.eventId(), ex);
+        }
+    }
+}
