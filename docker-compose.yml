@@ -1,4 +1,22 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: farther
+      POSTGRES_USER: farther
+      POSTGRES_PASSWORD: farther
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U farther -d farther"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.3.2
     command: ["start-dev", "--import-realm"]
@@ -62,3 +80,6 @@ services:
         condition: service_healthy
       ingest-api:
         condition: service_started
+
+volumes:
+  postgres-data:

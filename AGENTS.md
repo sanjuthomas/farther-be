@@ -2,16 +2,17 @@
 
 ## Purpose
 
-Iteration 1 of a client portfolio feed ingest path for a wealth-management platform.
+Client portfolio feed ingest path for a wealth-management platform.
 
 - A zip of per-client JSON files lands on disk.
-- A webhook notifies `ingest-api`.
-- No unzip, parse, or persistence yet.
+- A webhook notifies `ingest-api` (checksum verification today).
+- Postgres holds a versioned portfolio write schema (`portfolio.*`); ETL / unzip into tables is next.
 
 ## Services
 
 | Service | Stack | Port | Role |
 |---|---|---|---|
+| `postgres` | PostgreSQL 16 | `5432` | Portfolio write store (`farther`/`farther`/`farther`) |
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT-secured webhook receiver |
@@ -70,12 +71,22 @@ The harness hosts live integration evals against ingest-api:
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard.
 
+## Portfolio schema
+
+- DDL: `postgres/init/01_schema.sql` (applied on first Postgres volume init).
+- Human-readable review doc: [README.md](README.md) § Portfolio database schema.
+- Versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
+- Referential integrity: deferred constraint triggers (no declarative FKs / no `*_key` tables). Parent must have a **current** row at COMMIT; insert order inside the transaction does not matter.
+- CQRS read views / mviews: TBD.
+
 ## Repo layout
 
 ```
 farther-be/
   AGENTS.md
+  README.md
   docker-compose.yml
+  postgres/init/
   keycloak/realm-export.json
   harness/
   ingest-api/
@@ -84,8 +95,7 @@ farther-be/
 ## Quality gates
 
 - Unit test coverage **≥ 80%** for `harness` and `ingest-api`.
-- Do not add DB / unzip / business parse logic in iteration 1.
 
 ## Out of scope (later)
 
-Database design, zip processing, schema validation, idempotent ingest orchestration.
+Zip unzip + ETL into `portfolio.*`, CQRS read views, removed-holding policy, idempotent ingest orchestration.
