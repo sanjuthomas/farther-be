@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    harness_public_base_url: str
+    keycloak_public_base_url: str
+    keycloak_internal_base_url: str
+    keycloak_realm: str
+    keycloak_client_id: str
+    ingest_api_base_url: str
+    session_secret: str
+    output_dir: str
+    port: int
+
+    @property
+    def oidc_authorize_url(self) -> str:
+        return (
+            f"{self.keycloak_public_base_url}/realms/{self.keycloak_realm}"
+            "/protocol/openid-connect/auth"
+        )
+
+    @property
+    def oidc_token_url(self) -> str:
+        return (
+            f"{self.keycloak_internal_base_url}/realms/{self.keycloak_realm}"
+            "/protocol/openid-connect/token"
+        )
+
+    @property
+    def oidc_userinfo_url(self) -> str:
+        return (
+            f"{self.keycloak_internal_base_url}/realms/{self.keycloak_realm}"
+            "/protocol/openid-connect/userinfo"
+        )
+
+    @property
+    def oidc_logout_url(self) -> str:
+        return (
+            f"{self.keycloak_public_base_url}/realms/{self.keycloak_realm}"
+            "/protocol/openid-connect/logout"
+        )
+
+    @property
+    def oidc_issuer(self) -> str:
+        return f"{self.keycloak_public_base_url}/realms/{self.keycloak_realm}"
+
+    @property
+    def callback_url(self) -> str:
+        return f"{self.harness_public_base_url}/auth/callback"
+
+
+def load_settings() -> Settings:
+    return Settings(
+        harness_public_base_url=os.getenv("HARNESS_PUBLIC_BASE_URL", "http://localhost:8081"),
+        keycloak_public_base_url=os.getenv("KEYCLOAK_PUBLIC_BASE_URL", "http://localhost:8083"),
+        keycloak_internal_base_url=os.getenv(
+            "KEYCLOAK_INTERNAL_BASE_URL",
+            os.getenv("KEYCLOAK_PUBLIC_BASE_URL", "http://localhost:8083"),
+        ),
+        keycloak_realm=os.getenv("KEYCLOAK_REALM", "farther"),
+        keycloak_client_id=os.getenv("KEYCLOAK_CLIENT_ID", "harness"),
+        ingest_api_base_url=os.getenv("INGEST_API_BASE_URL", "http://localhost:8080"),
+        session_secret=os.getenv("SESSION_SECRET", "change-me-local-dev-only"),
+        output_dir=os.getenv("OUTPUT_DIR", "/tmp"),
+        port=int(os.getenv("HARNESS_PORT", "8081")),
+    )

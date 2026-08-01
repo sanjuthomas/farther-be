@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title }}</title>
+  <style>
+    :root {
+      --bg: #f3efe6;
+      --ink: #1c2430;
+      --accent: #0f6a5a;
+      --card: #fffdf8;
+      --line: #d7d0c3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top right, #dff3ee 0%, transparent 35%),
+        linear-gradient(160deg, #f7f2e8, #e8efe9 55%, #f3efe6);
+      padding: 2rem;
+    }
+    .wrap { width: min(720px, 100%); margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      align-items: center;
+      margin-bottom: 1.5rem;
+    }
+    h1 { margin: 0; font-size: 2rem; }
+    .meta { color: #405064; font-size: 0.95rem; }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 1.5rem;
+    }
+    label { display: block; margin-bottom: 0.4rem; }
+    input[type="number"] {
+      width: 100%;
+      padding: 0.7rem 0.8rem;
+      border: 1px solid var(--line);
+      font: inherit;
+      margin-bottom: 1rem;
+      background: white;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      border: 0;
+      padding: 0.75rem 1.2rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    .logout {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    .error, .ok {
+      margin-top: 1.25rem;
+      padding: 0.9rem 1rem;
+      border: 1px solid var(--line);
+    }
+    .error { background: #f8e8e8; color: #8a1f1f; }
+    .ok { background: #e8f5f1; }
+    code, pre {
+      font-family: "Source Code Pro", Menlo, Consolas, monospace;
+      font-size: 0.9rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Farther Feed Harness</h1>
+        <div class="meta">Signed in as {{ username }} · roles: {{ roles|join(', ') or 'none' }}</div>
+      </div>
+      <form method="post" action="/logout">
+        <button class="logout" type="submit">Logout</button>
+      </form>
+    </header>
+
+    <section class="panel">
+      <form method="post" action="/generate">
+        <label for="client_count">Number of client JSON files (N)</label>
+        <input id="client_count" name="client_count" type="number" min="1" max="10000" value="3" required />
+        <button type="submit">Generate zip &amp; notify ingest-api</button>
+      </form>
+
+      {% if error %}
+        <div class="error">{{ error }}</div>
+      {% endif %}
+
+      {% if result %}
+        <div class="ok">
+          <div><strong>Zip:</strong> <code>{{ result.zip_path }}</code></div>
+          <div><strong>Clients:</strong> {{ result.client_count }}</div>
+          <div><strong>Checksum ({{ result.checksum_algorithm }}):</strong> <code>{{ result.checksum }}</code></div>
+          <div><strong>Webhook HTTP:</strong> {{ result.webhook_status }}</div>
+          <pre>{{ result.webhook_body }}</pre>
+        </div>
+      {% endif %}
+    </section>
+  </div>
+</body>
+</html>

@@ -1,0 +1,62 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.3.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KEYCLOAK_ADMIN: kcadmin
+      KEYCLOAK_ADMIN_PASSWORD: kcadmin
+      KC_HTTP_PORT: 8080
+      KC_HOSTNAME: localhost
+      KC_HOSTNAME_PORT: 8083
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8083:8080"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  ingest-api:
+    build: ./ingest-api
+    ports:
+      - "8080:8080"
+    environment:
+      SERVER_PORT: 8080
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8083/realms/farther
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
+    volumes:
+      - /tmp:/tmp
+    extra_hosts:
+      - "localhost:host-gateway"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  harness:
+    build: ./harness
+    ports:
+      - "8081:8081"
+    environment:
+      HARNESS_PORT: 8081
+      HARNESS_PUBLIC_BASE_URL: http://localhost:8081
+      KEYCLOAK_PUBLIC_BASE_URL: http://localhost:8083
+      KEYCLOAK_INTERNAL_BASE_URL: http://keycloak:8080
+      KEYCLOAK_REALM: farther
+      KEYCLOAK_CLIENT_ID: harness
+      INGEST_API_BASE_URL: http://ingest-api:8080
+      SESSION_SECRET: change-me-local-dev-only
+      OUTPUT_DIR: /tmp
+    volumes:
+      - /tmp:/tmp
+    extra_hosts:
+      - "localhost:host-gateway"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      ingest-api:
+        condition: service_started

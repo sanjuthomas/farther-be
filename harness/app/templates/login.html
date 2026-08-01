@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title }}</title>
+  <style>
+    :root {
+      --bg: #f3efe6;
+      --ink: #1c2430;
+      --accent: #0f6a5a;
+      --card: #fffdf8;
+      --line: #d7d0c3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top left, #dff3ee 0%, transparent 40%),
+        linear-gradient(160deg, #f7f2e8, #e8efe9 55%, #f3efe6);
+      display: grid;
+      place-items: center;
+      padding: 2rem;
+    }
+    .panel {
+      width: min(420px, 100%);
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 2rem;
+    }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 1.8rem;
+      letter-spacing: 0.02em;
+    }
+    p { margin: 0 0 1.5rem; line-height: 1.5; }
+    a.button, button {
+      display: inline-block;
+      background: var(--accent);
+      color: white;
+      text-decoration: none;
+      border: 0;
+      padding: 0.75rem 1.2rem;
+      font: inherit;
+      cursor: pointer;
+    }
+    .error {
+      margin-bottom: 1rem;
+      color: #8a1f1f;
+      background: #f8e8e8;
+      padding: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <h1>Farther Feed Harness</h1>
+    <p>Sign in with Keycloak as an admin user to generate client portfolio feed zips.</p>
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    <a class="button" href="/login">Login with Keycloak</a>
+  </main>
+</body>
+</html>
