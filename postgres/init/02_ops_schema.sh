@@ -8,6 +8,12 @@ CREATE SCHEMA IF NOT EXISTS ops;
 COMMENT ON SCHEMA ops IS
   'Operational ingest state (webhooks, job tracking). Separate database from portfolio user data.';
 
+CREATE TYPE ops.webhook_event_status AS ENUM (
+    'ACCEPTED',
+    'PROCESSING',
+    'PROCESSED'
+);
+
 CREATE TABLE ops.webhook_event (
     id                  BIGSERIAL PRIMARY KEY,
     event_id            TEXT        NOT NULL,
@@ -18,22 +24,59 @@ CREATE TABLE ops.webhook_event (
     checksum            TEXT        NOT NULL,
     checksum_algorithm  TEXT        NOT NULL,
     payload             JSONB       NOT NULL,
-    status              TEXT        NOT NULL,
+    status              ops.webhook_event_status NOT NULL,
+    owner               TEXT,
+    claimed_at          TIMESTAMPTZ,
     recorded_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT webhook_event_event_id_uq UNIQUE (event_id),
-    CONSTRAINT webhook_event_absolute_path_uq UNIQUE (absolute_path),
-    CONSTRAINT webhook_event_status_check CHECK (status IN ('accepted'))
+    CONSTRAINT webhook_event_absolute_path_uq UNIQUE (absolute_path)
 );
 
 CREATE INDEX webhook_event_recorded_at_idx ON ops.webhook_event (recorded_at DESC);
 CREATE INDEX webhook_event_status_idx ON ops.webhook_event (status);
+CREATE INDEX webhook_event_accepted_recorded_at_idx
+    ON ops.webhook_event (recorded_at ASC)
+    WHERE status = 'ACCEPTED';
 
 COMMENT ON TABLE ops.webhook_event IS
   'Webhook receipts persisted only after checksum verification succeeds, before 202 is returned.';
 COMMENT ON COLUMN ops.webhook_event.payload IS
   'Full webhook JSON payload as received (snake_case).';
 COMMENT ON COLUMN ops.webhook_event.status IS
-  'Processing state at record time. Currently only accepted.';
+  'Lifecycle: ACCEPTED (checksum OK, recorded), PROCESSING (extractor claimed), PROCESSED (unzip done).';
+COMMENT ON COLUMN ops.webhook_event.owner IS
+  'Extractor/scheduler instance id that claimed the row for PROCESSING.';
+COMMENT ON COLUMN ops.webhook_event.claimed_at IS
+  'When the extractor claimed this row (status moved to PROCESSING).';
 COMMENT ON COLUMN ops.webhook_event.recorded_at IS
   'When ingest-api persisted this row (after checksum match).';
+
+-- Coordinates of files extracted from an accepted zip (Kafka source later).
+CREATE TABLE ops.feed_file (
+    id                BIGSERIAL PRIMARY KEY,
+    webhook_event_id  BIGINT      NOT NULL,
+    event_id          TEXT        NOT NULL,
+    zip_file_name     TEXT        NOT NULL,
+    file_name         TEXT        NOT NULL,
+    client_id         TEXT        NOT NULL,
+    absolute_path     TEXT        NOT NULL,
+    recorded_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT feed_file_zip_and_name_uq UNIQUE (zip_file_name, file_name),
+    CONSTRAINT feed_file_absolute_path_uq UNIQUE (absolute_path)
+);
+
+CREATE INDEX feed_file_event_id_idx ON ops.feed_file (event_id);
+CREATE INDEX feed_file_client_id_idx ON ops.feed_file (client_id);
+CREATE INDEX feed_file_webhook_event_id_idx ON ops.feed_file (webhook_event_id);
+
+COMMENT ON TABLE ops.feed_file IS
+  'One row per unzipped feed file. Distinct on (zip_file_name, file_name) for idempotent retries.';
+COMMENT ON COLUMN ops.feed_file.zip_file_name IS
+  'Zip file name only (e.g. client-portfolio-….zip), not the full landing path.';
+COMMENT ON COLUMN ops.feed_file.file_name IS
+  'Entry name inside the zip / relative path under the extract directory (unchanged).';
+COMMENT ON COLUMN ops.feed_file.client_id IS
+  'Derived from the entry base name without extension (e.g. CLT-10001.json → CLT-10001).';
+COMMENT ON COLUMN ops.feed_file.absolute_path IS
+  'Absolute path under /farther-feed/staging/{zip_file_name}/…';
 EOSQL

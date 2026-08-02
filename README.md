@@ -12,14 +12,15 @@ docker compose up --build
 |---|---|
 | http://localhost:8081 | Harness UI |
 | http://localhost:8080/actuator/health | ingest-api health |
+| http://localhost:8082/actuator/health | extractor health |
 | http://localhost:8083 | Keycloak |
 | `localhost:5433` | Postgres — user data db `farther`, ops db `farther_ops` (`farther` / `farther`) |
 
 **Login:** `admin` / `admin` (realm role `admin`)
 
-Flow: login → enter `N` → harness writes `/farther-feed/landing/client-portfolio-{UTC}.zip` (host: `~/work/farther-feed/landing`) → POSTs webhook to ingest-api with absolute path + SHA-256 checksum → on match, ingest-api persists the webhook to **`farther_ops`**, then returns `202 accepted`.
+Flow: login → enter `N` → harness writes `/farther-feed/landing/client-portfolio-{UTC}.zip` (host: `~/work/farther-feed/landing`) → POSTs webhook to ingest-api with absolute path + SHA-256 checksum → on match, ingest-api persists the webhook to **`farther_ops`** (`ACCEPTED`), then returns `202 accepted` → **extractor** claims one `ACCEPTED` row, unzips to `/farther-feed/staging/{zip-file-name}/` (entry names unchanged), writes one `ops.feed_file` row per file (unique `zip_file_name` + `file_name`), marks `PROCESSED`.
 
-Feed zips are shared via a bind mount (override host path with `FEED_LANDING_HOST_PATH` if needed).
+Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
 
 ### Databases
 
@@ -28,7 +29,9 @@ Feed zips are shared via a bind mount (override host path with `FEED_LANDING_HOS
 | `farther` | Portfolio user data (`portfolio.*`) | `postgres/init/01_schema.sql` |
 | `farther_ops` | Ops / ingest tracking (`ops.*`) | `postgres/init/00_create_ops_db.sql` + `02_ops_schema.sh` |
 
-`ops.webhook_event` stores the webhook payload and denormalized feed fields **only after checksum verification succeeds**. Persistence completes before the API returns accepted; failures to write do not return `202`.
+`ops.webhook_event` stores the webhook payload and denormalized feed fields **only after checksum verification succeeds**. Persistence completes before the API returns accepted; failures to write do not return `202`. Row `status` is enum `ops.webhook_event_status`: `ACCEPTED` → `PROCESSING` → `PROCESSED`.
+
+`ops.feed_file` stores extract coordinates (one row per unzipped file). Distinct on `(zip_file_name, file_name)` so retries do not create duplicates. Kafka Connect source comes later.
 
 ## Local tests
 
@@ -36,13 +39,16 @@ Feed zips are shared via a bind mount (override host path with `FEED_LANDING_HOS
 # ingest-api
 cd ingest-api && mvn verify
 
+# extractor
+cd extractor && mvn verify
+
 # harness
 cd harness && python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
 ```
 
-Coverage gate: **≥ 80%** for both apps.
+Coverage gate: **≥ 80%** for ingest-api, extractor, and harness.
 
 See [AGENTS.md](AGENTS.md) for contracts and scope boundaries.
 

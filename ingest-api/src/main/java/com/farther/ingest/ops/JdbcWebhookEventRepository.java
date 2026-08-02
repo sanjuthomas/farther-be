@@ -23,7 +23,7 @@ public class JdbcWebhookEventRepository implements WebhookEventRepository {
                 payload,
                 status,
                 recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'accepted', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'ACCEPTED'::ops.webhook_event_status, ?)
             """;
 
     private final JdbcTemplate jdbcTemplate;

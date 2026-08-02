@@ -62,6 +62,25 @@ services:
       postgres:
         condition: service_healthy
 
+  extractor:
+    build: ./extractor
+    ports:
+      - "8082:8082"
+    environment:
+      SERVER_PORT: 8082
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
+      SPRING_DATASOURCE_USERNAME: farther
+      SPRING_DATASOURCE_PASSWORD: farther
+      EXTRACTOR_INSTANCE_ID: extractor-1
+      EXTRACTOR_STAGING_DIR: /farther-feed/staging
+      EXTRACTOR_FIXED_DELAY_MS: "5000"
+    volumes:
+      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
+      - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   harness:
     build: ./harness
     ports:

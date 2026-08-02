@@ -16,6 +16,7 @@ Client portfolio feed ingest path for a wealth-management platform.
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
+| `extractor` | Spring Boot 4.1.0 | `8082` | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
 
 Bring everything up with:
 
@@ -57,7 +58,7 @@ Response on success: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
 
 `ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`).
 
-On checksum match: persist the full webhook payload to `farther_ops.ops.webhook_event` (status `accepted`), then return `202`. If persistence fails, the caller does not get accepted.
+On checksum match: persist the full webhook payload to `farther_ops.ops.webhook_event` (DB status `ACCEPTED`), then return `202`. If persistence fails, the caller does not get accepted. Later lifecycle values: `PROCESSING`, `PROCESSED` (`ops.webhook_event_status` enum).
 
 Zip naming: `/farther-feed/landing/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
 Host dir (default): `/Users/sanjuthomas/work/farther-feed/landing` → mounted in harness + ingest-api as `/farther-feed/landing` (`FEED_LANDING_HOST_PATH` overrides the host side).  
@@ -77,11 +78,13 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 ## Databases
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
-- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification.
+- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for extractor claim).
+- **Extractor:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`. Kafka source on `feed_file` is next phase.
+- Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
 - CQRS read views / mviews: TBD.
-- `ingest-api` datasource points at **`farther_ops` only** today.
+- `ingest-api` and `extractor` datasources point at **`farther_ops` only** today.
 
 ## Repo layout
 
@@ -94,12 +97,13 @@ farther-be/
   keycloak/realm-export.json
   harness/
   ingest-api/
+  extractor/
 ```
 
 ## Quality gates
 
-- Unit test coverage **≥ 80%** for `harness` and `ingest-api`.
+- Unit test coverage **≥ 80%** for `harness`, `ingest-api`, and `extractor`.
 
 ## Out of scope (later)
 
-Zip unzip + ETL into `portfolio.*`, CQRS read views, removed-holding policy, idempotent ingest orchestration.
+Coordinates table + Kafka fan-out, ETL into `portfolio.*`, CQRS read views, removed-holding policy.
