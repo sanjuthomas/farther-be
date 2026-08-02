@@ -130,6 +130,19 @@ farther-be/
   - `etl` (JaCoCo)
   - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
 - New apps should ship with the same **≥ 80%** gate before merge.
+- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce the coverage gate on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
+  - Java: `mvn -B verify` (JaCoCo check in `verify`)
+  - Harness: `pytest` (`--cov-fail-under=80`)
+  - Ops console: `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
+- **Mutation testing (Pitest)** is configured on the three Java apps (`pitest-maven` + `pitest-junit5-plugin`). Not a CI gate yet — run manually:
+
+```bash
+cd ingest-api && mvn org.pitest:pitest-maven:mutationCoverage
+cd stager && mvn org.pitest:pitest-maven:mutationCoverage
+cd etl && mvn org.pitest:pitest-maven:mutationCoverage
+```
+
+HTML reports land in each module’s `target/pit-reports/`.
 
 ## Out of scope (later)
 

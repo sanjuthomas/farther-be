@@ -20,6 +20,8 @@
         <java.version>21</java.version>
         <jacoco.version>0.8.13</jacoco.version>
         <coverage.minimum>0.80</coverage.minimum>
+        <pitest.version>1.19.4</pitest.version>
+        <pitest.junit5.version>1.2.3</pitest.junit5.version>
     </properties>
 
     <dependencies>
@@ -117,6 +119,35 @@
                         </configuration>
                     </execution>
                 </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.pitest</groupId>
+                <artifactId>pitest-maven</artifactId>
+                <version>${pitest.version}</version>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.pitest</groupId>
+                        <artifactId>pitest-junit5-plugin</artifactId>
+                        <version>${pitest.junit5.version}</version>
+                    </dependency>
+                </dependencies>
+                <configuration>
+                    <targetClasses>
+                        <param>com.farther.ingest*</param>
+                    </targetClasses>
+                    <targetTests>
+                        <param>com.farther.ingest*</param>
+                    </targetTests>
+                    <excludedClasses>
+                        <param>com.farther.ingest.IngestApiApplication</param>
+                    </excludedClasses>
+                    <outputFormats>
+                        <outputFormat>HTML</outputFormat>
+                        <outputFormat>XML</outputFormat>
+                    </outputFormats>
+                    <threads>4</threads>
+                    <timestampedReports>false</timestampedReports>
+                </configuration>
             </plugin>
         </plugins>
     </build>

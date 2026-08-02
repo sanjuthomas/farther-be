@@ -1,0 +1,48 @@
+name: ops-console
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "ops-console/**"
+      - ".github/workflows/ops-console.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "ops-console/**"
+      - ".github/workflows/ops-console.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: ops-console
+
+jobs:
+  test:
+    name: Unit tests + coverage ≥ 80%
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ops-console/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test and enforce coverage gate
+        run: npm test
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-console-coverage
+          path: ops-console/coverage/
+          if-no-files-found: ignore

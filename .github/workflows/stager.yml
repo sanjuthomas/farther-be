@@ -1,0 +1,46 @@
+name: stager
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "stager/**"
+      - ".github/workflows/stager.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "stager/**"
+      - ".github/workflows/stager.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: stager
+
+jobs:
+  test:
+    name: Unit tests + coverage ≥ 80%
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: stager/pom.xml
+
+      - name: Test and enforce JaCoCo gate
+        run: mvn -B verify
+
+      - name: Upload JaCoCo report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stager-jacoco
+          path: stager/target/site/jacoco/
+          if-no-files-found: ignore

@@ -1,0 +1,22 @@
+# Manual / full-suite entrypoint that runs every owned application.
+# Day-to-day PRs use the path-filtered per-module workflows.
+name: ci
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ingest-api:
+    uses: ./.github/workflows/ingest-api.yml
+
+  stager:
+    uses: ./.github/workflows/stager.yml
+
+  etl:
+    uses: ./.github/workflows/etl.yml
+
+  harness:
+    uses: ./.github/workflows/harness.yml
+
+  ops-console:
+    uses: ./.github/workflows/ops-console.yml

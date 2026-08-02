@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -90,6 +91,8 @@ class FeedWebhookServiceTest {
         Path zip = tempDir.resolve("client-portfolio-20260801T174003Z.zip");
         Files.writeString(zip, "portfolio-bytes");
         zip.toFile().setReadable(false);
+        // Root / some CI filesystems ignore setReadable(false); skip rather than false-fail.
+        Assumptions.assumeFalse(Files.isReadable(zip), "filesystem ignores setReadable(false)");
 
         try {
             assertThatThrownBy(() -> service.accept(request(zip.toString(), "abc", "SHA-256")))
