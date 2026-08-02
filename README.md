@@ -120,7 +120,8 @@ DDL lives in [`postgres/init/01_schema.sql`](postgres/init/01_schema.sql) and is
 | Feed time | Feed `last_updated` → column **`event_timestamp`** |
 | Money | Custodian values are truth; store `quantity`, `price`, `market_value`, `cost_basis`, `cash_balance` as sent |
 | Currency | Assumed **USD** (no currency column yet) |
-| `total_value` | **Not stored.** ETL validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`; readers compute when needed |
+| `total_value` | **Stored on `account`.** ETL still validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`. Query day balances via `as_of_date` (UTC date of feed `last_updated`) |
+| `as_of_date` | On `account`: calendar date of the opening-balance snapshot (`(last_updated AT TIME ZONE 'UTC')::date`). Prefer this name over `value_date` (settlement jargon) |
 | Removed holdings | Deferred (no disappear / inactive rule yet) |
 | CQRS | Write model = these tables. Read-optimized **view vs materialized view** TBD later |
 | Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s require a **current** parent (`out = CURRENT_OUT`) at **COMMIT** so ETL need not insert in dependency order |
@@ -189,6 +190,8 @@ erDiagram
         date opened_date
         text status
         numeric cash_balance
+        numeric total_value
+        date as_of_date
         timestamptz event_timestamp
         timestamptz in
         timestamptz out
@@ -273,10 +276,12 @@ Thin today; attributes may grow later.
 | `opened_date` | date | |
 | `status` | text | e.g. `ACTIVE` |
 | `cash_balance` | numeric(20,4) | USD |
-| `event_timestamp` | timestamptz | |
+| `total_value` | numeric(20,4) | USD — custodian account total from feed |
+| `as_of_date` | date | UTC date of feed `last_updated` (snapshot day) |
+| `event_timestamp` | timestamptz | Full feed `last_updated` |
 | `in` / `out` | timestamptz | |
 
-**Not stored:** `total_value` (validate at ETL; compute on read).
+Example: balance for an account on a day → `WHERE account_id = … AND as_of_date = DATE '2025-03-02'`.
 
 #### `portfolio.security`
 

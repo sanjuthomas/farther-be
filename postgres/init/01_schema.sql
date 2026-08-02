@@ -86,7 +86,7 @@ COMMENT ON COLUMN portfolio.client.event_timestamp IS
   'Feed last_updated stored as event_timestamp to avoid naming confusion.';
 
 -- ---------------------------------------------------------------------------
--- account (cash_balance USD; total_value NOT stored — validate at ETL, compute on read)
+-- account (cash_balance + total_value USD; as_of_date = UTC date of feed last_updated)
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE portfolio.account (
@@ -99,6 +99,8 @@ CREATE TABLE portfolio.account (
     opened_date      DATE           NOT NULL,
     status           TEXT           NOT NULL,
     cash_balance     NUMERIC(20, 4) NOT NULL,
+    total_value      NUMERIC(20, 4) NOT NULL,
+    as_of_date       DATE           NOT NULL,
     event_timestamp  TIMESTAMPTZ    NOT NULL,
     "in"             TIMESTAMPTZ    NOT NULL,
     "out"            TIMESTAMPTZ    NOT NULL,
@@ -114,10 +116,16 @@ CREATE UNIQUE INDEX account_current_uq
 
 CREATE INDEX account_out_idx ON portfolio.account ("out");
 CREATE INDEX account_client_id_idx ON portfolio.account (client_id);
+CREATE INDEX account_as_of_date_idx ON portfolio.account (as_of_date);
+CREATE INDEX account_account_id_as_of_date_idx ON portfolio.account (account_id, as_of_date);
 
 COMMENT ON TABLE portfolio.account IS
-  'Versioned account. Currency assumed USD. total_value is not persisted; ETL validates feed total_value against cash_balance + sum(holding.market_value).';
+  'Versioned account. Currency assumed USD. total_value stored from feed; ETL still validates vs cash_balance + sum(holding.market_value).';
 COMMENT ON COLUMN portfolio.account.cash_balance IS 'Account cash balance in USD.';
+COMMENT ON COLUMN portfolio.account.total_value IS
+  'Custodian account total (cash + holdings) in USD from the feed; persisted for as-of-day balance queries.';
+COMMENT ON COLUMN portfolio.account.as_of_date IS
+  'Business/as-of calendar date for this snapshot: UTC date portion of feed last_updated (same instant as event_timestamp). Prefer over value_date (settlement jargon).';
 COMMENT ON COLUMN portfolio.account.status IS 'Feed status, e.g. ACTIVE.';
 COMMENT ON COLUMN portfolio.account.account_type IS 'Feed account_type, e.g. INDIVIDUAL, ROTH_IRA.';
 
