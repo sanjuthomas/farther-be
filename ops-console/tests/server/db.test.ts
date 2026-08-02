@@ -12,16 +12,23 @@ vi.mock("pg", () => {
   return { default: { Pool } };
 });
 
-import { createDb } from "../../src/server/db";
+import { createDb, createPortfolioDb } from "../../src/server/db";
 import { testConfig } from "../helpers";
 
 describe("createDb", () => {
-  it("builds a pool from config", () => {
-    const pool = createDb(testConfig({ databaseUrl: "postgresql://a/b" })) as unknown as {
+  it("builds ops and portfolio pools from config", () => {
+    const ops = createDb(testConfig({ databaseUrl: "postgresql://a/ops" })) as unknown as {
       connectionString: string;
       max: number;
     };
-    expect(pool.connectionString).toBe("postgresql://a/b");
-    expect(pool.max).toBe(5);
+    const portfolio = createPortfolioDb(
+      testConfig({ portfolioDatabaseUrl: "postgresql://a/farther" }),
+    ) as unknown as {
+      connectionString: string;
+      max: number;
+    };
+    expect(ops.connectionString).toBe("postgresql://a/ops");
+    expect(ops.max).toBe(5);
+    expect(portfolio.connectionString).toBe("postgresql://a/farther");
   });
 });

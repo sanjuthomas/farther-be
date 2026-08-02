@@ -21,6 +21,7 @@ function envInt(name: string, fallback: number): number {
 export type AppConfig = {
   port: number;
   databaseUrl: string;
+  portfolioDatabaseUrl: string;
   kafkaBootstrapServers: string;
   kafkaTopic: string;
   connectUrl: string;
@@ -37,6 +38,10 @@ export function loadConfig(): AppConfig {
     databaseUrl: env(
       "DATABASE_URL",
       "postgresql://farther:farther@localhost:5433/farther_ops",
+    ),
+    portfolioDatabaseUrl: env(
+      "PORTFOLIO_DATABASE_URL",
+      "postgresql://farther:farther@localhost:5433/farther",
     ),
     kafkaBootstrapServers: env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
     kafkaTopic: env("KAFKA_TOPIC", "portfolio"),

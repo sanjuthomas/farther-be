@@ -1,0 +1,32 @@
+server:
+  port: ${SERVER_PORT:8082}
+
+spring:
+  application:
+    name: stager
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/farther_ops}
+    username: ${SPRING_DATASOURCE_USERNAME:farther}
+    password: ${SPRING_DATASOURCE_PASSWORD:farther}
+  task:
+    scheduling:
+      pool:
+        size: 1
+
+stager:
+  instance-id: ${STAGER_INSTANCE_ID:stager-1}
+  staging-dir: ${STAGER_STAGING_DIR:/farther-feed/staging}
+  fixed-delay-ms: ${STAGER_FIXED_DELAY_MS:2500}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    com.farther.stager: INFO

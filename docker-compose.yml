@@ -161,8 +161,8 @@ services:
       postgres:
         condition: service_healthy
 
-  extractor:
-    build: ./extractor
+  stager:
+    build: ./stager
     ports:
       - "8082:8082"
     environment:
@@ -170,15 +170,54 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      EXTRACTOR_INSTANCE_ID: extractor-1
-      EXTRACTOR_STAGING_DIR: /farther-feed/staging
-      EXTRACTOR_FIXED_DELAY_MS: "5000"
+      STAGER_INSTANCE_ID: stager-1
+      STAGER_STAGING_DIR: /farther-feed/staging
+      STAGER_FIXED_DELAY_MS: "2500"
     volumes:
       - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
       - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
     depends_on:
       postgres:
         condition: service_healthy
+
+  etl:
+    build: ./etl
+    # One replica per portfolio partition (4). Host ports 8086–8089 for local health checks.
+    ports:
+      - "8086-8089:8086"
+    environment:
+      SERVER_PORT: 8086
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
+      SPRING_DATASOURCE_USERNAME: farther
+      SPRING_DATASOURCE_PASSWORD: farther
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_KAFKA_CONSUMER_GROUP_ID: farther-etl
+      ETL_TOPIC: portfolio
+      # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
+    volumes:
+      # Read staging JSON paths published on topic portfolio (ops.feed_file.absolute_path).
+      - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8086/actuator/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    deploy:
+      replicas: 4
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "1.0"
+          memory: 1G
 
   ops-console:
     build: ./ops-console
@@ -187,6 +226,7 @@ services:
     environment:
       OPS_CONSOLE_PORT: 8085
       DATABASE_URL: postgresql://farther:farther@postgres:5432/farther_ops
+      PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_TOPIC: portfolio
       CONNECT_URL: http://kafka-connect:8083
@@ -220,11 +260,14 @@ services:
       KEYCLOAK_REALM: farther
       KEYCLOAK_CLIENT_ID: harness
       INGEST_API_BASE_URL: http://ingest-api:8080
-      EXTRACTOR_BASE_URL: http://extractor:8082
+      STAGER_BASE_URL: http://stager:8082
+      ETL_BASE_URL: http://etl:8086
       OPS_CONSOLE_BASE_URL: http://ops-console:8085
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_CONNECT_URL: http://kafka-connect:8083
       KAFKA_CONNECTOR_NAME: feed-file-connector
+      PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
+      OPS_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther_ops
       SESSION_SECRET: change-me-local-dev-only
       OUTPUT_DIR: /farther-feed/landing
     volumes:
@@ -234,9 +277,13 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
       ingest-api:
         condition: service_started
-      extractor:
+      stager:
+        condition: service_started
+      etl:
         condition: service_started
       ops-console:
         condition: service_started

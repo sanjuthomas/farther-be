@@ -68,14 +68,21 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
         access_token="token",
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
+        portfolio_database_url=None,
     )
     events = await _collect(runner)
     types = [event["type"] for event in events]
     assert "suite_started" in types
     assert "done" in types
     done = next(event for event in events if event["type"] == "done")
+    # pipeline_e2e skips when portfolio DSN is unset; webhook cases still pass.
     assert done["payload"]["summary"]["passed"] == 4
+    assert done["payload"]["summary"]["skipped"] == 1
     assert done["payload"]["summary"]["failed"] == 0
+    assert any(
+        event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
+        for event in events
+    )
 
 
 @respx.mock
@@ -165,4 +172,76 @@ def test_golden_cases_include_expected_ids() -> None:
         "checksum_mismatch",
         "file_missing",
         "unsupported_checksum_algorithm",
+        "pipeline_e2e",
     }
+
+
+@respx.mock
+async def test_pipeline_e2e_logs_duration(tmp_path: Path, monkeypatch) -> None:
+    from app.evals.portfolio_probe import PortfolioSnapshot
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-e2e", "status": "accepted", "message": None}
+        )
+    )
+
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import StagerSnapshot
+
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=5.0),
+            processed_at=recorded + timedelta(seconds=5.05),
+        )
+
+    async def immediate_ready(*_args, **_kwargs) -> PortfolioSnapshot:
+        return PortfolioSnapshot(1, 1, 2, 3, 2)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_portfolio", immediate_ready)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "pipeline_e2e"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    log_messages = [
+        event["payload"]["message"]
+        for event in events
+        if event["type"] == "log"
+    ]
+    assert any("E2E stage generate:" in message for message in log_messages)
+    assert any("E2E stage webhook:" in message for message in log_messages)
+    assert any(
+        "E2E stage stager:" in message
+        and "claim=" in message
+        and "process=" in message
+        for message in log_messages
+    )
+    assert any("E2E stage portfolio:" in message for message in log_messages)
+    assert any(
+        "E2E duration:" in message
+        and "generate=" in message
+        and "webhook=" in message
+        and "stager=" in message
+        and "claim=" in message
+        and "process=" in message
+        and "portfolio=" in message
+        for message in log_messages
+    )

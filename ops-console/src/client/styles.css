@@ -35,9 +35,9 @@ a {
 }
 
 .shell {
-  width: min(1200px, 100%);
+  width: min(1600px, 100%);
   margin: 0 auto;
-  padding: 1.5rem 1.25rem 2.5rem;
+  padding: 1.5rem 1.5rem 2.5rem;
 }
 
 .top {
@@ -86,37 +86,41 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.stages {
+  display: flex;
+  flex-direction: column;
   gap: 1rem;
-}
-
-@media (max-width: 960px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
-  padding: 1rem 1.1rem 1.15rem;
-  min-height: 320px;
+  padding: 1.1rem 1.25rem 1.25rem;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
+  width: 100%;
 }
 
 .panel h2 {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: 1.25rem;
+}
+
+.panel-sub {
+  margin: -0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
 }
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 0.65rem;
+}
+
+.stats-wide {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
 .stat {
@@ -154,7 +158,7 @@ button:disabled {
   overflow: auto;
   border: 1px solid var(--line);
   background: #fff;
-  flex: 1;
+  max-height: 280px;
 }
 
 table {

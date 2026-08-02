@@ -27,6 +27,7 @@ CREATE TABLE ops.webhook_event (
     status              ops.webhook_event_status NOT NULL,
     owner               TEXT,
     claimed_at          TIMESTAMPTZ,
+    processed_at        TIMESTAMPTZ,
     recorded_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT webhook_event_event_id_uq UNIQUE (event_id),
     CONSTRAINT webhook_event_absolute_path_uq UNIQUE (absolute_path)
@@ -37,21 +38,24 @@ CREATE INDEX webhook_event_status_idx ON ops.webhook_event (status);
 CREATE INDEX webhook_event_accepted_recorded_at_idx
     ON ops.webhook_event (recorded_at ASC)
     WHERE status = 'ACCEPTED';
+CREATE INDEX webhook_event_processed_at_idx ON ops.webhook_event (processed_at DESC);
 
 COMMENT ON TABLE ops.webhook_event IS
   'Webhook receipts persisted only after checksum verification succeeds, before 202 is returned.';
 COMMENT ON COLUMN ops.webhook_event.payload IS
   'Full webhook JSON payload as received (snake_case).';
 COMMENT ON COLUMN ops.webhook_event.status IS
-  'Lifecycle: ACCEPTED (checksum OK, recorded), PROCESSING (extractor claimed), PROCESSED (unzip done).';
+  'Lifecycle: ACCEPTED (checksum OK, recorded), PROCESSING (stager claimed), PROCESSED (unzip done).';
 COMMENT ON COLUMN ops.webhook_event.owner IS
-  'Extractor/scheduler instance id that claimed the row for PROCESSING.';
+  'Stager/scheduler instance id that claimed the row for PROCESSING.';
 COMMENT ON COLUMN ops.webhook_event.claimed_at IS
-  'When the extractor claimed this row (status moved to PROCESSING).';
+  'When the stager claimed this row (status moved to PROCESSING).';
+COMMENT ON COLUMN ops.webhook_event.processed_at IS
+  'When the stager finished unzip + feed_file inserts (status moved to PROCESSED).';
 COMMENT ON COLUMN ops.webhook_event.recorded_at IS
   'When ingest-api persisted this row (after checksum match).';
 
--- Coordinates of files extracted from an accepted zip (Kafka source later).
+-- Coordinates of files staged from an accepted zip (Kafka JDBC source / etl).
 CREATE TABLE ops.feed_file (
     id                BIGSERIAL PRIMARY KEY,
     webhook_event_id  BIGINT      NOT NULL,

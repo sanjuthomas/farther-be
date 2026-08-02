@@ -63,10 +63,21 @@ async def check_ingest_api(settings: Settings, client: httpx.AsyncClient | None 
     )
 
 
-async def check_extractor(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
-    url = f"{settings.extractor_base_url.rstrip('/')}/actuator/health"
+async def check_stager(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+    url = f"{settings.stager_base_url.rstrip('/')}/actuator/health"
     return await _probe(
-        name="extractor",
+        name="stager",
+        url=url,
+        client=client,
+        ok_when=lambda response: response.status_code == 200
+        and str(_safe_json(response).get("status", "")).upper() == "UP",
+    )
+
+
+async def check_etl(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+    url = f"{settings.etl_base_url.rstrip('/')}/actuator/health"
+    return await _probe(
+        name="etl",
         url=url,
         client=client,
         ok_when=lambda response: response.status_code == 200
@@ -188,7 +199,8 @@ async def check_dependencies(settings: Settings) -> dict[str, Any]:
             await asyncio.gather(
                 check_keycloak(settings, client),
                 check_ingest_api(settings, client),
-                check_extractor(settings, client),
+                check_stager(settings, client),
+                check_etl(settings, client),
                 check_ops_console(settings, client),
                 check_kafka(settings, client),
                 check_kafka_connect(settings, client),

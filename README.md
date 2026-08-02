@@ -12,16 +12,19 @@ docker compose up --build
 |---|---|
 | http://localhost:8081 | Harness UI |
 | http://localhost:8080/actuator/health | ingest-api health |
-| http://localhost:8082/actuator/health | extractor health |
+| http://localhost:8082/actuator/health | stager health |
 | http://localhost:8083 | Keycloak |
 | http://localhost:8084 | Kafka Connect (JDBC Source) REST API |
 | http://localhost:8085 | Ops Console (arrival / staging / Kafka lag) |
+| http://localhost:8086/actuator/health | etl health |
 | `localhost:9092` | Kafka (KRaft) |
 | `localhost:5433` | Postgres — user data db `farther`, ops db `farther_ops` (`farther` / `farther`) |
 
 **Login:** `admin` / `admin` (realm role `admin`)
 
-Flow: login → enter `N` → harness writes `/farther-feed/landing/client-portfolio-{UTC}.zip` (host: `~/work/farther-feed/landing`) → POSTs webhook to ingest-api with absolute path + SHA-256 checksum → on match, ingest-api persists the webhook to **`farther_ops`** (`ACCEPTED`), then returns `202 accepted` → **extractor** claims one `ACCEPTED` row, unzips to `/farther-feed/staging/{zip-file-name}/` (entry names unchanged), writes one `ops.feed_file` row per file (unique `zip_file_name` + `file_name`), marks `PROCESSED`.
+Flow: login → enter `N` → harness writes `/farther-feed/landing/client-portfolio-{UTC}.zip` (host: `~/work/farther-feed/landing`) → POSTs webhook to ingest-api with absolute path + SHA-256 checksum → on match, ingest-api persists the webhook to **`farther_ops`** (`ACCEPTED`), then returns `202 accepted` → **stager** claims one `ACCEPTED` row, unzips to `/farther-feed/staging/{zip-file-name}/` (entry names unchanged), writes one `ops.feed_file` row per file (unique `zip_file_name` + `file_name`), marks `PROCESSED` → JDBC Source publishes coordinates to Kafka topic **`portfolio`** → **etl** reads the staging JSON and writes versioned advisor/client/account/security/holding rows into **`farther.portfolio.*`** (one file = one transaction).
+
+Harness **Start integration tests** includes `pipeline_e2e`, which exercises that full path and prints `E2E duration: …s` on the live log once portfolio rows appear.
 
 Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
 
@@ -71,7 +74,13 @@ Tracks:
 |---|---|
 | Arrival | `ops.webhook_event` by status, queue age, recent receipts |
 | Staging | `ops.feed_file` counts, active PROCESSING claims, recent files |
-| Kafka | JDBC **publish lag** (`max(feed_file.id) − connector offset`), topic end offsets, consumer-group lag (when ETL exists) |
+| Kafka | JDBC **publish lag** (`max(feed_file.id) − connector offset`), topic end offsets, consumer-group lag (`farther-etl`) |
+
+### ETL (transform / load)
+
+Spring Boot service (`etl/`, port **8086**, Lombok). Consumes topic `portfolio` (group `farther-etl`), opens the file at `absolute_path`, and loads the whole client portfolio in a single DB transaction against database **`farther`**.
+
+Versioning (instruction-service style): current row has `"out" = 9999-12-31T23:59:59Z`; on reload, close current (`"out" = now`) and insert the next `version_number`. v1 always inserts a new version even when attributes are unchanged. Securities resolve by current CUSIP; new securities take `nextval('portfolio.security_id_seq')`.
 
 ```bash
 # Overview JSON (with bearer token)
@@ -87,8 +96,11 @@ cd ops-console && npm install && npm run dev
 # ingest-api
 cd ingest-api && mvn verify
 
-# extractor
-cd extractor && mvn verify
+# stager
+cd stager && mvn verify
+
+# etl
+cd etl && mvn verify
 
 # harness
 cd harness && python -m venv .venv && source .venv/bin/activate
@@ -99,7 +111,7 @@ pytest
 cd ops-console && npm test
 ```
 
-Coverage gate: **≥ 80%** for ingest-api, extractor, harness, and ops-console (server + UI).
+Coverage gate: **≥ 80%** for ingest-api, stager, etl, harness, and ops-console (server + UI).
 
 See [AGENTS.md](AGENTS.md) for contracts and scope boundaries.
 

@@ -9,11 +9,13 @@ import type { KafkaMetricsClient } from "./kafka.js";
 import { fetchArrivalSnapshot } from "./metrics/arrival.js";
 import { fetchKafkaSnapshot } from "./metrics/kafka.js";
 import { fetchOverview } from "./metrics/overview.js";
+import { fetchPortfolioSnapshot } from "./metrics/portfolio.js";
 import { fetchStagingSnapshot } from "./metrics/staging.js";
 
 export type AppDeps = {
   config: AppConfig;
   db: Db;
+  portfolioDb: Db;
   connect: ConnectClient;
   kafka: KafkaMetricsClient;
 };
@@ -46,7 +48,13 @@ export function createApp(deps: AppDeps): Hono {
   api.get("/me", (c) => c.json({ user: c.get("user") }));
 
   api.get("/overview", async (c) => {
-    const snap = await fetchOverview(deps.db, deps.connect, deps.kafka, deps.config);
+    const snap = await fetchOverview(
+      deps.db,
+      deps.portfolioDb,
+      deps.connect,
+      deps.kafka,
+      deps.config,
+    );
     return c.json(snap);
   });
 
@@ -64,6 +72,10 @@ export function createApp(deps: AppDeps): Hono {
         deps.config.connectorName,
       ),
     ),
+  );
+
+  api.get("/portfolio", async (c) =>
+    c.json(await fetchPortfolioSnapshot(deps.portfolioDb)),
   );
 
   app.route("/api", api);

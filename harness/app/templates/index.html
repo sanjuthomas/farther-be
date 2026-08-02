@@ -142,7 +142,8 @@
     .badge.failed { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
     .badge.skipped { color: var(--skip); border-color: #e2d3a4; background: #f8f1dc; }
     .badge.running { color: var(--accent); border-color: #a9d4cb; background: #e8f5f1; }
-    #eval-log {
+    #eval-log,
+    #load-log {
       width: 100%;
       min-height: 220px;
       resize: vertical;
@@ -150,6 +151,19 @@
       padding: 0.8rem;
       background: #152028;
       color: #e7eef2;
+    }
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin: 0 0 1rem;
+    }
+    .preset-row button {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      padding: 0.35rem 0.7rem;
+      font-size: 0.9rem;
     }
     .hint { color: #405064; margin: 0 0 1rem; }
     .health-grid {
@@ -208,9 +222,15 @@
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>
-        <div class="health-card" data-service="extractor">
+        <div class="health-card" data-service="stager">
           <div class="row">
-            <strong>extractor</strong>
+            <strong>stager</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+        </div>
+        <div class="health-card" data-service="etl">
+          <div class="row">
+            <strong>etl</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>
@@ -291,12 +311,46 @@
       <label for="eval-log" style="margin-top: 1rem;">Live logs</label>
       <textarea id="eval-log" readonly placeholder="Evaluation logs will stream here..."></textarea>
     </section>
+
+    <section class="panel">
+      <div class="section-heading">
+        <h2>Load / Stress tests</h2>
+        <button type="button" id="run-load">Start load test</button>
+      </div>
+      <p class="hint">
+        Generates a unique N-client zip (fresh advisor/client/account/CUSIP IDs),
+        posts the webhook, then times stager claim/process and portfolio load —
+        same stage breakdown as the end-to-end integration case.
+      </p>
+      <label for="load_client_count">Number of client JSON files (N)</label>
+      <input
+        id="load_client_count"
+        name="load_client_count"
+        type="number"
+        min="1"
+        max="10000"
+        value="100"
+        required
+      />
+      <div class="preset-row" id="load-presets">
+        <button type="button" data-n="100">100</button>
+        <button type="button" data-n="500">500</button>
+        <button type="button" data-n="1000">1000</button>
+        <button type="button" data-n="2000">2000</button>
+        <button type="button" data-n="5000">5000</button>
+      </div>
+      <label for="load-log">Live logs</label>
+      <textarea id="load-log" readonly placeholder="Load test logs will stream here..."></textarea>
+    </section>
   </div>
 
   <script>
     (() => {
       const runButton = document.getElementById("run-evals");
       const logArea = document.getElementById("eval-log");
+      const loadButton = document.getElementById("run-load");
+      const loadCountInput = document.getElementById("load_client_count");
+      const loadLogArea = document.getElementById("load-log");
       const healthCheckedAt = document.getElementById("health-checked-at");
       const stats = {
         passed: document.getElementById("stat-passed"),
@@ -305,6 +359,7 @@
         total: document.getElementById("stat-total"),
       };
       let source = null;
+      let loadSource = null;
 
       async function refreshDependencyHealth() {
         try {
@@ -425,6 +480,67 @@
             "Evaluation stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
           );
           finish();
+        };
+      });
+
+      function appendLoadLog(line) {
+        const stamp = new Date().toISOString();
+        loadLogArea.value += `[${stamp}] ${line}\n`;
+        loadLogArea.scrollTop = loadLogArea.scrollHeight;
+      }
+
+      function finishLoad() {
+        loadButton.disabled = false;
+        if (loadSource) {
+          loadSource.close();
+          loadSource = null;
+        }
+      }
+
+      document.querySelectorAll("#load-presets button").forEach((button) => {
+        button.addEventListener("click", () => {
+          loadCountInput.value = button.getAttribute("data-n");
+        });
+      });
+
+      loadButton.addEventListener("click", () => {
+        if (loadSource) loadSource.close();
+        const n = Number(loadCountInput.value);
+        if (!Number.isInteger(n) || n < 1 || n > 10000) {
+          loadLogArea.value = "";
+          appendLoadLog("Enter a client count between 1 and 10000.");
+          return;
+        }
+        loadLogArea.value = "";
+        loadButton.disabled = true;
+        appendLoadLog(`Connecting to load stream for N=${n}...`);
+
+        loadSource = new EventSource(`/load/run?client_count=${encodeURIComponent(n)}`);
+
+        loadSource.addEventListener("log", (event) => {
+          const data = JSON.parse(event.data);
+          appendLoadLog(data.payload.message);
+        });
+
+        loadSource.addEventListener("done", (event) => {
+          const data = JSON.parse(event.data);
+          if (data.payload && data.payload.auth_error) {
+            appendLoadLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
+          } else if (data.payload && data.payload.busy) {
+            appendLoadLog("Runner busy (integration or load test already running).");
+          } else if (data.payload && data.payload.ok === false) {
+            appendLoadLog(`Load stream closed with error: ${data.payload.error || "unknown"}`);
+          } else {
+            appendLoadLog("Load stream closed.");
+          }
+          finishLoad();
+        });
+
+        loadSource.onerror = () => {
+          appendLoadLog(
+            "Load stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
+          );
+          finishLoad();
         };
       });
     })();

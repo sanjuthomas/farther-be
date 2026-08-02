@@ -72,9 +72,31 @@ export type KafkaSnapshot = {
   consumerLagTotal: number;
 };
 
+export type PortfolioClientRow = {
+  clientId: string;
+  advisorId: string;
+  versionNumber: number;
+  firstName: string;
+  lastName: string;
+  eventTimestamp: string;
+  inAt: string;
+};
+
+export type PortfolioSnapshot = {
+  currentAdvisors: number;
+  currentClients: number;
+  currentAccounts: number;
+  currentHoldings: number;
+  currentSecurities: number;
+  clientsLast1h: number;
+  clientsLast24h: number;
+  recent: PortfolioClientRow[];
+};
+
 export type OverviewSnapshot = {
   generatedAt: string;
   arrival: ArrivalSnapshot;
   staging: StagingSnapshot;
   kafka: KafkaSnapshot;
+  portfolio: PortfolioSnapshot;
 };

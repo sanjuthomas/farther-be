@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createConnectClient } from "./connect.js";
-import { createDb } from "./db.js";
+import { createDb, createPortfolioDb } from "./db.js";
 import { createKafkaMetricsClient } from "./kafka.js";
 
 const config = loadConfig();
 const db = createDb(config);
+const portfolioDb = createPortfolioDb(config);
 const connect = createConnectClient(config);
 const kafka = createKafkaMetricsClient(config);
 
@@ -18,7 +19,7 @@ if (!config.staticDir && process.env.NODE_ENV === "production") {
   config.staticDir = defaultStatic;
 }
 
-const app = createApp({ config, db, connect, kafka });
+const app = createApp({ config, db, portfolioDb, connect, kafka });
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`ops-console listening on http://localhost:${info.port}`);
@@ -27,7 +28,7 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
 async function shutdown() {
   console.log("shutting down…");
   await kafka.disconnect();
-  await db.end();
+  await Promise.all([db.end(), portfolioDb.end()]);
   server.close();
   process.exit(0);
 }

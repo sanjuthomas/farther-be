@@ -6,7 +6,8 @@ import respx
 from app.config import Settings
 from app.health import (
     check_dependencies,
-    check_extractor,
+    check_etl,
+    check_stager,
     check_ingest_api,
     check_kafka,
     check_kafka_connect,
@@ -24,11 +25,14 @@ def _settings() -> Settings:
         keycloak_realm="farther",
         keycloak_client_id="harness",
         ingest_api_base_url="http://ingest-api:8080",
-        extractor_base_url="http://extractor:8082",
+        stager_base_url="http://stager:8082",
+        etl_base_url="http://etl:8086",
         ops_console_base_url="http://ops-console:8085",
         kafka_bootstrap_servers="kafka:29092",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
+        portfolio_database_url="",
+        ops_database_url="",
         session_secret="secret",
         output_dir="/tmp",
         port=8081,
@@ -56,13 +60,23 @@ async def test_check_ingest_api_up() -> None:
 
 
 @respx.mock
-async def test_check_extractor_up() -> None:
-    respx.get("http://extractor:8082/actuator/health").mock(
+async def test_check_stager_up() -> None:
+    respx.get("http://stager:8082/actuator/health").mock(
         return_value=httpx.Response(200, json={"status": "UP"})
     )
-    result = await check_extractor(_settings())
+    result = await check_stager(_settings())
     assert result.status == "up"
-    assert result.name == "extractor"
+    assert result.name == "stager"
+
+
+@respx.mock
+async def test_check_etl_up() -> None:
+    respx.get("http://etl:8086/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    result = await check_etl(_settings())
+    assert result.status == "up"
+    assert result.name == "etl"
 
 
 @respx.mock
@@ -114,11 +128,14 @@ async def test_check_kafka_down_on_bad_host() -> None:
         keycloak_realm="farther",
         keycloak_client_id="harness",
         ingest_api_base_url="http://ingest-api:8080",
-        extractor_base_url="http://extractor:8082",
+        stager_base_url="http://stager:8082",
+        etl_base_url="http://etl:8086",
         ops_console_base_url="http://ops-console:8085",
         kafka_bootstrap_servers="127.0.0.1:1",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
+        portfolio_database_url="",
+        ops_database_url="",
         session_secret="secret",
         output_dir="/tmp",
         port=8081,
@@ -134,7 +151,10 @@ async def test_check_dependencies_degraded() -> None:
         return_value=httpx.Response(200, json={"issuer": "http://localhost:8083/realms/farther"})
     )
     respx.get("http://ingest-api:8080/actuator/health").mock(return_value=httpx.Response(503))
-    respx.get("http://extractor:8082/actuator/health").mock(
+    respx.get("http://stager:8082/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.get("http://etl:8086/actuator/health").mock(
         return_value=httpx.Response(200, json={"status": "UP"})
     )
     respx.get("http://ops-console:8085/health").mock(
@@ -151,7 +171,8 @@ async def test_check_dependencies_degraded() -> None:
     statuses = {item["name"]: item["status"] for item in payload["services"]}
     assert statuses["keycloak"] == "up"
     assert statuses["ingest-api"] == "down"
-    assert statuses["extractor"] == "up"
+    assert statuses["stager"] == "up"
+    assert statuses["etl"] == "up"
     assert statuses["ops-console"] == "up"
     assert statuses["kafka-connect"] == "up"
 

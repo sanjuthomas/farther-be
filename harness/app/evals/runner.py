@@ -20,11 +20,15 @@ class EvalRunner:
         access_token: str,
         ingest_api_base_url: str,
         output_dir: Path,
+        portfolio_database_url: str | None = None,
+        ops_database_url: str | None = None,
         cases: list[EvalCase] | None = None,
     ) -> None:
         self._access_token = access_token
         self._ingest_api_base_url = ingest_api_base_url
         self._output_dir = output_dir
+        self._portfolio_database_url = portfolio_database_url
+        self._ops_database_url = ops_database_url
         self._cases = cases or list(GOLDEN_CASES)
 
     async def run(self) -> AsyncIterator[EvalEvent]:
@@ -97,6 +101,8 @@ class EvalRunner:
                     output_dir=self._output_dir,
                     http_client=http_client,
                     log=capture_log,
+                    portfolio_database_url=self._portfolio_database_url,
+                    ops_database_url=self._ops_database_url,
                 )
 
                 case_task = asyncio.create_task(self._run_case(case, ctx, result, event_queue))

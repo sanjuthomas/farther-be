@@ -6,7 +6,8 @@ Client portfolio feed ingest path for a wealth-management platform.
 
 - A zip of per-client JSON files lands on disk.
 - A webhook notifies `ingest-api` (checksum verification, then ops persistence).
-- Postgres: `farther` (portfolio user data) and `farther_ops` (ops / webhook tracking). ETL into portfolio tables is next.
+- Postgres: `farther` (portfolio user data) and `farther_ops` (ops / webhook tracking).
+- Kafka topic `portfolio` carries feed-file coordinates; `etl` loads versioned rows into `portfolio.*`.
 
 ## Services
 
@@ -20,7 +21,8 @@ Client portfolio feed ingest path for a wealth-management platform.
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
 | `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, Kafka/JDBC lag |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
-| `extractor` | Spring Boot 4.1.0 | `8082` | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
+| `stager` | Spring Boot 4.1.0 | `8082` | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
+| `etl` | Spring Boot 4.1.0 + Lombok | `8086` | Consumes `portfolio`, parses staging JSON, versioned write to `farther.portfolio.*` (one file = one TX) |
 
 Bring everything up with:
 
@@ -71,27 +73,29 @@ JSON entries inside zip: `{client_id}.json`.
 
 ## Golden evals (harness)
 
-The harness hosts live integration evals against ingest-api:
+The harness hosts live integration evals:
 
 - `checksum_match` — valid zip + matching SHA-256 → expect `202 accepted`
 - `checksum_mismatch` — valid zip + wrong SHA-256 → expect `422 rejected`
 - `file_missing` — webhook for a non-existent `absolute_path` (no file written) → expect `400 rejected`
 - `unsupported_checksum_algorithm` — webhook with `checksum_algorithm=MD5` → expect `400 rejected` listing accepted values
+- `pipeline_e2e` — zip → webhook → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
 
-UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard.
+UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
 ## Databases
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
-- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for extractor claim).
-- **Extractor:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`.
+- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for stager claim).
+- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
-- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = `max(feed_file.id) − JDBC incrementing offset`. Consumer lag listed when groups commit on `portfolio`. DLQs deferred.
+- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Versioning: find current (`out = 9999-12-31T23:59:59Z`), close previous (`out = now`), insert next version (always a new version in v1, even if unchanged). Datasource is **`farther`**. Staging mount is read-only.
+- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = `max(feed_file.id) − JDBC incrementing offset`. Consumer lag listed when groups commit on `portfolio` (group `farther-etl`). DLQs deferred.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
 - CQRS read views / mviews: TBD.
-- `ingest-api` and `extractor` datasources point at **`farther_ops` only** today.
+- `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`**.
 
 ## Repo layout
 
@@ -106,7 +110,8 @@ farther-be/
   harness/
   ops-console/
   ingest-api/
-  extractor/
+  stager/
+  etl/
 ```
 
 ## Quality gates
@@ -114,10 +119,11 @@ farther-be/
 - Unit test coverage **≥ 80%** for every application we own:
   - `harness` (pytest-cov)
   - `ingest-api` (JaCoCo)
-  - `extractor` (JaCoCo)
+  - `stager` (JaCoCo)
+  - `etl` (JaCoCo)
   - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
 - New apps should ship with the same **≥ 80%** gate before merge.
 
 ## Out of scope (later)
 
-Kafka consumers / ETL into `portfolio.*`, CQRS read views, removed-holding policy.
+CQRS read views, removed-holding policy (absent holdings not closed), ETL change-detection skip, DLQ.

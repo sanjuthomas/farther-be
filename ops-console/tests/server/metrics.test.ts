@@ -88,7 +88,7 @@ describe("fetchArrivalSnapshot", () => {
             status: "PROCESSING",
             source: "harness",
             absolute_path: "/b.zip",
-            owner: "extractor-1",
+            owner: "stager-1",
             claimed_at: new Date("2026-08-02T12:00:00.000Z"),
             recorded_at: new Date("2026-08-02T11:00:00.000Z"),
           },
@@ -208,9 +208,31 @@ describe("fetchKafkaSnapshot / overview", () => {
     expect(snap.topicMessages).toBe(12);
     expect(snap.consumerLagTotal).toBe(3);
 
-    const overview = await fetchOverview(db, connect, kafka, {
+    const portfolioDb = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes("AS advisors")) {
+          return {
+            rows: [
+              {
+                advisors: "1",
+                clients: "2",
+                accounts: "3",
+                holdings: "4",
+                securities: "5",
+                clients_1h: "0",
+                clients_24h: "2",
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      }),
+    };
+
+    const overview = await fetchOverview(db, portfolioDb as never, connect, kafka, {
       port: 8085,
       databaseUrl: "x",
+      portfolioDatabaseUrl: "y",
       kafkaBootstrapServers: "kafka:29092",
       kafkaTopic: "portfolio",
       connectUrl: "http://c",
@@ -221,6 +243,7 @@ describe("fetchKafkaSnapshot / overview", () => {
       authDisabled: true,
     });
     expect(overview.kafka.publishLag).toBe(2);
+    expect(overview.portfolio.currentClients).toBe(2);
     expect(overview.generatedAt).toMatch(/T/);
   });
 });

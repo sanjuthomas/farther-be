@@ -19,11 +19,14 @@ def _settings(tmp_path: Path) -> Settings:
         keycloak_realm="farther",
         keycloak_client_id="harness",
         ingest_api_base_url="http://ingest-api:8080",
-        extractor_base_url="http://extractor:8082",
+        stager_base_url="http://stager:8082",
+        etl_base_url="http://etl:8086",
         ops_console_base_url="http://ops-console:8085",
         kafka_bootstrap_servers="kafka:29092",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
+        portfolio_database_url="",
+        ops_database_url="",
         session_secret="test-secret",
         output_dir=str(tmp_path),
         port=8081,
@@ -83,8 +86,10 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     home = client.get("/")
     assert home.status_code == 200
     assert "Generate zip" in home.text
+    assert "Load / Stress tests" in home.text
+    assert "Start load test" in home.text
     assert "Dependency health" in home.text
-    assert 'data-service="extractor"' in home.text
+    assert 'data-service="stager"' in home.text
     assert 'data-service="ops-console"' in home.text
     assert 'data-service="kafka"' in home.text
     assert 'data-service="kafka-connect"' in home.text
@@ -101,7 +106,10 @@ def test_dependencies_health_endpoint(tmp_path: Path) -> None:
     respx.get("http://ingest-api:8080/actuator/health").mock(
         return_value=httpx.Response(200, json={"status": "UP"})
     )
-    respx.get("http://extractor:8082/actuator/health").mock(
+    respx.get("http://stager:8082/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.get("http://etl:8086/actuator/health").mock(
         return_value=httpx.Response(200, json={"status": "UP"})
     )
     respx.get("http://ops-console:8085/health").mock(
@@ -121,7 +129,8 @@ def test_dependencies_health_endpoint(tmp_path: Path) -> None:
     assert names == {
         "keycloak",
         "ingest-api",
-        "extractor",
+        "stager",
+        "etl",
         "ops-console",
         "kafka",
         "kafka-connect",

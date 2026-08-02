@@ -11,6 +11,7 @@ import {
 } from "./auth";
 import { ArrivalPanel } from "./components/ArrivalPanel";
 import { KafkaPanel } from "./components/KafkaPanel";
+import { PortfolioPanel } from "./components/PortfolioPanel";
 import { StagingPanel } from "./components/StagingPanel";
 
 const REFRESH_MS = 5000;
@@ -82,7 +83,9 @@ export function App() {
     return (
       <div className="banner">
         <h1>Farther Ops Console</h1>
-        <p className="meta">Sign in with Keycloak to view arrival, staging, and Kafka lag.</p>
+        <p className="meta">
+          Sign in with Keycloak to view arrival, staging, Kafka, and portfolio status.
+        </p>
         {error && <p className="error">{error}</p>}
         <p style={{ marginTop: "1.25rem" }}>
           <button type="button" onClick={() => void beginLogin(config)}>
@@ -99,7 +102,7 @@ export function App() {
         <div>
           <h1>Ops Console</h1>
           <p className="meta">
-            Arrival · Staging · Kafka
+            Arrival · Staging · Kafka · Portfolio
             {overview
               ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}`
               : ""}
@@ -120,10 +123,11 @@ export function App() {
       {error && <p className="error">{error}</p>}
 
       {overview && (
-        <div className="grid">
+        <div className="stages">
           <ArrivalPanel data={overview.arrival} />
           <StagingPanel data={overview.staging} />
           <KafkaPanel data={overview.kafka} />
+          <PortfolioPanel data={overview.portfolio} />
         </div>
       )}
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.feed_generator import build_client_payload, generate_zip, utc_timestamp
+from app.feed_generator import build_client_payload, generate_zip, new_run_id, utc_timestamp
 
 
 def test_utc_timestamp_format() -> None:
@@ -21,6 +21,24 @@ def test_build_client_payload_shape() -> None:
     assert payload["last_updated"].endswith("Z")
 
 
+def test_build_client_payload_unique_run_ids() -> None:
+    run_id = "abc123def0"
+    payload = build_client_payload(
+        1, now=datetime(2026, 8, 1, tzinfo=timezone.utc), run_id=run_id
+    )
+    assert payload["client_id"] == "CLT-abc123def0-1"
+    assert payload["advisor_id"] == "ADV-abc123def0-1"
+    assert payload["accounts"][0]["account_id"] == "ACC-abc123def0-1-0"
+    cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"]}
+    assert cusips
+    assert "922908769" not in cusips
+    other = build_client_payload(
+        1, now=datetime(2026, 8, 1, tzinfo=timezone.utc), run_id="zzz999zzz9"
+    )
+    other_cusips = {h["cusip"] for h in other["accounts"][0]["holdings"]}
+    assert cusips.isdisjoint(other_cusips)
+
+
 def test_generate_zip_writes_named_json_entries(tmp_path: Path) -> None:
     generated = generate_zip(
         2,
@@ -28,11 +46,21 @@ def test_generate_zip_writes_named_json_entries(tmp_path: Path) -> None:
         now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc),
     )
     assert generated.zip_path.name == "client-portfolio-20260801T174000Z.zip"
+    assert [p["client_id"] for p in generated.payloads] == ["CLT-10001", "CLT-10002"]
     with zipfile.ZipFile(generated.zip_path) as archive:
         names = sorted(archive.namelist())
         assert names == ["CLT-10001.json", "CLT-10002.json"]
         first = json.loads(archive.read("CLT-10001.json"))
         assert first["client_id"] == "CLT-10001"
+
+
+def test_generate_zip_with_run_id(tmp_path: Path) -> None:
+    run_id = new_run_id()
+    generated = generate_zip(1, tmp_path, run_id=run_id)
+    assert generated.run_id == run_id
+    assert generated.payloads[0]["client_id"] == f"CLT-{run_id}-1"
+    with zipfile.ZipFile(generated.zip_path) as archive:
+        assert archive.namelist() == [f"CLT-{run_id}-1.json"]
 
 
 def test_generate_zip_rejects_non_positive() -> None:

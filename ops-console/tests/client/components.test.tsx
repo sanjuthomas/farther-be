@@ -2,12 +2,13 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ArrivalPanel } from "../../src/client/components/ArrivalPanel";
 import { KafkaPanel } from "../../src/client/components/KafkaPanel";
+import { PortfolioPanel } from "../../src/client/components/PortfolioPanel";
 import { StagingPanel } from "../../src/client/components/StagingPanel";
 import { Stat } from "../../src/client/components/Stat";
 import { sampleOverview } from "../helpers";
 
 describe("panels", () => {
-  it("renders arrival staging kafka and stat", () => {
+  it("renders arrival staging kafka portfolio and stat", () => {
     const overview = sampleOverview();
     overview.kafka.consumerGroups = [
       {
@@ -36,6 +37,10 @@ describe("panels", () => {
     render(<KafkaPanel data={overview.kafka} />);
     expect(screen.getByText("Kafka")).toBeTruthy();
     expect(screen.getByText("etl")).toBeTruthy();
+
+    render(<PortfolioPanel data={overview.portfolio} />);
+    expect(screen.getByText("Portfolio")).toBeTruthy();
+    expect(screen.getByText("ADV-0002")).toBeTruthy();
 
     render(<Stat label="X" value={1} tone="ok" />);
     expect(screen.getByText("X")).toBeTruthy();

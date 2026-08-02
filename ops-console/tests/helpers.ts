@@ -5,6 +5,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     port: 8085,
     databaseUrl: "postgresql://farther:farther@localhost:5433/farther_ops",
+    portfolioDatabaseUrl: "postgresql://farther:farther@localhost:5433/farther",
     kafkaBootstrapServers: "kafka:29092",
     kafkaTopic: "portfolio",
     connectUrl: "http://kafka-connect:8083",
@@ -73,6 +74,26 @@ export function sampleOverview(): OverviewSnapshot {
       topicMessages: 7,
       consumerGroups: [],
       consumerLagTotal: 0,
+    },
+    portfolio: {
+      currentAdvisors: 2,
+      currentClients: 5,
+      currentAccounts: 7,
+      currentHoldings: 14,
+      currentSecurities: 6,
+      clientsLast1h: 1,
+      clientsLast24h: 5,
+      recent: [
+        {
+          clientId: "CLT-10001",
+          advisorId: "ADV-0002",
+          versionNumber: 1,
+          firstName: "Client1",
+          lastName: "Example",
+          eventTimestamp: "2026-08-02T02:58:00.000Z",
+          inAt: "2026-08-02T02:58:00.000Z",
+        },
+      ],
     },
   };
 }
