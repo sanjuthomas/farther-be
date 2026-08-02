@@ -25,8 +25,8 @@ def _settings(tmp_path: Path) -> Settings:
         kafka_bootstrap_servers="kafka:29092",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
-        portfolio_database_url="",
-        ops_database_url="",
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
         session_secret="test-secret",
         output_dir=str(tmp_path),
         port=8081,
@@ -91,13 +91,15 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     assert "Dependency health" in home.text
     assert 'data-service="stager"' in home.text
     assert 'data-service="ops-console"' in home.text
+    assert 'data-service="postgres"' in home.text
     assert 'data-service="kafka"' in home.text
     assert 'data-service="kafka-connect"' in home.text
     assert "admin" in home.text
 
 
 @respx.mock
-def test_dependencies_health_endpoint(tmp_path: Path) -> None:
+def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("app.health.ping_postgres", lambda _dsn: None)
     client = TestClient(create_app(_settings(tmp_path)))
     _login_as_admin(client)
     respx.get("http://keycloak:8080/realms/farther/.well-known/openid-configuration").mock(
@@ -132,11 +134,13 @@ def test_dependencies_health_endpoint(tmp_path: Path) -> None:
         "stager",
         "etl",
         "ops-console",
+        "postgres",
         "kafka",
         "kafka-connect",
     }
     statuses = {item["name"]: item["status"] for item in payload["services"]}
     assert statuses["kafka-connect"] == "up"
+    assert statuses["postgres"] == "up"
 
 
 @respx.mock

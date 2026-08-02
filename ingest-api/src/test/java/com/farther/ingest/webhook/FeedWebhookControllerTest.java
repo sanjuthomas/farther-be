@@ -79,6 +79,25 @@ class FeedWebhookControllerTest {
     }
 
     @Test
+    void returnsBadRequestWhenAbsolutePathAlreadyRegistered() throws Exception {
+        when(feedWebhookService.accept(any()))
+                .thenThrow(new DuplicateFeedPathException(
+                        "evt-6", java.nio.file.Path.of("/tmp/client-portfolio-20260801T174000Z.zip")));
+
+        mockMvc.perform(post("/webhooks/v1/feeds/client-portfolio")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload("evt-6")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value("rejected"))
+                .andExpect(jsonPath("$.event_id").value("evt-6"))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("Feed file already registered")))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("absolute_path")));
+    }
+
+    @Test
     void returnsBadRequestForUnsupportedChecksumAlgorithm() throws Exception {
         mockMvc.perform(post("/webhooks/v1/feeds/client-portfolio")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import org.springframework.dao.DataIntegrityViolationException;
 
 class FeedWebhookServiceTest {
 
@@ -98,6 +99,47 @@ class FeedWebhookServiceTest {
         assertThatThrownBy(() -> service.accept(request))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("db down");
+    }
+
+    @Test
+    void acceptRejectsDuplicateAbsolutePathAsInvalidInput() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174005Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(new DataIntegrityViolationException(
+                        "duplicate",
+                        new RuntimeException(
+                                "ERROR: duplicate key value violates unique constraint "
+                                        + "\"webhook_event_absolute_path_uq\" "
+                                        + "Detail: Key (absolute_path)=("
+                                        + zip
+                                        + ") already exists.")))
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+
+        assertThatThrownBy(() -> service.accept(request))
+                .isInstanceOf(DuplicateFeedPathException.class)
+                .hasMessageContaining("Feed file already registered")
+                .hasMessageContaining(zip.toString());
+    }
+
+    @Test
+    void acceptRethrowsUnrelatedDataIntegrityViolations() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174006Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(new DataIntegrityViolationException(
+                        "duplicate",
+                        new RuntimeException(
+                                "ERROR: duplicate key value violates unique constraint "
+                                        + "\"webhook_event_event_id_uq\"")))
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+
+        assertThatThrownBy(() -> service.accept(request))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     private static FeedArrivedRequest request(String path, String checksum, String algorithm) {

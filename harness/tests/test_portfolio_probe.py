@@ -3,8 +3,11 @@ from __future__ import annotations
 import pytest
 
 from app.evals.portfolio_probe import (
+    EntityVersion,
     PortfolioSnapshot,
+    PortfolioVersionSnapshot,
     wait_for_portfolio,
+    wait_for_portfolio_versions,
     wait_for_run_portfolio,
 )
 
@@ -68,6 +71,81 @@ async def test_wait_for_portfolio_times_out(monkeypatch: pytest.MonkeyPatch) -> 
             timeout_s=0.05,
             poll_s=0.01,
         )
+
+
+def test_portfolio_version_snapshot_ready() -> None:
+    ready = PortfolioVersionSnapshot(
+        advisor=EntityVersion(2, 1),
+        client=EntityVersion(2, 1),
+        accounts=(EntityVersion(2, 1), EntityVersion(2, 1)),
+        securities=(EntityVersion(2, 1),),
+        holdings=(EntityVersion(2, 1), EntityVersion(2, 1)),
+    )
+    assert ready.ready(
+        min_version=2,
+        expected_accounts=2,
+        expected_securities=1,
+        expected_holdings=2,
+    )
+    assert not ready.ready(
+        min_version=2,
+        expected_accounts=2,
+        expected_securities=1,
+        expected_holdings=3,
+    )
+    assert not EntityVersion(2, 0).ready(min_version=2)
+    assert EntityVersion(1, 0).ready(min_version=1)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_portfolio_versions_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    logs: list[str] = []
+
+    async def fake_fetch(database_url: str, **_kwargs) -> PortfolioVersionSnapshot:
+        del database_url
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return PortfolioVersionSnapshot(
+                advisor=EntityVersion(1, 0),
+                client=EntityVersion(1, 0),
+                accounts=(EntityVersion(1, 0),),
+                securities=(EntityVersion(1, 0),),
+                holdings=(EntityVersion(1, 0),),
+            )
+        return PortfolioVersionSnapshot(
+            advisor=EntityVersion(2, 1),
+            client=EntityVersion(2, 1),
+            accounts=(EntityVersion(2, 1),),
+            securities=(EntityVersion(2, 1),),
+            holdings=(EntityVersion(2, 1),),
+        )
+
+    async def capture(message: str) -> None:
+        logs.append(message)
+
+    monkeypatch.setattr(
+        "app.evals.portfolio_probe.fetch_portfolio_version_snapshot", fake_fetch
+    )
+    monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
+
+    snapshot = await wait_for_portfolio_versions(
+        "postgresql://example",
+        advisor_id="ADV-abc-1",
+        client_id="CLT-abc-1",
+        account_ids=["ACC-abc-1-0"],
+        cusips=["AAAA11111"],
+        expected_holdings=1,
+        min_version=2,
+        timeout_s=5,
+        poll_s=0.01,
+        log=capture,
+    )
+    assert snapshot.client.current_version == 2
+    assert snapshot.advisor.closed_versions == 1
+    assert any("Entity versions ready" in line for line in logs)
 
 
 @pytest.mark.asyncio

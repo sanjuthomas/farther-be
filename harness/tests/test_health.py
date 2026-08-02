@@ -13,7 +13,9 @@ from app.health import (
     check_kafka_connect,
     check_keycloak,
     check_ops_console,
+    check_postgres,
     first_kafka_broker,
+    redact_database_url,
 )
 
 
@@ -31,8 +33,8 @@ def _settings() -> Settings:
         kafka_bootstrap_servers="kafka:29092",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
-        portfolio_database_url="",
-        ops_database_url="",
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
         session_secret="secret",
         output_dir="/tmp",
         port=8081,
@@ -134,8 +136,8 @@ async def test_check_kafka_down_on_bad_host() -> None:
         kafka_bootstrap_servers="127.0.0.1:1",
         kafka_connect_url="http://kafka-connect:8083",
         kafka_connector_name="feed-file-connector",
-        portfolio_database_url="",
-        ops_database_url="",
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
         session_secret="secret",
         output_dir="/tmp",
         port=8081,
@@ -145,8 +147,36 @@ async def test_check_kafka_down_on_bad_host() -> None:
     assert result.name == "kafka"
 
 
+def test_redact_database_url() -> None:
+    assert (
+        redact_database_url("postgresql://farther:secret@postgres:5432/farther")
+        == "postgresql://farther:***@postgres:5432/farther"
+    )
+
+
+async def test_check_postgres_up(monkeypatch) -> None:
+    monkeypatch.setattr("app.health.ping_postgres", lambda _dsn: None)
+    result = await check_postgres(_settings())
+    assert result.status == "up"
+    assert result.name == "postgres"
+    assert "farther ok" in result.detail
+    assert "farther_ops ok" in result.detail
+    assert "***" in result.url
+
+
+async def test_check_postgres_down(monkeypatch) -> None:
+    def boom(_dsn: str) -> None:
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr("app.health.ping_postgres", boom)
+    result = await check_postgres(_settings())
+    assert result.status == "down"
+    assert "connection refused" in result.detail
+
+
 @respx.mock
-async def test_check_dependencies_degraded() -> None:
+async def test_check_dependencies_degraded(monkeypatch) -> None:
+    monkeypatch.setattr("app.health.ping_postgres", lambda _dsn: None)
     respx.get("http://keycloak:8080/realms/farther/.well-known/openid-configuration").mock(
         return_value=httpx.Response(200, json={"issuer": "http://localhost:8083/realms/farther"})
     )
@@ -174,6 +204,7 @@ async def test_check_dependencies_degraded() -> None:
     assert statuses["stager"] == "up"
     assert statuses["etl"] == "up"
     assert statuses["ops-console"] == "up"
+    assert statuses["postgres"] == "up"
     assert statuses["kafka-connect"] == "up"
 
 

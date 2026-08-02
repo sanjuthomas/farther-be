@@ -26,7 +26,7 @@
         linear-gradient(160deg, #f7f2e8, #e8efe9 55%, #f3efe6);
       padding: 2rem;
     }
-    .wrap { width: min(960px, 100%); margin: 0 auto; }
+    .wrap { width: min(1600px, 100%); margin: 0 auto; }
     header {
       display: flex;
       justify-content: space-between;
@@ -168,29 +168,35 @@
     .hint { color: #405064; margin: 0 0 1rem; }
     .health-grid {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.75rem;
-    }
-    @media (min-width: 900px) {
-      .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+      gap: 0.55rem;
     }
     .health-card {
       border: 1px solid var(--line);
       background: #fff;
-      padding: 0.9rem 1rem;
+      padding: 0.55rem 0.6rem;
+      min-width: 0;
     }
     .health-card .row {
       display: flex;
-      justify-content: space-between;
-      gap: 0.75rem;
-      align-items: center;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.35rem;
+    }
+    .health-card .row strong {
+      font-size: 0.88rem;
+      line-height: 1.2;
+      word-break: break-word;
     }
     .badge.up { color: var(--pass); border-color: #b7dcc8; background: #eef8f2; }
     .badge.down { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
     .badge.checking { color: var(--pending); }
+    @media (max-width: 1100px) {
+      .health-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
     @media (max-width: 720px) {
       .dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .health-grid { grid-template-columns: 1fr; }
+      .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -208,7 +214,7 @@
 
     <section class="panel">
       <h2>Dependency health</h2>
-      <p class="hint">Live status for core services, Kafka, and Connect. Refreshes every 5 seconds.</p>
+      <p class="hint">Live status for core services, Postgres, Kafka, and Connect. Refreshes every 5 seconds.</p>
       <div class="health-grid">
         <div class="health-card" data-service="keycloak">
           <div class="row">
@@ -237,6 +243,12 @@
         <div class="health-card" data-service="ops-console">
           <div class="row">
             <strong>ops-console</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+        </div>
+        <div class="health-card" data-service="postgres">
+          <div class="row">
+            <strong>postgres</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>

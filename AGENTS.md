@@ -63,7 +63,7 @@ Content-Type: application/json
 
 Response on success: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
 
-`ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`).
+`ingest-api` reads the file at `absolute_path`, recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Missing/unreadable file → `400` with `{ "event_id", "status": "rejected", "message" }`. Unknown `checksum_algorithm` fails bean validation with `400` and a message listing accepted values (currently `SHA-256`). Duplicate `absolute_path` (unique on `ops.webhook_event`) → `400 rejected` with a message that the feed path is already registered.
 
 On checksum match: persist the full webhook payload to `farther_ops.ops.webhook_event` (DB status `ACCEPTED`), then return `202`. If persistence fails, the caller does not get accepted. Later lifecycle values: `PROCESSING`, `PROCESSED` (`ops.webhook_event_status` enum).
 
@@ -79,7 +79,12 @@ The harness hosts live integration evals:
 - `checksum_mismatch` — valid zip + wrong SHA-256 → expect `422 rejected`
 - `file_missing` — webhook for a non-existent `absolute_path` (no file written) → expect `400 rejected`
 - `unsupported_checksum_algorithm` — webhook with `checksum_algorithm=MD5` → expect `400 rejected` listing accepted values
-- `pipeline_e2e` — zip → webhook → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
+- `blank_event_id` — webhook with empty `event_id` → expect `400 rejected`
+- `duplicate_absolute_path` — accept once, then re-POST same `absolute_path` → expect `400 rejected` (already registered)
+- `stager_e2e` — zip → webhook → poll `farther_ops` until webhook `PROCESSED` + `feed_file` rows
+- `pipeline_e2e` — zip → webhook → stager → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
+- `multi_client_pipeline` — zip with N=3 unique clients → webhook → stager → portfolio for the whole run
+- `entity_version_bump` — load same advisor/client/account/security/holding IDs twice via distinct zips → each entity current `version_number` is 2 with a closed prior version
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 

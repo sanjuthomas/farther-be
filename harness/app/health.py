@@ -4,8 +4,10 @@ import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 import httpx
+import psycopg
 
 from app.config import Settings
 
@@ -133,6 +135,78 @@ async def check_kafka(settings: Settings, client: httpx.AsyncClient | None = Non
         )
 
 
+def redact_database_url(database_url: str) -> str:
+    """Hide password in a Postgres DSN for health UI / logs."""
+    parsed = urlparse(database_url)
+    if not parsed.password:
+        return database_url
+    user = parsed.username or ""
+    host = parsed.hostname or ""
+    netloc = f"{user}:***@{host}"
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
+def ping_postgres(database_url: str) -> None:
+    with psycopg.connect(database_url, connect_timeout=3) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+
+
+async def check_postgres(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
+    """SELECT 1 against portfolio and ops Postgres databases."""
+    del client  # unused; signature matches other checkers
+    checked_at = _utc_now()
+    targets: list[tuple[str, str]] = []
+    if settings.portfolio_database_url:
+        targets.append(("farther", settings.portfolio_database_url))
+    if settings.ops_database_url:
+        targets.append(("farther_ops", settings.ops_database_url))
+
+    display_url = (
+        redact_database_url(settings.portfolio_database_url)
+        if settings.portfolio_database_url
+        else redact_database_url(settings.ops_database_url)
+        if settings.ops_database_url
+        else "postgresql://"
+    )
+
+    if not targets:
+        return ServiceHealth(
+            name="postgres",
+            status="down",
+            detail="no database URL configured",
+            checked_at=checked_at,
+            url=display_url,
+        )
+
+    ok_labels: list[str] = []
+    for label, dsn in targets:
+        try:
+            await asyncio.to_thread(ping_postgres, dsn)
+        except Exception as exc:  # noqa: BLE001 - surface probe failure to UI
+            return ServiceHealth(
+                name="postgres",
+                status="down",
+                detail=f"{label}: {exc}",
+                checked_at=checked_at,
+                url=display_url,
+            )
+        ok_labels.append(label)
+
+    return ServiceHealth(
+        name="postgres",
+        status="up",
+        detail=" · ".join(f"{label} ok" for label in ok_labels),
+        checked_at=checked_at,
+        url=display_url,
+    )
+
+
 async def check_kafka_connect(
     settings: Settings, client: httpx.AsyncClient | None = None
 ) -> ServiceHealth:
@@ -202,6 +276,7 @@ async def check_dependencies(settings: Settings) -> dict[str, Any]:
                 check_stager(settings, client),
                 check_etl(settings, client),
                 check_ops_console(settings, client),
+                check_postgres(settings, client),
                 check_kafka(settings, client),
                 check_kafka_connect(settings, client),
             )

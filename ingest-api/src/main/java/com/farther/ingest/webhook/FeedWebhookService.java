@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -49,7 +50,18 @@ public class FeedWebhookService {
             throw new ChecksumMismatchException(request.eventId(), providedChecksum, computedChecksum);
         }
 
-        webhookEventRepository.saveAccepted(request);
+        try {
+            webhookEventRepository.saveAccepted(request);
+        } catch (DataIntegrityViolationException ex) {
+            if (isAbsolutePathConflict(ex)) {
+                log.warn(
+                        "Rejected feed webhook eventId={} reason=duplicate_absolute_path absolutePath={}",
+                        request.eventId(),
+                        absolutePath);
+                throw new DuplicateFeedPathException(request.eventId(), absolutePath);
+            }
+            throw ex;
+        }
 
         log.info(
                 "Accepted feed webhook eventId={} eventType={} occurredAt={} source={} absolutePath={} checksumAlgorithm={} checksum={}",
@@ -61,5 +73,11 @@ public class FeedWebhookService {
                 request.feed().checksumAlgorithm(),
                 providedChecksum);
         return FeedArrivedResponse.accepted(request.eventId());
+    }
+
+    private static boolean isAbsolutePathConflict(DataIntegrityViolationException ex) {
+        String message = String.valueOf(ex.getMostSpecificCause().getMessage());
+        return message.contains("webhook_event_absolute_path_uq")
+                || message.contains("(absolute_path)");
     }
 }

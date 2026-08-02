@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 from uuid import uuid4
@@ -10,7 +11,11 @@ import httpx
 
 from app.checksum import sha256_file
 from app.evals.ops_probe import derive_ops_database_url, wait_for_stager
-from app.evals.portfolio_probe import wait_for_portfolio
+from app.evals.portfolio_probe import (
+    wait_for_portfolio,
+    wait_for_portfolio_versions,
+    wait_for_run_portfolio,
+)
 from app.feed_generator import generate_zip, new_run_id
 from app.webhook_client import post_feed_arrived
 
@@ -38,6 +43,42 @@ class EvalCase:
     name: str
     description: str
     run: Callable[[EvalCaseContext], Awaitable[None]]
+
+
+def _require_ops_database_url(ctx: EvalCaseContext) -> str:
+    if ctx.ops_database_url:
+        return ctx.ops_database_url
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL / OPS_DATABASE_URL not configured")
+    try:
+        return derive_ops_database_url(ctx.portfolio_database_url)
+    except ValueError as exc:
+        raise EvalSkipped(str(exc)) from exc
+
+
+async def _post_accepted_webhook(
+    ctx: EvalCaseContext,
+    *,
+    absolute_path: str,
+    checksum: str,
+) -> str:
+    response = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+    )
+    await ctx.log(f"Webhook HTTP {response.status_code}: {response.text}")
+    if response.status_code != 202:
+        raise AssertionError(f"Expected HTTP 202, got {response.status_code}")
+    body = response.json()
+    if body.get("status") != "accepted":
+        raise AssertionError(f"Expected status=accepted, got {body}")
+    event_id = body.get("event_id")
+    if not event_id:
+        raise AssertionError(f"Expected event_id in webhook response, got {body}")
+    return str(event_id)
 
 
 async def _checksum_match(ctx: EvalCaseContext) -> None:
@@ -149,17 +190,132 @@ async def _unsupported_checksum_algorithm(ctx: EvalCaseContext) -> None:
         raise AssertionError(f"Expected accepted-values guidance, got {body}")
 
 
+async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
+    """Same landing zip path twice must fail unique absolute_path as 400 rejected."""
+    await ctx.log("Generating zip for duplicate absolute_path case (N=1)")
+    generated = generate_zip(1, ctx.output_dir / "evals" / "duplicate_absolute_path")
+    absolute_path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    await ctx.log(f"Created {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    first = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+    )
+    await ctx.log(f"First webhook HTTP {first.status_code}: {first.text}")
+    if first.status_code != 202:
+        raise AssertionError(f"Expected first POST HTTP 202, got {first.status_code}")
+    first_body = first.json()
+    if first_body.get("status") != "accepted":
+        raise AssertionError(f"Expected first status=accepted, got {first_body}")
+
+    await ctx.log("Posting same absolute_path again with a new event_id")
+    second = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+    )
+    await ctx.log(f"Second webhook HTTP {second.status_code}: {second.text}")
+    if second.status_code != 400:
+        raise AssertionError(f"Expected second POST HTTP 400, got {second.status_code}")
+    body = second.json()
+    if body.get("status") != "rejected":
+        raise AssertionError(f"Expected status=rejected, got {body}")
+    message = body.get("message") or ""
+    if "already registered" not in message.lower():
+        raise AssertionError(
+            f"Expected duplicate absolute_path message, got {body}"
+        )
+    if "absolute_path" not in message:
+        raise AssertionError(
+            f"Expected message to mention absolute_path, got {body}"
+        )
+
+
+async def _blank_event_id(ctx: EvalCaseContext) -> None:
+    """Exercise bean-validation rejection for a blank event_id."""
+    absolute_path = str(
+        (ctx.output_dir / "evals" / "blank_event_id" / f"evt-{uuid4().hex}.zip").resolve()
+    )
+    await ctx.log("Calling webhook with blank event_id")
+
+    response = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        "a" * 64,
+        client=ctx.http_client,
+        event_id="",
+    )
+    await ctx.log(f"Webhook HTTP {response.status_code}: {response.text}")
+
+    if response.status_code != 400:
+        raise AssertionError(f"Expected HTTP 400, got {response.status_code}")
+    body = response.json()
+    if body.get("status") != "rejected":
+        raise AssertionError(f"Expected status=rejected, got {body}")
+
+
+async def _stager_e2e(ctx: EvalCaseContext) -> None:
+    """Zip → webhook → stager PROCESSED + feed_file rows (stops before Kafka/etl)."""
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    await ctx.log(f"Stager e2e: generating unique zip (N=1) run_id={run_id}")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "stager_e2e", run_id=run_id
+    )
+    absolute_path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    client_id = generated.payloads[0]["client_id"]
+    await ctx.log(f"Created {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(
+        ctx, absolute_path=absolute_path, checksum=checksum
+    )
+    await ctx.log(
+        "Polling farther_ops for stager claim/process "
+        f"(event_id={event_id}, client_id={client_id})..."
+    )
+    stager_snap = await wait_for_stager(
+        ops_database_url,
+        event_id=event_id,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if (
+        stager_snap.claim_s is None
+        or stager_snap.process_s is None
+        or stager_snap.stager_s is None
+    ):
+        raise AssertionError(
+            "Stager timestamps incomplete after wait: "
+            f"recorded_at={stager_snap.recorded_at} "
+            f"claimed_at={stager_snap.claimed_at} "
+            f"processed_at={stager_snap.processed_at}"
+        )
+    await ctx.log(
+        f"Stager e2e ok: stager={stager_snap.stager_s:.2f}s "
+        f"(claim={stager_snap.claim_s:.2f}s process={stager_snap.process_s:.2f}s) "
+        f"feed_files={stager_snap.feed_files}"
+    )
+
+
 async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     """Zip → ingest webhook → stager → Kafka/etl → current rows in portfolio.*."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
-    ops_database_url = ctx.ops_database_url
-    if not ops_database_url:
-        try:
-            ops_database_url = derive_ops_database_url(ctx.portfolio_database_url)
-        except ValueError as exc:
-            raise EvalSkipped(str(exc)) from exc
+    ops_database_url = _require_ops_database_url(ctx)
 
     started = time.perf_counter()
     run_id = new_run_id()
@@ -193,25 +349,11 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     await ctx.log(f"E2E stage generate: {generate_s:.2f}s")
 
     t0 = time.perf_counter()
-    response = await post_feed_arrived(
-        ctx.ingest_api_base_url,
-        ctx.access_token,
-        absolute_path,
-        checksum,
-        client=ctx.http_client,
+    event_id = await _post_accepted_webhook(
+        ctx, absolute_path=absolute_path, checksum=checksum
     )
     webhook_s = time.perf_counter() - t0
-    await ctx.log(f"Webhook HTTP {response.status_code}: {response.text}")
     await ctx.log(f"E2E stage webhook: {webhook_s:.2f}s")
-
-    if response.status_code != 202:
-        raise AssertionError(f"Expected HTTP 202, got {response.status_code}")
-    body = response.json()
-    if body.get("status") != "accepted":
-        raise AssertionError(f"Expected status=accepted, got {body}")
-    event_id = body.get("event_id")
-    if not event_id:
-        raise AssertionError(f"Expected event_id in webhook response, got {body}")
 
     await ctx.log(
         "Polling farther_ops for stager claim/process timestamps "
@@ -278,6 +420,188 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     )
 
 
+async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
+    """Zip with N=3 clients → webhook → stager → portfolio for the whole run."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    client_count = 3
+    run_id = new_run_id()
+    await ctx.log(
+        f"Multi-client e2e: generating unique zip N={client_count} run_id={run_id}"
+    )
+    generated = generate_zip(
+        client_count,
+        ctx.output_dir / "evals" / "multi_client_pipeline",
+        run_id=run_id,
+    )
+    absolute_path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    await ctx.log(f"Created {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(
+        ctx, absolute_path=absolute_path, checksum=checksum
+    )
+    await ctx.log(
+        "Polling farther_ops for stager "
+        f"(event_id={event_id}, expected_files={client_count})..."
+    )
+    stager_snap = await wait_for_stager(
+        ops_database_url,
+        event_id=event_id,
+        client_id=None,
+        expected_files=client_count,
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if stager_snap.stager_s is None:
+        raise AssertionError(
+            "Stager timestamps incomplete after wait: "
+            f"recorded_at={stager_snap.recorded_at} "
+            f"claimed_at={stager_snap.claimed_at} "
+            f"processed_at={stager_snap.processed_at}"
+        )
+    await ctx.log(
+        f"Stager ready: {stager_snap.stager_s:.2f}s feed_files={stager_snap.feed_files}"
+    )
+
+    await ctx.log(
+        f"Polling farther.portfolio.* for run_id={run_id} N={client_count}..."
+    )
+    snapshot = await wait_for_run_portfolio(
+        ctx.portfolio_database_url,
+        run_id=run_id,
+        expected_clients=client_count,
+        timeout_s=180.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"Multi-client e2e ok: advisor={snapshot.advisors} "
+        f"client={snapshot.clients} accounts={snapshot.accounts} "
+        f"holdings={snapshot.holdings} securities={snapshot.securities}"
+    )
+
+
+def _entity_ids_from_payload(payload: dict) -> tuple[str, str, list[str], list[str], int]:
+    """Return advisor_id, client_id, account_ids, unique cusips, holding count."""
+    client_id = payload["client_id"]
+    advisor_id = payload["advisor_id"]
+    account_ids = [account["account_id"] for account in payload["accounts"]]
+    cusips: list[str] = []
+    holding_count = 0
+    for account in payload["accounts"]:
+        for holding in account["holdings"]:
+            holding_count += 1
+            cusip = holding["cusip"]
+            if cusip not in cusips:
+                cusips.append(cusip)
+    return advisor_id, client_id, account_ids, cusips, holding_count
+
+
+async def _entity_version_bump(ctx: EvalCaseContext) -> None:
+    """Reload the same feed IDs twice; assert versions for all portfolio entities."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "entity_version_bump" / run_id
+    await ctx.log(f"Entity version bump: first load run_id={run_id}")
+
+    t1 = datetime.now(timezone.utc)
+    first = generate_zip(1, out_dir / "v1", now=t1, run_id=run_id)
+    first_path = str(first.zip_path.resolve())
+    first_checksum = sha256_file(first.zip_path)
+    advisor_id, client_id, account_ids, cusips, holding_count = _entity_ids_from_payload(
+        first.payloads[0]
+    )
+    await ctx.log(
+        f"Created {first_path} client_id={client_id} advisor_id={advisor_id} "
+        f"accounts={account_ids} cusips={cusips} holdings={holding_count}"
+    )
+
+    event_id_1 = await _post_accepted_webhook(
+        ctx, absolute_path=first_path, checksum=first_checksum
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_1,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    version_1 = await wait_for_portfolio_versions(
+        ctx.portfolio_database_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+        expected_holdings=holding_count,
+        min_version=1,
+        timeout_s=120.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    await ctx.log(f"First load versions: {version_1.summary()}")
+
+    # Second zip: same entity IDs (same run_id), new landing file + checksum.
+    await ctx.log(f"Entity version bump: second load for client_id={client_id}")
+    second = generate_zip(
+        1, out_dir / "v2", now=t1 + timedelta(seconds=2), run_id=run_id
+    )
+    second_path = str(second.zip_path.resolve())
+    second_checksum = sha256_file(second.zip_path)
+    if second_path == first_path:
+        raise AssertionError("Expected distinct zip paths for version bump loads")
+    second_ids = _entity_ids_from_payload(second.payloads[0])
+    if second_ids[:4] != (advisor_id, client_id, account_ids, cusips):
+        raise AssertionError(
+            f"Expected same entity IDs across loads, got {second_ids[:4]}"
+        )
+    await ctx.log(f"Created {second_path}")
+
+    event_id_2 = await _post_accepted_webhook(
+        ctx, absolute_path=second_path, checksum=second_checksum
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_2,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    version_2 = await wait_for_portfolio_versions(
+        ctx.portfolio_database_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+        expected_holdings=holding_count,
+        min_version=2,
+        timeout_s=120.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    if not version_2.ready(
+        min_version=2,
+        expected_accounts=len(account_ids),
+        expected_securities=len(cusips),
+        expected_holdings=holding_count,
+    ):
+        raise AssertionError(
+            f"Expected all entities at version>=2 with closed prior, got {version_2.summary()}"
+        )
+    await ctx.log(f"Entity version bump ok: {version_2.summary()}")
+
+
 GOLDEN_CASES: list[EvalCase] = [
     EvalCase(
         case_id="checksum_match",
@@ -304,6 +628,30 @@ GOLDEN_CASES: list[EvalCase] = [
         run=_unsupported_checksum_algorithm,
     ),
     EvalCase(
+        case_id="blank_event_id",
+        name="Blank event_id rejects feed",
+        description="Webhook with empty event_id must return 400 rejected.",
+        run=_blank_event_id,
+    ),
+    EvalCase(
+        case_id="duplicate_absolute_path",
+        name="Duplicate absolute_path rejects feed",
+        description=(
+            "Second webhook for an already-accepted absolute_path must return "
+            "400 rejected (unique constraint mapped to invalid input)."
+        ),
+        run=_duplicate_absolute_path,
+    ),
+    EvalCase(
+        case_id="stager_e2e",
+        name="Stager processes accepted webhook",
+        description=(
+            "Generate a unique feed, POST webhook, then poll farther_ops until "
+            "the webhook is PROCESSED and feed_file rows exist."
+        ),
+        run=_stager_e2e,
+    ),
+    EvalCase(
         case_id="pipeline_e2e",
         name="End-to-end feed reaches portfolio schema",
         description=(
@@ -313,5 +661,24 @@ GOLDEN_CASES: list[EvalCase] = [
             "and total E2E duration."
         ),
         run=_pipeline_e2e,
+    ),
+    EvalCase(
+        case_id="multi_client_pipeline",
+        name="Multi-client feed reaches portfolio schema",
+        description=(
+            "Generate a zip with 3 unique clients, POST webhook, wait for stager "
+            "feed_file rows for all entries, then poll portfolio.* for the run."
+        ),
+        run=_multi_client_pipeline,
+    ),
+    EvalCase(
+        case_id="entity_version_bump",
+        name="Reload bumps entity versions",
+        description=(
+            "Load the same advisor/client/account/security/holding IDs twice via "
+            "distinct zips; assert each entity's current version_number is 2 and "
+            "a closed prior version exists."
+        ),
+        run=_entity_version_bump,
     ),
 ]

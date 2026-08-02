@@ -190,6 +190,241 @@ async def wait_for_portfolio(
     raise AssertionError(detail)
 
 
+@dataclass(frozen=True)
+class EntityVersion:
+    current_version: int
+    closed_versions: int
+
+    def ready(self, *, min_version: int) -> bool:
+        return self.current_version >= min_version and self.closed_versions >= max(
+            0, min_version - 1
+        )
+
+
+@dataclass(frozen=True)
+class PortfolioVersionSnapshot:
+    """Version readiness for all portfolio entities from one client feed."""
+
+    advisor: EntityVersion
+    client: EntityVersion
+    accounts: tuple[EntityVersion, ...]
+    securities: tuple[EntityVersion, ...]
+    holdings: tuple[EntityVersion, ...]
+
+    def ready(
+        self,
+        *,
+        min_version: int,
+        expected_accounts: int,
+        expected_securities: int,
+        expected_holdings: int,
+    ) -> bool:
+        if not self.advisor.ready(min_version=min_version):
+            return False
+        if not self.client.ready(min_version=min_version):
+            return False
+        if len(self.accounts) < expected_accounts:
+            return False
+        if len(self.securities) < expected_securities:
+            return False
+        if len(self.holdings) < expected_holdings:
+            return False
+        return all(
+            entity.ready(min_version=min_version)
+            for entity in (*self.accounts, *self.securities, *self.holdings)
+        )
+
+    def summary(self) -> str:
+        def _fmt(label: str, entity: EntityVersion) -> str:
+            return f"{label}={entity.current_version}/{entity.closed_versions}"
+
+        account_cur = min((e.current_version for e in self.accounts), default=0)
+        account_closed = min((e.closed_versions for e in self.accounts), default=0)
+        security_cur = min((e.current_version for e in self.securities), default=0)
+        security_closed = min((e.closed_versions for e in self.securities), default=0)
+        holding_cur = min((e.current_version for e in self.holdings), default=0)
+        holding_closed = min((e.closed_versions for e in self.holdings), default=0)
+        return (
+            f"{_fmt('advisor', self.advisor)} {_fmt('client', self.client)} "
+            f"account_min={account_cur}/{account_closed} "
+            f"security_min={security_cur}/{security_closed} "
+            f"holding_min={holding_cur}/{holding_closed} "
+            f"(n_acc={len(self.accounts)} n_sec={len(self.securities)} "
+            f"n_hld={len(self.holdings)})"
+        )
+
+
+def _entity_version_from_rows(
+    rows: list[tuple[int, bool]],
+) -> EntityVersion:
+    current = 0
+    closed = 0
+    for version_number, is_current in rows:
+        if is_current:
+            current = max(current, version_number)
+        else:
+            closed += 1
+    return EntityVersion(current, closed)
+
+
+async def fetch_portfolio_version_snapshot(
+    database_url: str,
+    *,
+    advisor_id: str,
+    client_id: str,
+    account_ids: Sequence[str],
+    cusips: Sequence[str],
+) -> PortfolioVersionSnapshot:
+    """Load current/closed version counts for advisor/client/account/security/holding."""
+    account_ids_list = list(account_ids)
+    cusips_list = list(cusips)
+
+    def _query() -> PortfolioVersionSnapshot:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                      FROM portfolio.advisor
+                     WHERE advisor_id = %s
+                    """,
+                    (CURRENT_OUT, advisor_id),
+                )
+                advisor = _entity_version_from_rows(
+                    [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                )
+
+                cur.execute(
+                    """
+                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                      FROM portfolio.client
+                     WHERE client_id = %s
+                    """,
+                    (CURRENT_OUT, client_id),
+                )
+                client = _entity_version_from_rows(
+                    [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                )
+
+                accounts: list[EntityVersion] = []
+                for account_id in account_ids_list:
+                    cur.execute(
+                        """
+                        SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                          FROM portfolio.account
+                         WHERE account_id = %s
+                        """,
+                        (CURRENT_OUT, account_id),
+                    )
+                    accounts.append(
+                        _entity_version_from_rows(
+                            [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                        )
+                    )
+
+                securities: list[EntityVersion] = []
+                for cusip in cusips_list:
+                    cur.execute(
+                        """
+                        SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                          FROM portfolio.security
+                         WHERE cusip = %s
+                        """,
+                        (CURRENT_OUT, cusip),
+                    )
+                    securities.append(
+                        _entity_version_from_rows(
+                            [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                        )
+                    )
+
+                holdings: list[EntityVersion] = []
+                for account_id in account_ids_list:
+                    for cusip in cusips_list:
+                        cur.execute(
+                            """
+                            SELECT h.version_number,
+                                   (h."out" = %s::timestamptz) AS is_current
+                              FROM portfolio.holding h
+                             WHERE h.account_id = %s
+                               AND EXISTS (
+                                     SELECT 1
+                                       FROM portfolio.security s
+                                      WHERE s.security_id = h.security_id
+                                        AND s.cusip = %s
+                                   )
+                            """,
+                            (CURRENT_OUT, account_id, cusip),
+                        )
+                        rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                        if rows:
+                            holdings.append(_entity_version_from_rows(rows))
+
+                return PortfolioVersionSnapshot(
+                    advisor=advisor,
+                    client=client,
+                    accounts=tuple(accounts),
+                    securities=tuple(securities),
+                    holdings=tuple(holdings),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_portfolio_versions(
+    database_url: str,
+    *,
+    advisor_id: str,
+    client_id: str,
+    account_ids: Sequence[str],
+    cusips: Sequence[str],
+    expected_holdings: int,
+    min_version: int,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> PortfolioVersionSnapshot:
+    """Poll until advisor/client/account/security/holding versions meet min_version."""
+    expected_accounts = len(account_ids)
+    expected_securities = len(set(cusips))
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: PortfolioVersionSnapshot | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_portfolio_version_snapshot(
+            database_url,
+            advisor_id=advisor_id,
+            client_id=client_id,
+            account_ids=account_ids,
+            cusips=cusips,
+        )
+        if last.ready(
+            min_version=min_version,
+            expected_accounts=expected_accounts,
+            expected_securities=expected_securities,
+            expected_holdings=expected_holdings,
+        ):
+            if log is not None:
+                await log(f"Entity versions ready: {last.summary()}")
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for entity versions (attempt {attempt}): "
+                f"{last.summary()} want>={min_version}"
+            )
+        await asyncio.sleep(poll_s)
+
+    detail = (
+        f"Timed out after {timeout_s:.0f}s waiting for entity versions "
+        f"client_id={client_id} advisor_id={advisor_id} "
+        f"version>={min_version}"
+    )
+    if last is not None:
+        detail += f" (last: {last.summary()})"
+    raise AssertionError(detail)
+
+
 async def fetch_run_portfolio_snapshot(
     database_url: str,
     *,

@@ -13,9 +13,11 @@ def build_webhook_payload(
     absolute_path: str,
     checksum: str,
     checksum_algorithm: str = CHECKSUM_ALGORITHM,
+    *,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     return {
-        "event_id": str(uuid4()),
+        "event_id": str(uuid4()) if event_id is None else event_id,
         "event_type": "feed.arrived",
         "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "harness",
@@ -34,8 +36,15 @@ async def post_feed_arrived(
     checksum: str,
     client: httpx.AsyncClient | None = None,
     checksum_algorithm: str = CHECKSUM_ALGORITHM,
+    *,
+    event_id: str | None = None,
 ) -> httpx.Response:
-    payload = build_webhook_payload(absolute_path, checksum, checksum_algorithm=checksum_algorithm)
+    payload = build_webhook_payload(
+        absolute_path,
+        checksum,
+        checksum_algorithm=checksum_algorithm,
+        event_id=event_id,
+    )
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
