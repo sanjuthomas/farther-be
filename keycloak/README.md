@@ -15,6 +15,7 @@ Identity provider for the local stack. Realm export: [`realm-export.json`](realm
 |---|---|---|
 | `harness` | Authorization Code + PKCE (password grant enabled for local smoke only) | Harness UI + token automation |
 | `ops-console` | Authorization Code + PKCE | Ops Console UI / API |
+| `portfolio-ui` | Authorization Code + PKCE | Portfolio UI (`http://localhost:8095`) |
 | (resource server) | JWT validation via issuer | `ingest-api` |
 
 ## Notes

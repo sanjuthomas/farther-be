@@ -1,0 +1,48 @@
+name: portfolio-ui
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "portfolio-ui/**"
+      - ".github/workflows/portfolio-ui.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "portfolio-ui/**"
+      - ".github/workflows/portfolio-ui.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: portfolio-ui
+
+jobs:
+  test:
+    name: Unit tests + coverage ≥ 80%
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: portfolio-ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test and enforce coverage gate
+        run: npm test
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portfolio-ui-coverage
+          path: portfolio-ui/coverage/
+          if-no-files-found: ignore

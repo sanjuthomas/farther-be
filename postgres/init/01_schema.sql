@@ -303,3 +303,52 @@ CREATE CONSTRAINT TRIGGER holding_requires_current_security
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
     EXECUTE FUNCTION portfolio.require_current_security();
+
+-- ---------------------------------------------------------------------------
+-- CQRS read model: holdings for a client feed day (as_of_date)
+-- ---------------------------------------------------------------------------
+-- Align holding/client/security versions to the account snapshot window [in, out).
+-- Filter in the app: WHERE client_id = ? AND as_of_date = ?.
+
+CREATE OR REPLACE VIEW portfolio.v_client_holding AS
+SELECT
+    c.client_id,
+    c.first_name,
+    c.last_name,
+    c.email,
+    c.advisor_id,
+    a.as_of_date,
+    a.account_id,
+    a.account_type,
+    a.custodian,
+    a.status AS account_status,
+    a.cash_balance,
+    a.total_value AS account_total_value,
+    a.version_number AS account_version,
+    h.security_id,
+    h.quantity,
+    h.price,
+    h.market_value,
+    h.cost_basis,
+    h.version_number AS holding_version,
+    h.event_timestamp,
+    s.ticker,
+    s.cusip,
+    s.description AS security_description,
+    s.asset_class
+FROM portfolio.account a
+JOIN portfolio.client c
+  ON c.client_id = a.client_id
+ AND c."in" < a."out"
+ AND c."out" > a."in"
+JOIN portfolio.holding h
+  ON h.account_id = a.account_id
+ AND h."in" < a."out"
+ AND h."out" > a."in"
+JOIN portfolio.security s
+  ON s.security_id = h.security_id
+ AND s."in" < a."out"
+ AND s."out" > a."in";
+
+COMMENT ON VIEW portfolio.v_client_holding IS
+  'CQRS read model: one denormalized row per holding for an account feed day. Filter by client_id and as_of_date.';

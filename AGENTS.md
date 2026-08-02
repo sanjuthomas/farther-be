@@ -20,6 +20,7 @@ Client portfolio feed ingest path for a wealth-management platform.
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
 | `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, Kafka/JDBC lag |
+| `portfolio-ui` | TypeScript (Hono + React) | `8095` | Portfolio read UI: client + as-of date → `v_client_holding` |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
 | `stager` | Spring Boot 4.1.0 | `8090–8091` (×2, 1 CPU / 1GiB each) | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
 | `etl` | Spring Boot 4.1.0 + Lombok | `8086–8089` (×4) | Consumes `portfolio`, parses staging JSON, versioned write to `farther.portfolio.*` (one file = one TX) |
@@ -34,9 +35,10 @@ docker compose up --build
 
 - **Harness UI:** OAuth2 / OIDC **Authorization Code + PKCE** against Keycloak (`harness` client).
 - **Ops Console:** OAuth2 / OIDC **Authorization Code + PKCE** (`ops-console` client, http://localhost:8085). API is a JWT resource server; realm role `admin` required.
+- **Portfolio UI:** OAuth2 / OIDC **Authorization Code + PKCE** (`portfolio-ui` client, http://localhost:8095). Same JWT/`admin` role gate as ops-console.
 - **ingest-api:** OAuth2 **Resource Server** (JWT). Only realm role `admin` may `POST` the webhook.
 - Dev user: `admin` / `admin` (realm role `admin`).
-- Direct access (password) grant is enabled on the `harness` client for local smoke/automation only (not on `ops-console`).
+- Direct access (password) grant is enabled on the `harness` client for local smoke/automation only (not on `ops-console` / `portfolio-ui`).
 - Harness must call Keycloak token endpoints on the same public issuer base URL (`http://localhost:8083`) so refresh tokens validate. Do not use `http://keycloak:8080` for token refresh.
 
 ## Webhook contract
@@ -104,7 +106,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
-- CQRS read views / mviews: TBD.
+- CQRS read view: `portfolio.v_client_holding` (denormalized holdings for a client feed day). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
 - `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`**.
 
 ## Repo layout
@@ -119,6 +121,7 @@ farther-be/
   keycloak/README.md
   harness/README.md
   ops-console/README.md
+  portfolio-ui/README.md
   ingest-api/README.md
   stager/README.md
   etl/README.md
@@ -133,11 +136,12 @@ farther-be/
   - `stager` (JaCoCo)
   - `etl` (JaCoCo)
   - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
+  - `portfolio-ui` (Vitest / v8) — includes server and client/UI code
 - New apps should ship with the same **≥ 80%** gate before merge.
 - **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce the coverage gate on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
   - Java: `mvn -B verify` (JaCoCo check in `verify`)
   - Harness: `pytest` (`--cov-fail-under=80`)
-  - Ops console: `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
+  - Ops console / portfolio-ui: `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
 - **Mutation testing (Pitest)** is configured on the three Java apps (`pitest-maven` + `pitest-junit5-plugin`). Not a CI gate yet — run manually:
 
 ```bash
@@ -150,4 +154,4 @@ HTML reports land in each module’s `target/pit-reports/`.
 
 ## Out of scope (later)
 
-CQRS read views, ETL change-detection skip, DLQ. Accounts absent from a client feed are not closed.
+Materialized read views, ETL change-detection skip, DLQ. Accounts absent from a client feed are not closed.

@@ -265,6 +265,25 @@ services:
       keycloak:
         condition: service_healthy
 
+  portfolio-ui:
+    build: ./portfolio-ui
+    ports:
+      - "8095:8095"
+    environment:
+      PORTFOLIO_UI_PORT: 8095
+      PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
+      KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
+      KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
+      KEYCLOAK_CLIENT_ID: portfolio-ui
+      STATIC_DIR: /app/dist/client
+    extra_hosts:
+      - "localhost:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
   harness:
     build: ./harness
     ports:

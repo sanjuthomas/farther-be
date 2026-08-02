@@ -46,7 +46,7 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first 
 | `total_value` | **Stored on `account`.** ETL still validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`. Query day balances via `as_of_date` |
 | `as_of_date` | On `account`: UTC date of feed `last_updated` |
 | Removed holdings | Per account: feed list is a full snapshot — ETL closes current holdings whose security is absent from the feed (no replacement row) |
-| CQRS | Write model = these tables. Read views TBD |
+| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` (filter `client_id` + `as_of_date`) |
 | Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s require a **current** parent at **COMMIT** |
 
 ### Versioning mechanics

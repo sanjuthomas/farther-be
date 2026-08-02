@@ -20,3 +20,6 @@ jobs:
 
   ops-console:
     uses: ./.github/workflows/ops-console.yml
+
+  portfolio-ui:
+    uses: ./.github/workflows/portfolio-ui.yml
