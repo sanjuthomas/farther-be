@@ -111,7 +111,12 @@ farther-be/
 
 ## Quality gates
 
-- Unit test coverage **≥ 80%** for `harness`, `ingest-api`, and `extractor`.
+- Unit test coverage **≥ 80%** for every application we own:
+  - `harness` (pytest-cov)
+  - `ingest-api` (JaCoCo)
+  - `extractor` (JaCoCo)
+  - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
+- New apps should ship with the same **≥ 80%** gate before merge.
 
 ## Out of scope (later)
 

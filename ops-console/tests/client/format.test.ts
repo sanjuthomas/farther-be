@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAge, shortPath, toneForLag } from "../src/client/format";
+import { formatAge, shortPath, toneForLag } from "../../src/client/format";
 
 describe("formatAge", () => {
   it("handles null", () => {

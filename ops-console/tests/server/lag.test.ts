@@ -4,7 +4,7 @@ import {
   computePartitionLag,
   computePublishLag,
   sumTopicMessages,
-} from "../src/server/metrics/lag";
+} from "../../src/server/metrics/lag";
 
 describe("computePublishLag", () => {
   it("is zero when table is empty", () => {

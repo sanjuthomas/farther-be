@@ -99,7 +99,7 @@ pytest
 cd ops-console && npm test
 ```
 
-Coverage gate: **≥ 80%** for ingest-api, extractor, and harness.
+Coverage gate: **≥ 80%** for ingest-api, extractor, harness, and ops-console (server + UI).
 
 See [AGENTS.md](AGENTS.md) for contracts and scope boundaries.
 
