@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { OverviewSnapshot } from "../shared/types";
 import { fetchOverview, fetchPublicConfig } from "./api";
 import {
@@ -14,7 +14,7 @@ import { KafkaPanel } from "./components/KafkaPanel";
 import { PortfolioPanel } from "./components/PortfolioPanel";
 import { StagingPanel } from "./components/StagingPanel";
 
-const REFRESH_MS = 5000;
+const REFRESH_MS = 2000;
 
 export function App() {
   const [config, setConfig] = useState<PublicConfig | null>(null);
@@ -22,6 +22,7 @@ export function App() {
   const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
+  const refreshInFlight = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +51,8 @@ export function App() {
   const refresh = useCallback(async () => {
     if (!config) return;
     if (!config.authDisabled && !tokens) return;
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     try {
       const snap = await fetchOverview(tokens, config.authDisabled);
       setOverview(snap);
@@ -60,6 +63,8 @@ export function App() {
       if (msg === "unauthorized") {
         setTokens(null);
       }
+    } finally {
+      refreshInFlight.current = false;
     }
   }, [config, tokens]);
 
@@ -132,7 +137,7 @@ export function App() {
       )}
 
       <p className="footer-note">
-        Auto-refresh every 5s. DLQ / poison handling comes after this console is solid.
+        Auto-refresh every 2s. DLQ / poison handling comes after this console is solid.
       </p>
     </div>
   );

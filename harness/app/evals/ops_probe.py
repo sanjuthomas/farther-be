@@ -153,3 +153,102 @@ async def wait_for_stager(
             f"claimed_at={last.claimed_at} processed_at={last.processed_at})"
         )
     raise AssertionError(detail)
+
+
+@dataclass(frozen=True)
+class FailedWebhookSnapshot:
+    status: str
+    attempt_count: int
+    last_error: str | None
+    failed_at: datetime | None
+    feed_files: int
+
+    def ready(self, *, min_attempts: int) -> bool:
+        return (
+            self.status == "FAILED"
+            and self.attempt_count >= min_attempts
+            and self.failed_at is not None
+            and self.feed_files == 0
+        )
+
+
+async def fetch_failed_webhook_snapshot(
+    database_url: str,
+    *,
+    event_id: str,
+) -> FailedWebhookSnapshot:
+    def _query() -> FailedWebhookSnapshot:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                      w.status::text,
+                      w.attempt_count,
+                      w.last_error,
+                      w.failed_at,
+                      (SELECT COUNT(*)::int
+                         FROM ops.feed_file f
+                        WHERE f.event_id = w.event_id)
+                    FROM ops.webhook_event w
+                    WHERE w.event_id = %s
+                    """,
+                    (event_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return FailedWebhookSnapshot("MISSING", 0, None, None, 0)
+                return FailedWebhookSnapshot(
+                    status=str(row[0]),
+                    attempt_count=int(row[1] or 0),
+                    last_error=row[2],
+                    failed_at=row[3],
+                    feed_files=int(row[4]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_webhook_failed(
+    database_url: str,
+    *,
+    event_id: str,
+    min_attempts: int = 3,
+    timeout_s: float = 90.0,
+    poll_s: float = 0.5,
+    log: LogFn | None = None,
+) -> FailedWebhookSnapshot:
+    """Poll until stager marks the webhook FAILED after max unzip attempts."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: FailedWebhookSnapshot | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_failed_webhook_snapshot(database_url, event_id=event_id)
+        if last.ready(min_attempts=min_attempts):
+            if log is not None:
+                await log(
+                    "Webhook FAILED (terminal poison pill): "
+                    f"attempts={last.attempt_count} "
+                    f"error={last.last_error!r} "
+                    f"feed_files={last.feed_files}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for terminal FAILED (poll {attempt}): "
+                f"status={last.status} attempts={last.attempt_count} "
+                f"error={last.last_error!r}"
+            )
+        await asyncio.sleep(poll_s)
+
+    detail = (
+        f"Timed out after {timeout_s:.0f}s waiting for FAILED "
+        f"event_id={event_id} min_attempts={min_attempts}"
+    )
+    if last is not None:
+        detail += (
+            f" (last: status={last.status} attempts={last.attempt_count} "
+            f"error={last.last_error!r} feed_files={last.feed_files})"
+        )
+    raise AssertionError(detail)

@@ -23,12 +23,27 @@ describe("panels", () => {
     overview.kafka.consumerLagTotal = 2;
     overview.kafka.publishLag = 10;
     overview.arrival.byStatus.PROCESSING = 1;
+    overview.arrival.byStatus.FAILED = 1;
     overview.arrival.oldestProcessingAgeSeconds = 400;
+    overview.arrival.failed = [
+      {
+        id: 9,
+        eventId: "evt-failed",
+        absolutePath: "/farther-feed/landing/bad.zip",
+        attemptCount: 3,
+        lastError: "Zip file not found",
+        failedAt: "2026-08-02T03:00:00.000Z",
+        recordedAt: "2026-08-02T02:50:00.000Z",
+      },
+    ];
     overview.staging.processingClaims = 1;
 
     render(<ArrivalPanel data={overview.arrival} />);
     expect(screen.getByText("Arrival")).toBeTruthy();
     expect(screen.getByText("ACCEPTED")).toBeTruthy();
+    expect(screen.getByText("Failed zips")).toBeTruthy();
+    expect(screen.getByText("Failed zip files (terminal)")).toBeTruthy();
+    expect(screen.getByText("Zip file not found")).toBeTruthy();
 
     render(<StagingPanel data={overview.staging} />);
     expect(screen.getByText("Staging")).toBeTruthy();

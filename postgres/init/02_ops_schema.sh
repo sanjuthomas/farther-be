@@ -11,7 +11,8 @@ COMMENT ON SCHEMA ops IS
 CREATE TYPE ops.webhook_event_status AS ENUM (
     'ACCEPTED',
     'PROCESSING',
-    'PROCESSED'
+    'PROCESSED',
+    'FAILED'
 );
 
 CREATE TABLE ops.webhook_event (
@@ -28,6 +29,9 @@ CREATE TABLE ops.webhook_event (
     owner               TEXT,
     claimed_at          TIMESTAMPTZ,
     processed_at        TIMESTAMPTZ,
+    attempt_count       INT         NOT NULL DEFAULT 0,
+    last_error          TEXT,
+    failed_at           TIMESTAMPTZ,
     recorded_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT webhook_event_event_id_uq UNIQUE (event_id),
     CONSTRAINT webhook_event_absolute_path_uq UNIQUE (absolute_path)
@@ -39,19 +43,28 @@ CREATE INDEX webhook_event_accepted_recorded_at_idx
     ON ops.webhook_event (recorded_at ASC)
     WHERE status = 'ACCEPTED';
 CREATE INDEX webhook_event_processed_at_idx ON ops.webhook_event (processed_at DESC);
+CREATE INDEX webhook_event_failed_at_idx
+    ON ops.webhook_event (failed_at DESC)
+    WHERE status = 'FAILED';
 
 COMMENT ON TABLE ops.webhook_event IS
   'Webhook receipts persisted only after checksum verification succeeds, before 202 is returned.';
 COMMENT ON COLUMN ops.webhook_event.payload IS
   'Full webhook JSON payload as received (snake_case).';
 COMMENT ON COLUMN ops.webhook_event.status IS
-  'Lifecycle: ACCEPTED (checksum OK, recorded), PROCESSING (stager claimed), PROCESSED (unzip done).';
+  'Lifecycle: ACCEPTED → PROCESSING → PROCESSED, or FAILED (terminal unzip failure after max attempts).';
 COMMENT ON COLUMN ops.webhook_event.owner IS
   'Stager/scheduler instance id that claimed the row for PROCESSING.';
 COMMENT ON COLUMN ops.webhook_event.claimed_at IS
   'When the stager claimed this row (status moved to PROCESSING).';
 COMMENT ON COLUMN ops.webhook_event.processed_at IS
   'When the stager finished unzip + feed_file inserts (status moved to PROCESSED).';
+COMMENT ON COLUMN ops.webhook_event.attempt_count IS
+  'Count of unzip/validation failures for this webhook_event. DB/transient failures do not increment.';
+COMMENT ON COLUMN ops.webhook_event.last_error IS
+  'Most recent staging error message (unzip or release-after-DB-failure context).';
+COMMENT ON COLUMN ops.webhook_event.failed_at IS
+  'When status moved to FAILED (terminal).';
 COMMENT ON COLUMN ops.webhook_event.recorded_at IS
   'When ingest-api persisted this row (after checksum match).';
 

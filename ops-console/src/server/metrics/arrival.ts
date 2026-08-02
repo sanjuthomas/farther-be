@@ -1,4 +1,9 @@
-import type { ArrivalEvent, ArrivalSnapshot, WebhookStatus } from "../../shared/types.js";
+import type {
+  ArrivalEvent,
+  ArrivalFailedEvent,
+  ArrivalSnapshot,
+  WebhookStatus,
+} from "../../shared/types.js";
 import type { Db } from "../db.js";
 import { ageSeconds } from "./lag.js";
 
@@ -13,19 +18,31 @@ type EventRow = {
   owner: string | null;
   claimed_at: Date | null;
   recorded_at: Date;
+  attempt_count: number;
+  last_error: string | null;
+};
+type FailedRow = {
+  id: string;
+  event_id: string;
+  absolute_path: string;
+  attempt_count: number;
+  last_error: string | null;
+  failed_at: Date | null;
+  recorded_at: Date;
 };
 
 const EMPTY_STATUS: Record<WebhookStatus, number> = {
   ACCEPTED: 0,
   PROCESSING: 0,
   PROCESSED: 0,
+  FAILED: 0,
 };
 
 export async function fetchArrivalSnapshot(
   db: Db,
   now: Date = new Date(),
 ): Promise<ArrivalSnapshot> {
-  const [statusRes, countsRes, oldestAcceptedRes, oldestProcessingRes, recentRes] =
+  const [statusRes, countsRes, oldestAcceptedRes, oldestProcessingRes, recentRes, failedRes] =
     await Promise.all([
       db.query<StatusRow>(
         `SELECT status, COUNT(*)::text AS count
@@ -53,9 +70,17 @@ export async function fetchArrivalSnapshot(
          LIMIT 1`,
       ),
       db.query<EventRow>(
-        `SELECT id, event_id, status, source, absolute_path, owner, claimed_at, recorded_at
+        `SELECT id, event_id, status, source, absolute_path, owner, claimed_at, recorded_at,
+                attempt_count, last_error
          FROM ops.webhook_event
          ORDER BY recorded_at DESC
+         LIMIT 20`,
+      ),
+      db.query<FailedRow>(
+        `SELECT id, event_id, absolute_path, attempt_count, last_error, failed_at, recorded_at
+         FROM ops.webhook_event
+         WHERE status = 'FAILED'
+         ORDER BY failed_at DESC NULLS LAST, recorded_at DESC
          LIMIT 20`,
       ),
     ]);
@@ -64,7 +89,8 @@ export async function fetchArrivalSnapshot(
   for (const row of statusRes.rows) {
     byStatus[row.status] = Number(row.count);
   }
-  const total = byStatus.ACCEPTED + byStatus.PROCESSING + byStatus.PROCESSED;
+  const total =
+    byStatus.ACCEPTED + byStatus.PROCESSING + byStatus.PROCESSED + byStatus.FAILED;
 
   const oldestAccepted = oldestAcceptedRes.rows[0]?.recorded_at ?? null;
   const oldestProcessing =
@@ -81,6 +107,18 @@ export async function fetchArrivalSnapshot(
     owner: row.owner,
     claimedAt: row.claimed_at ? row.claimed_at.toISOString() : null,
     recordedAt: row.recorded_at.toISOString(),
+    attemptCount: Number(row.attempt_count ?? 0),
+    lastError: row.last_error,
+  }));
+
+  const failed: ArrivalFailedEvent[] = failedRes.rows.map((row) => ({
+    id: Number(row.id),
+    eventId: row.event_id,
+    absolutePath: row.absolute_path,
+    attemptCount: Number(row.attempt_count ?? 0),
+    lastError: row.last_error,
+    failedAt: row.failed_at ? row.failed_at.toISOString() : null,
+    recordedAt: row.recorded_at.toISOString(),
   }));
 
   return {
@@ -91,5 +129,6 @@ export async function fetchArrivalSnapshot(
     oldestAcceptedAgeSeconds: ageSeconds(oldestAccepted, now),
     oldestProcessingAgeSeconds: ageSeconds(oldestProcessing, now),
     recent,
+    failed,
   };
 }

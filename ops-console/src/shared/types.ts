@@ -1,4 +1,4 @@
-export type WebhookStatus = "ACCEPTED" | "PROCESSING" | "PROCESSED";
+export type WebhookStatus = "ACCEPTED" | "PROCESSING" | "PROCESSED" | "FAILED";
 
 export type ArrivalSnapshot = {
   byStatus: Record<WebhookStatus, number>;
@@ -8,6 +8,7 @@ export type ArrivalSnapshot = {
   oldestAcceptedAgeSeconds: number | null;
   oldestProcessingAgeSeconds: number | null;
   recent: ArrivalEvent[];
+  failed: ArrivalFailedEvent[];
 };
 
 export type ArrivalEvent = {
@@ -18,6 +19,18 @@ export type ArrivalEvent = {
   absolutePath: string;
   owner: string | null;
   claimedAt: string | null;
+  recordedAt: string;
+  attemptCount: number;
+  lastError: string | null;
+};
+
+export type ArrivalFailedEvent = {
+  id: number;
+  eventId: string;
+  absolutePath: string;
+  attemptCount: number;
+  lastError: string | null;
+  failedAt: string | null;
   recordedAt: string;
 };
 
@@ -63,7 +76,7 @@ export type KafkaSnapshot = {
   taskState: string | null;
   maxFeedFileId: number;
   jdbcIncrementingOffset: number | null;
-  /** Rows in feed_file not yet reflected in JDBC source offset. */
+  /** Approx unpublished feed_file rows (see computePublishLag). */
   publishLag: number;
   partitionEndOffsets: PartitionOffset[];
   topicMessages: number;

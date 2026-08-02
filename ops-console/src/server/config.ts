@@ -24,6 +24,8 @@ export type AppConfig = {
   portfolioDatabaseUrl: string;
   kafkaBootstrapServers: string;
   kafkaTopic: string;
+  /** Consumer groups to include in lag (comma-separated env). */
+  kafkaConsumerGroups: string[];
   connectUrl: string;
   connectorName: string;
   keycloakIssuer: string;
@@ -31,6 +33,13 @@ export type AppConfig = {
   staticDir: string | null;
   authDisabled: boolean;
 };
+
+function envCsv(name: string, fallback: string): string[] {
+  return (process.env[name] ?? fallback)
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
 
 export function loadConfig(): AppConfig {
   return {
@@ -45,6 +54,7 @@ export function loadConfig(): AppConfig {
     ),
     kafkaBootstrapServers: env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
     kafkaTopic: env("KAFKA_TOPIC", "portfolio"),
+    kafkaConsumerGroups: envCsv("KAFKA_CONSUMER_GROUPS", "farther-etl"),
     connectUrl: env("CONNECT_URL", "http://localhost:8084"),
     connectorName: env("CONNECTOR_NAME", "feed-file-connector"),
     keycloakIssuer: env(

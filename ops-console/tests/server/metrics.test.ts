@@ -32,6 +32,9 @@ describe("fetchArrivalSnapshot", () => {
       if (sql.includes("status = 'PROCESSING'")) {
         return { rows: [] };
       }
+      if (sql.includes("status = 'FAILED'")) {
+        return { rows: [] };
+      }
       return {
         rows: [
           {
@@ -43,6 +46,8 @@ describe("fetchArrivalSnapshot", () => {
             owner: null,
             claimed_at: null,
             recorded_at: new Date("2026-08-02T11:59:00.000Z"),
+            attempt_count: 0,
+            last_error: null,
           },
         ],
       };
@@ -51,11 +56,13 @@ describe("fetchArrivalSnapshot", () => {
     const snap = await fetchArrivalSnapshot(db, now);
     expect(snap.byStatus.ACCEPTED).toBe(2);
     expect(snap.byStatus.PROCESSED).toBe(5);
+    expect(snap.byStatus.FAILED).toBe(0);
     expect(snap.total).toBe(7);
     expect(snap.last1h).toBe(1);
     expect(snap.oldestAcceptedAgeSeconds).toBe(10);
     expect(snap.oldestProcessingAgeSeconds).toBeNull();
     expect(snap.recent[0]?.eventId).toBe("e9");
+    expect(snap.failed).toEqual([]);
   });
 
   it("uses claimed_at for oldest processing age", async () => {
@@ -80,6 +87,21 @@ describe("fetchArrivalSnapshot", () => {
           ],
         };
       }
+      if (sql.includes("status = 'FAILED'")) {
+        return {
+          rows: [
+            {
+              id: "2",
+              event_id: "e2",
+              absolute_path: "/bad.zip",
+              attempt_count: 3,
+              last_error: "Zip file not found",
+              failed_at: new Date("2026-08-02T12:00:30.000Z"),
+              recorded_at: new Date("2026-08-02T11:50:00.000Z"),
+            },
+          ],
+        };
+      }
       return {
         rows: [
           {
@@ -91,6 +113,8 @@ describe("fetchArrivalSnapshot", () => {
             owner: "stager-1",
             claimed_at: new Date("2026-08-02T12:00:00.000Z"),
             recorded_at: new Date("2026-08-02T11:00:00.000Z"),
+            attempt_count: 0,
+            last_error: null,
           },
         ],
       };
@@ -98,6 +122,8 @@ describe("fetchArrivalSnapshot", () => {
     const snap = await fetchArrivalSnapshot(db, now);
     expect(snap.oldestProcessingAgeSeconds).toBe(60);
     expect(snap.recent[0]?.claimedAt).toContain("2026-08-02");
+    expect(snap.failed).toHaveLength(1);
+    expect(snap.failed[0]?.lastError).toBe("Zip file not found");
   });
 });
 
@@ -137,6 +163,9 @@ describe("fetchStagingSnapshot", () => {
 describe("fetchKafkaSnapshot / overview", () => {
   it("computes publish and consumer lag", async () => {
     const db = dbFromSql((sql) => {
+      if (sql.includes("MAX(id)") && sql.includes("COUNT(*)")) {
+        return { rows: [{ max_id: "20", total: "20" }] };
+      }
       if (sql.includes("MAX(id)")) {
         return { rows: [{ max_id: "20" }] };
       }
@@ -235,6 +264,7 @@ describe("fetchKafkaSnapshot / overview", () => {
       portfolioDatabaseUrl: "y",
       kafkaBootstrapServers: "kafka:29092",
       kafkaTopic: "portfolio",
+      kafkaConsumerGroups: ["farther-etl"],
       connectUrl: "http://c",
       connectorName: "feed-file-connector",
       keycloakIssuer: "http://i",

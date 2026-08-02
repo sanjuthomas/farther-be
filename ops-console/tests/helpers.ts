@@ -8,6 +8,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     portfolioDatabaseUrl: "postgresql://farther:farther@localhost:5433/farther",
     kafkaBootstrapServers: "kafka:29092",
     kafkaTopic: "portfolio",
+    kafkaConsumerGroups: ["farther-etl"],
     connectUrl: "http://kafka-connect:8083",
     connectorName: "feed-file-connector",
     keycloakIssuer: "http://localhost:8083/realms/farther",
@@ -22,7 +23,7 @@ export function sampleOverview(): OverviewSnapshot {
   return {
     generatedAt: "2026-08-02T03:00:00.000Z",
     arrival: {
-      byStatus: { ACCEPTED: 1, PROCESSING: 0, PROCESSED: 4 },
+      byStatus: { ACCEPTED: 1, PROCESSING: 0, PROCESSED: 4, FAILED: 0 },
       total: 5,
       last1h: 2,
       last24h: 5,
@@ -38,8 +39,11 @@ export function sampleOverview(): OverviewSnapshot {
           owner: null,
           claimedAt: null,
           recordedAt: "2026-08-02T02:59:00.000Z",
+          attemptCount: 0,
+          lastError: null,
         },
       ],
+      failed: [],
     },
     staging: {
       feedFileTotal: 12,

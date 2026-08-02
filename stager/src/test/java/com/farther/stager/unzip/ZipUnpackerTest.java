@@ -72,6 +72,28 @@ class ZipUnpackerTest {
     }
 
     @Test
+    void extractReplacesPriorDirectoryContents() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-replace.zip");
+        try (OutputStream out = Files.newOutputStream(zip);
+                ZipOutputStream zipOut = new ZipOutputStream(out)) {
+            zipOut.putNextEntry(new ZipEntry("CLT-1.json"));
+            zipOut.write("{}".getBytes(StandardCharsets.UTF_8));
+            zipOut.closeEntry();
+        }
+
+        Path staging = tempDir.resolve("staging");
+        Path extractDir = staging.resolve("client-portfolio-replace.zip");
+        Files.createDirectories(extractDir);
+        Path orphan = extractDir.resolve("orphan.json");
+        Files.writeString(orphan, "stale");
+
+        StagingResult result = unpacker.unpack(zip, staging);
+
+        assertThat(result.extractDir().resolve("CLT-1.json")).exists();
+        assertThat(orphan).doesNotExist();
+    }
+
+    @Test
     void clientIdFromFileNameStripsExtensionAndPath() {
         assertThat(ZipUnpacker.clientIdFromFileName("CLT-1.json")).isEqualTo("CLT-1");
         assertThat(ZipUnpacker.clientIdFromFileName("nested/CLT-2.json")).isEqualTo("CLT-2");

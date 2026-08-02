@@ -97,9 +97,9 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     assert "suite_started" in types
     assert "done" in types
     done = next(event for event in events if event["type"] == "done")
-    # Pipeline cases skip when portfolio/ops DSN is unset; webhook cases still pass.
+    # Pipeline/stager cases skip when portfolio/ops DSN is unset; webhook cases still pass.
     assert done["payload"]["summary"]["passed"] == 6
-    assert done["payload"]["summary"]["skipped"] == 4
+    assert done["payload"]["summary"]["skipped"] == 5
     assert done["payload"]["summary"]["failed"] == 0
     assert any(
         event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
@@ -107,6 +107,10 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     )
     assert any(
         event["type"] == "log" and "SKIPPED stager_e2e" in event["payload"]["message"]
+        for event in events
+    )
+    assert any(
+        event["type"] == "log" and "SKIPPED poison_pill_zip" in event["payload"]["message"]
         for event in events
     )
 
@@ -200,11 +204,54 @@ def test_golden_cases_include_expected_ids() -> None:
         "unsupported_checksum_algorithm",
         "blank_event_id",
         "duplicate_absolute_path",
+        "poison_pill_zip",
         "stager_e2e",
         "pipeline_e2e",
         "multi_client_pipeline",
         "entity_version_bump",
     }
+
+
+@respx.mock
+async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    from app.evals.ops_probe import FailedWebhookSnapshot
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-poison", "status": "accepted", "message": None}
+        )
+    )
+
+    async def immediate_failed(*_args, **_kwargs) -> FailedWebhookSnapshot:
+        return FailedWebhookSnapshot(
+            status="FAILED",
+            attempt_count=3,
+            last_error="Zip entry escapes extract directory: ../poison.json",
+            failed_at=datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc),
+            feed_files=0,
+        )
+
+    monkeypatch.setattr("app.evals.cases.wait_for_webhook_failed", immediate_failed)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "poison_pill_zip"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log" and "Poison pill ok:" in event["payload"]["message"]
+        for event in events
+    )
 
 
 @respx.mock

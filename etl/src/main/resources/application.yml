@@ -21,6 +21,11 @@ spring:
 
 etl:
   topic: ${ETL_TOPIC:portfolio}
+  db-retry:
+    max-attempts: ${ETL_DB_RETRY_MAX_ATTEMPTS:3}
+    initial-interval-ms: ${ETL_DB_RETRY_INITIAL_MS:200}
+    multiplier: ${ETL_DB_RETRY_MULTIPLIER:2.0}
+    randomization-factor: ${ETL_DB_RETRY_JITTER:0.5}
 
 management:
   endpoints:

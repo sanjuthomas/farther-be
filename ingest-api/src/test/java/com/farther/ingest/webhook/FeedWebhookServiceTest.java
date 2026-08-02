@@ -4,25 +4,41 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.farther.ingest.ops.WebhookEventRepository;
+import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.EmptyResultDataAccessException;
 
 class FeedWebhookServiceTest {
 
     private final WebhookEventRepository webhookEventRepository = Mockito.mock(WebhookEventRepository.class);
-    private final FeedWebhookService service = new FeedWebhookService(webhookEventRepository);
+    private final Retry dbRetry = Retry.of(
+            "dbRetry",
+            RetryConfig.custom()
+                    .maxAttempts(3)
+                    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(1), 1.0))
+                    .retryExceptions(DataAccessResourceFailureException.class)
+                    .ignoreExceptions(
+                            DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
+                    .build());
+    private final FeedWebhookService service = new FeedWebhookService(webhookEventRepository, dbRetry);
 
     @TempDir
     Path tempDir;
@@ -102,6 +118,24 @@ class FeedWebhookServiceTest {
     }
 
     @Test
+    void acceptRetriesTransientDataAccessFailures() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174007Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(new DataAccessResourceFailureException("transient"))
+                .doThrow(new DataAccessResourceFailureException("transient"))
+                .doNothing()
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+
+        FeedArrivedResponse response = service.accept(request);
+
+        assertThat(response.status()).isEqualTo("accepted");
+        verify(webhookEventRepository, times(3)).saveAccepted(request);
+    }
+
+    @Test
     void acceptRejectsDuplicateAbsolutePathAsInvalidInput() throws Exception {
         Path zip = tempDir.resolve("client-portfolio-20260801T174005Z.zip");
         Files.writeString(zip, "portfolio-bytes");
@@ -122,6 +156,7 @@ class FeedWebhookServiceTest {
                 .isInstanceOf(DuplicateFeedPathException.class)
                 .hasMessageContaining("Feed file already registered")
                 .hasMessageContaining(zip.toString());
+        verify(webhookEventRepository, times(1)).saveAccepted(request);
     }
 
     @Test
@@ -140,6 +175,7 @@ class FeedWebhookServiceTest {
 
         assertThatThrownBy(() -> service.accept(request))
                 .isInstanceOf(DataIntegrityViolationException.class);
+        verify(webhookEventRepository, times(1)).saveAccepted(request);
     }
 
     private static FeedArrivedRequest request(String path, String checksum, String algorithm) {

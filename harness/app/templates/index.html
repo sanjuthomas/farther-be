@@ -143,7 +143,8 @@
     .badge.skipped { color: var(--skip); border-color: #e2d3a4; background: #f8f1dc; }
     .badge.running { color: var(--accent); border-color: #a9d4cb; background: #e8f5f1; }
     #eval-log,
-    #load-log {
+    #load-log,
+    #stress-log {
       width: 100%;
       min-height: 220px;
       resize: vertical;
@@ -326,7 +327,7 @@
 
     <section class="panel">
       <div class="section-heading">
-        <h2>Load / Stress tests</h2>
+        <h2>Load test</h2>
         <button type="button" id="run-load">Start load test</button>
       </div>
       <p class="hint">
@@ -354,6 +355,52 @@
       <label for="load-log">Live logs</label>
       <textarea id="load-log" readonly placeholder="Load test logs will stream here..."></textarea>
     </section>
+
+    <section class="panel">
+      <div class="section-heading">
+        <h2>Stress tests</h2>
+        <button type="button" id="run-stress">Start stress test</button>
+      </div>
+      <p class="hint">
+        Generates N unique zips (each with M client JSON files), posts their webhooks
+        100&nbsp;ms apart, then times stager claim/process and portfolio load across the burst —
+        exercises concurrent ingest/stager/etl under arrival pressure.
+      </p>
+      <label for="stress_client_count">Number of client JSON files per zip (M)</label>
+      <input
+        id="stress_client_count"
+        name="stress_client_count"
+        type="number"
+        min="1"
+        max="10000"
+        value="1000"
+        required
+      />
+      <div class="preset-row" id="stress-client-presets">
+        <button type="button" data-n="100">100</button>
+        <button type="button" data-n="500">500</button>
+        <button type="button" data-n="1000">1000</button>
+        <button type="button" data-n="2000">2000</button>
+      </div>
+      <label for="stress_zip_count">Number of zip files (N)</label>
+      <input
+        id="stress_zip_count"
+        name="stress_zip_count"
+        type="number"
+        min="1"
+        max="50"
+        value="3"
+        required
+      />
+      <div class="preset-row" id="stress-zip-presets">
+        <button type="button" data-n="2">2</button>
+        <button type="button" data-n="3">3</button>
+        <button type="button" data-n="5">5</button>
+        <button type="button" data-n="10">10</button>
+      </div>
+      <label for="stress-log">Live logs</label>
+      <textarea id="stress-log" readonly placeholder="Stress test logs will stream here..."></textarea>
+    </section>
   </div>
 
   <script>
@@ -363,6 +410,10 @@
       const loadButton = document.getElementById("run-load");
       const loadCountInput = document.getElementById("load_client_count");
       const loadLogArea = document.getElementById("load-log");
+      const stressButton = document.getElementById("run-stress");
+      const stressClientInput = document.getElementById("stress_client_count");
+      const stressZipInput = document.getElementById("stress_zip_count");
+      const stressLogArea = document.getElementById("stress-log");
       const healthCheckedAt = document.getElementById("health-checked-at");
       const stats = {
         passed: document.getElementById("stat-passed"),
@@ -372,6 +423,7 @@
       };
       let source = null;
       let loadSource = null;
+      let stressSource = null;
 
       async function refreshDependencyHealth() {
         try {
@@ -384,7 +436,14 @@
             const card = document.querySelector(`.health-card[data-service="${service.name}"]`);
             if (!card) return;
             const badge = card.querySelector('[data-role="status"]');
-            badge.textContent = service.status;
+            if (service.replicas != null && service.healthy != null) {
+              const ratio = `${service.healthy}/${service.replicas}`;
+              badge.textContent = `${ratio} ${String(service.status || "").toUpperCase()}`;
+              badge.title = service.detail || `${ratio} up`;
+            } else {
+              badge.textContent = service.status;
+              badge.title = service.detail || service.status;
+            }
             badge.className = `badge ${service.status}`;
           });
           healthCheckedAt.textContent = `Last checked: ${payload.checked_at || "—"} · overall ${payload.status || "unknown"}`;
@@ -393,6 +452,7 @@
             const badge = card.querySelector('[data-role="status"]');
             badge.textContent = "down";
             badge.className = "badge down";
+            badge.title = "probe failed";
           });
           healthCheckedAt.textContent = "Last checked: probe failed";
         }
@@ -539,7 +599,7 @@
           if (data.payload && data.payload.auth_error) {
             appendLoadLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
           } else if (data.payload && data.payload.busy) {
-            appendLoadLog("Runner busy (integration or load test already running).");
+            appendLoadLog("Runner busy (integration, load, or stress test already running).");
           } else if (data.payload && data.payload.ok === false) {
             appendLoadLog(`Load stream closed with error: ${data.payload.error || "unknown"}`);
           } else {
@@ -553,6 +613,81 @@
             "Load stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
           );
           finishLoad();
+        };
+      });
+
+      function appendStressLog(line) {
+        const stamp = new Date().toISOString();
+        stressLogArea.value += `[${stamp}] ${line}\n`;
+        stressLogArea.scrollTop = stressLogArea.scrollHeight;
+      }
+
+      function finishStress() {
+        stressButton.disabled = false;
+        if (stressSource) {
+          stressSource.close();
+          stressSource = null;
+        }
+      }
+
+      document.querySelectorAll("#stress-client-presets button").forEach((button) => {
+        button.addEventListener("click", () => {
+          stressClientInput.value = button.getAttribute("data-n");
+        });
+      });
+
+      document.querySelectorAll("#stress-zip-presets button").forEach((button) => {
+        button.addEventListener("click", () => {
+          stressZipInput.value = button.getAttribute("data-n");
+        });
+      });
+
+      stressButton.addEventListener("click", () => {
+        if (stressSource) stressSource.close();
+        const m = Number(stressClientInput.value);
+        const n = Number(stressZipInput.value);
+        if (!Number.isInteger(m) || m < 1 || m > 10000) {
+          stressLogArea.value = "";
+          appendStressLog("Enter clients per zip (M) between 1 and 10000.");
+          return;
+        }
+        if (!Number.isInteger(n) || n < 1 || n > 50) {
+          stressLogArea.value = "";
+          appendStressLog("Enter zip count (N) between 1 and 50.");
+          return;
+        }
+        stressLogArea.value = "";
+        stressButton.disabled = true;
+        appendStressLog(`Connecting to stress stream for zip_count=${n} clients_per_zip=${m}...`);
+
+        stressSource = new EventSource(
+          `/stress/run?client_count=${encodeURIComponent(m)}&zip_count=${encodeURIComponent(n)}`
+        );
+
+        stressSource.addEventListener("log", (event) => {
+          const data = JSON.parse(event.data);
+          appendStressLog(data.payload.message);
+        });
+
+        stressSource.addEventListener("done", (event) => {
+          const data = JSON.parse(event.data);
+          if (data.payload && data.payload.auth_error) {
+            appendStressLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
+          } else if (data.payload && data.payload.busy) {
+            appendStressLog("Runner busy (integration, load, or stress test already running).");
+          } else if (data.payload && data.payload.ok === false) {
+            appendStressLog(`Stress stream closed with error: ${data.payload.error || "unknown"}`);
+          } else {
+            appendStressLog("Stress stream closed.");
+          }
+          finishStress();
+        });
+
+        stressSource.onerror = () => {
+          appendStressLog(
+            "Stress stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
+          );
+          finishStress();
         };
       });
     })();

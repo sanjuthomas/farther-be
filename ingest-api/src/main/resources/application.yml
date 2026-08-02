@@ -16,6 +16,13 @@ spring:
         jwt:
           issuer-uri: ${SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI:http://localhost:8083/realms/farther}
 
+ingest:
+  db-retry:
+    max-attempts: ${INGEST_DB_RETRY_MAX_ATTEMPTS:3}
+    initial-interval-ms: ${INGEST_DB_RETRY_INITIAL_MS:200}
+    multiplier: ${INGEST_DB_RETRY_MULTIPLIER:2.0}
+    randomization-factor: ${INGEST_DB_RETRY_JITTER:0.5}
+
 management:
   endpoints:
     web:

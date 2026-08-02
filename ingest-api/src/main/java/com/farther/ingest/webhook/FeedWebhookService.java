@@ -1,10 +1,12 @@
 package com.farther.ingest.webhook;
 
 import com.farther.ingest.ops.WebhookEventRepository;
+import io.github.resilience4j.retry.Retry;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -14,9 +16,12 @@ public class FeedWebhookService {
     private static final Logger log = LoggerFactory.getLogger(FeedWebhookService.class);
 
     private final WebhookEventRepository webhookEventRepository;
+    private final Retry dbRetry;
 
-    public FeedWebhookService(WebhookEventRepository webhookEventRepository) {
+    public FeedWebhookService(
+            WebhookEventRepository webhookEventRepository, @Qualifier("dbRetry") Retry dbRetry) {
         this.webhookEventRepository = webhookEventRepository;
+        this.dbRetry = dbRetry;
     }
 
     public FeedArrivedResponse accept(FeedArrivedRequest request) {
@@ -51,7 +56,7 @@ public class FeedWebhookService {
         }
 
         try {
-            webhookEventRepository.saveAccepted(request);
+            dbRetry.executeRunnable(() -> webhookEventRepository.saveAccepted(request));
         } catch (DataIntegrityViolationException ex) {
             if (isAbsolutePathConflict(ex)) {
                 log.warn(

@@ -10,3 +10,10 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: http://localhost:8083/realms/farther
+
+ingest:
+  db-retry:
+    max-attempts: 3
+    initial-interval-ms: 1
+    multiplier: 2.0
+    randomization-factor: 0.0

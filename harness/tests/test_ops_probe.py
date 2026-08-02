@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.evals.ops_probe import (
+    FailedWebhookSnapshot,
     StagerSnapshot,
     derive_ops_database_url,
     wait_for_stager,
+    wait_for_webhook_failed,
 )
 
 
@@ -107,6 +109,58 @@ async def test_wait_for_stager_times_out(monkeypatch: pytest.MonkeyPatch) -> Non
             timeout_s=0.05,
             poll_s=0.01,
         )
+
+
+def test_failed_webhook_snapshot_ready() -> None:
+    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    assert FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 0).ready(
+        min_attempts=3
+    )
+    assert not FailedWebhookSnapshot("FAILED", 2, "escapes", failed_at, 0).ready(
+        min_attempts=3
+    )
+    assert not FailedWebhookSnapshot("ACCEPTED", 3, "escapes", failed_at, 0).ready(
+        min_attempts=3
+    )
+    assert not FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 1).ready(
+        min_attempts=3
+    )
+
+
+@pytest.mark.asyncio
+async def test_wait_for_webhook_failed_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    logs: list[str] = []
+    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def fake_fetch(database_url: str, **_kwargs) -> FailedWebhookSnapshot:
+        del database_url
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return FailedWebhookSnapshot("ACCEPTED", 1, "escapes", None, 0)
+        return FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 0)
+
+    async def capture(message: str) -> None:
+        logs.append(message)
+
+    monkeypatch.setattr(
+        "app.evals.ops_probe.fetch_failed_webhook_snapshot", fake_fetch
+    )
+    monkeypatch.setattr("app.evals.ops_probe.asyncio.sleep", _noop_sleep)
+
+    snap = await wait_for_webhook_failed(
+        "postgresql://example",
+        event_id="evt-poison",
+        min_attempts=3,
+        timeout_s=5,
+        poll_s=0.01,
+        log=capture,
+    )
+    assert snap.status == "FAILED"
+    assert snap.attempt_count == 3
+    assert any("terminal poison pill" in line for line in logs)
 
 
 async def _noop_sleep(_: float) -> None:

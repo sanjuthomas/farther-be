@@ -212,6 +212,24 @@ td.mono,
   border-color: #9dccb0;
 }
 
+.pill.FAILED {
+  color: var(--bad);
+  border-color: #e2b4b4;
+  background: #f8e8e8;
+}
+
+.panel .subhead {
+  margin: 1.1rem 0 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.panel .hint {
+  margin: 0 0 0.55rem;
+  color: var(--muted, #5a6570);
+  font-size: 0.85rem;
+}
+
 .banner {
   border: 1px solid var(--line);
   background: var(--panel);

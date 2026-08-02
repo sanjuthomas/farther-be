@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -5,6 +6,7 @@ import respx
 
 from app.config import Settings
 from app.health import (
+    actuator_health_urls,
     check_dependencies,
     check_etl,
     check_stager,
@@ -69,6 +71,9 @@ async def test_check_stager_up() -> None:
     result = await check_stager(_settings())
     assert result.status == "up"
     assert result.name == "stager"
+    assert result.healthy == 1
+    assert result.replicas == 1
+    assert result.detail == "1/1 up"
 
 
 @respx.mock
@@ -79,6 +84,62 @@ async def test_check_etl_up() -> None:
     result = await check_etl(_settings())
     assert result.status == "up"
     assert result.name == "etl"
+    assert result.healthy == 1
+    assert result.replicas == 1
+    assert result.detail == "1/1 up"
+
+
+def test_actuator_health_urls_from_csv() -> None:
+    urls = actuator_health_urls(
+        "http://farther-be-stager-1:8082, http://farther-be-stager-2:8082/",
+        fallback_base="http://stager:8082",
+    )
+    assert urls == [
+        "http://farther-be-stager-1:8082/actuator/health",
+        "http://farther-be-stager-2:8082/actuator/health",
+    ]
+
+
+@respx.mock
+async def test_check_stager_replicas() -> None:
+    settings = replace(
+        _settings(),
+        stager_health_urls="http://farther-be-stager-1:8082,http://farther-be-stager-2:8082",
+    )
+    respx.get("http://farther-be-stager-1:8082/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.get("http://farther-be-stager-2:8082/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    result = await check_stager(settings)
+    assert result.status == "up"
+    assert result.healthy == 2
+    assert result.replicas == 2
+    assert result.detail == "2/2 up"
+
+
+@respx.mock
+async def test_check_etl_partial_replicas_down() -> None:
+    settings = replace(
+        _settings(),
+        etl_health_urls=(
+            "http://farther-be-etl-1:8086,http://farther-be-etl-2:8086,"
+            "http://farther-be-etl-3:8086,http://farther-be-etl-4:8086"
+        ),
+    )
+    for i in range(1, 4):
+        respx.get(f"http://farther-be-etl-{i}:8086/actuator/health").mock(
+            return_value=httpx.Response(200, json={"status": "UP"})
+        )
+    respx.get("http://farther-be-etl-4:8086/actuator/health").mock(
+        return_value=httpx.Response(503)
+    )
+    result = await check_etl(settings)
+    assert result.status == "down"
+    assert result.healthy == 3
+    assert result.replicas == 4
+    assert result.detail == "3/4 up"
 
 
 @respx.mock

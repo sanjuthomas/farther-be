@@ -24,6 +24,7 @@ from app.evals import EvalRunner, GOLDEN_CASES
 from app.feed_generator import generate_zip
 from app.health import check_dependencies
 from app.load_runner import LoadTestRunner
+from app.stress_runner import StressTestRunner
 from app.webhook_client import post_feed_arrived
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -325,6 +326,106 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "type": "log",
                     "timestamp": "",
                     "payload": {"message": f"LOAD FAILED: {exc}"},
+                }
+                yield f"event: log\ndata: {json.dumps(payload)}\n\n"
+                yield (
+                    "event: done\ndata: "
+                    + json.dumps(
+                        {
+                            "type": "done",
+                            "timestamp": "",
+                            "payload": {"ok": False, "error": str(exc)},
+                        }
+                    )
+                    + "\n\n"
+                )
+                return
+
+            async for event in runner.run():
+                data = json.dumps(event.to_dict())
+                yield f"event: {event.type}\ndata: {data}\n\n"
+                await asyncio.sleep(0)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/stress/run")
+    async def run_stress(
+        request: Request, client_count: int = 1000, zip_count: int = 3
+    ) -> StreamingResponse:
+        settings = request.app.state.settings
+
+        async def event_stream():
+            try:
+                session_user = await ensure_fresh_admin_session(
+                    request,
+                    settings,
+                    force_refresh=True,
+                )
+            except HTTPException as exc:
+                payload = {
+                    "type": "log",
+                    "timestamp": "",
+                    "payload": {
+                        "message": (
+                            f"AUTH ERROR: {exc.detail}. "
+                            "Log out and log in again, then retry."
+                        )
+                    },
+                }
+                yield f"event: log\ndata: {json.dumps(payload)}\n\n"
+                done = {
+                    "type": "done",
+                    "timestamp": "",
+                    "payload": {"auth_error": True, "detail": str(exc.detail)},
+                }
+                yield f"event: done\ndata: {json.dumps(done)}\n\n"
+                return
+
+            if not settings.portfolio_database_url:
+                payload = {
+                    "type": "log",
+                    "timestamp": "",
+                    "payload": {
+                        "message": "STRESS FAILED: PORTFOLIO_DATABASE_URL not configured"
+                    },
+                }
+                yield f"event: log\ndata: {json.dumps(payload)}\n\n"
+                yield (
+                    "event: done\ndata: "
+                    + json.dumps(
+                        {
+                            "type": "done",
+                            "timestamp": "",
+                            "payload": {"ok": False, "error": "missing portfolio DSN"},
+                        }
+                    )
+                    + "\n\n"
+                )
+                return
+
+            try:
+                runner = StressTestRunner(
+                    access_token=session_user["access_token"],
+                    ingest_api_base_url=settings.ingest_api_base_url,
+                    output_dir=Path(settings.output_dir),
+                    portfolio_database_url=settings.portfolio_database_url,
+                    ops_database_url=settings.ops_database_url or None,
+                    client_count=client_count,
+                    zip_count=zip_count,
+                )
+            except ValueError as exc:
+                payload = {
+                    "type": "log",
+                    "timestamp": "",
+                    "payload": {"message": f"STRESS FAILED: {exc}"},
                 }
                 yield f"event: log\ndata: {json.dumps(payload)}\n\n"
                 yield (

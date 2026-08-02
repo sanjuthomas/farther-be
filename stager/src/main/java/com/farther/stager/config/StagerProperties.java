@@ -7,6 +7,15 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record StagerProperties(
         String instanceId,
         Path stagingDir,
-        long fixedDelayMs
+        long fixedDelayMs,
+        int maxUnzipAttempts,
+        DbRetry dbRetry
 ) {
+    public record DbRetry(
+            int maxAttempts,
+            long initialIntervalMs,
+            double multiplier,
+            double randomizationFactor
+    ) {
+    }
 }

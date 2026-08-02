@@ -86,8 +86,11 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     home = client.get("/")
     assert home.status_code == 200
     assert "Generate zip" in home.text
-    assert "Load / Stress tests" in home.text
+    assert "Load test" in home.text
     assert "Start load test" in home.text
+    assert "Stress tests" in home.text
+    assert "Start stress test" in home.text
+    assert "stress_zip_count" in home.text
     assert "Dependency health" in home.text
     assert 'data-service="stager"' in home.text
     assert 'data-service="ops-console"' in home.text

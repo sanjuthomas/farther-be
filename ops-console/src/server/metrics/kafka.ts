@@ -11,16 +11,18 @@ export async function fetchKafkaSnapshot(
   topic: string,
   connectorName: string,
 ): Promise<KafkaSnapshot> {
-  const [maxIdRes, status, jdbcOffset, partitionEndOffsets] = await Promise.all([
-    db.query<{ max_id: string | null }>(
-      `SELECT MAX(id)::text AS max_id FROM ops.feed_file`,
+  const [feedRes, status, jdbcOffset, partitionEndOffsets] = await Promise.all([
+    db.query<{ max_id: string | null; total: string }>(
+      `SELECT MAX(id)::text AS max_id, COUNT(*)::text AS total FROM ops.feed_file`,
     ),
     connect.fetchStatus(),
     connect.fetchIncrementingOffset(),
     kafka.fetchPartitionEndOffsets(),
   ]);
 
-  const maxFeedFileId = Number(maxIdRes.rows[0]?.max_id ?? 0);
+  const maxFeedFileId = Number(feedRes.rows[0]?.max_id ?? 0);
+  const feedFileTotal = Number(feedRes.rows[0]?.total ?? 0);
+  const topicMessages = sumTopicMessages(partitionEndOffsets);
   const consumerGroups = await kafka.fetchConsumerGroupLags(partitionEndOffsets);
   const consumerLagTotal = consumerGroups.reduce((sum, g) => sum + g.lag, 0);
 
@@ -31,9 +33,14 @@ export async function fetchKafkaSnapshot(
     taskState: status.taskState,
     maxFeedFileId,
     jdbcIncrementingOffset: jdbcOffset,
-    publishLag: computePublishLag(maxFeedFileId, jdbcOffset),
+    publishLag: computePublishLag(
+      maxFeedFileId,
+      jdbcOffset,
+      feedFileTotal,
+      topicMessages,
+    ),
     partitionEndOffsets,
-    topicMessages: sumTopicMessages(partitionEndOffsets),
+    topicMessages,
     consumerGroups,
     consumerLagTotal,
   };

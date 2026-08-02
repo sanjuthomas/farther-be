@@ -136,7 +136,12 @@ def generate_zip(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = utc_timestamp(now)
-    zip_path = output_dir / f"client-portfolio-{stamp}.zip"
+    # Include run_id so burst/stress zips in the same UTC second do not collide.
+    # Stager extracts to staging/{zipFileName}/ — identical names overwrite each other.
+    if run_id:
+        zip_path = output_dir / f"client-portfolio-{stamp}-{run_id}.zip"
+    else:
+        zip_path = output_dir / f"client-portfolio-{stamp}.zip"
 
     payloads: list[dict[str, Any]] = []
     with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -6,6 +6,7 @@ public record ClaimedWebhookEvent(
         long id,
         String eventId,
         Path absolutePath,
-        String owner
+        String owner,
+        int attemptCount
 ) {
 }

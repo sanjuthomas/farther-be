@@ -21,8 +21,8 @@ Client portfolio feed ingest path for a wealth-management platform.
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
 | `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, Kafka/JDBC lag |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
-| `stager` | Spring Boot 4.1.0 | `8082` | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
-| `etl` | Spring Boot 4.1.0 + Lombok | `8086` | Consumes `portfolio`, parses staging JSON, versioned write to `farther.portfolio.*` (one file = one TX) |
+| `stager` | Spring Boot 4.1.0 | `8090–8091` (×2, 1 CPU / 1GiB each) | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
+| `etl` | Spring Boot 4.1.0 + Lombok | `8086–8089` (×4) | Consumes `portfolio`, parses staging JSON, versioned write to `farther.portfolio.*` (one file = one TX) |
 
 Bring everything up with:
 
@@ -81,21 +81,23 @@ The harness hosts live integration evals:
 - `unsupported_checksum_algorithm` — webhook with `checksum_algorithm=MD5` → expect `400 rejected` listing accepted values
 - `blank_event_id` — webhook with empty `event_id` → expect `400 rejected`
 - `duplicate_absolute_path` — accept once, then re-POST same `absolute_path` → expect `400 rejected` (already registered)
+- `poison_pill_zip` — zip-slip archive accepted by ingest → stager unzip fails 3× → terminal `FAILED` (no `feed_file`, vendor must send a new file)
 - `stager_e2e` — zip → webhook → poll `farther_ops` until webhook `PROCESSED` + `feed_file` rows
 - `pipeline_e2e` — zip → webhook → stager → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
 - `multi_client_pipeline` — zip with N=3 unique clients → webhook → stager → portfolio for the whole run
 - `entity_version_bump` — load same advisor/client/account/security/holding IDs twice via distinct zips → each entity current `version_number` is 2 with a closed prior version
 
-UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
+UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. **Load test** posts one N-client zip; **Stress tests** generate N zips (M clients each) and post webhooks 100 ms apart (SSE `/stress/run`). E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
 ## Databases
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
 - **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for stager claim).
-- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`.
+- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file; no DLQ). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace.
+- **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
 - **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Versioning: find current (`out = 9999-12-31T23:59:59Z`), close previous (`out = now`), insert next version (always a new version in v1, even if unchanged). Datasource is **`farther`**. Staging mount is read-only.
-- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = `max(feed_file.id) − JDBC incrementing offset`. Consumer lag listed when groups commit on `portfolio` (group `farther-etl`). DLQs deferred.
+- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQs deferred.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.

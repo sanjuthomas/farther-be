@@ -45,15 +45,7 @@ describe("createKafkaMetricsClient", () => {
     expect(connect).toHaveBeenCalled();
   });
 
-  it("computes consumer group lags and skips connect groups", async () => {
-    listGroups.mockResolvedValue({
-      groups: [
-        { groupId: "farther-connect" },
-        { groupId: "etl-workers" },
-        { groupId: "empty-group" },
-        { groupId: "broken" },
-      ],
-    });
+  it("computes lag for configured consumer groups only", async () => {
     fetchOffsets.mockImplementation(async ({ groupId }: { groupId: string }) => {
       if (groupId === "broken") {
         throw new Error("nope");
@@ -72,11 +64,22 @@ describe("createKafkaMetricsClient", () => {
       ];
     });
 
-    const client = createKafkaMetricsClient(testConfig());
+    const client = createKafkaMetricsClient(
+      testConfig({
+        kafkaConsumerGroups: [
+          "farther-connect",
+          "etl-workers",
+          "empty-group",
+          "broken",
+        ],
+      }),
+    );
     const lags = await client.fetchConsumerGroupLags([
       { partition: 0, endOffset: "5" },
       { partition: 1, endOffset: "4" },
     ]);
+    expect(listGroups).not.toHaveBeenCalled();
+    expect(fetchOffsets).toHaveBeenCalledTimes(3);
     expect(lags).toHaveLength(1);
     expect(lags[0]?.groupId).toBe("etl-workers");
     expect(lags[0]?.lag).toBe(3 + 4);

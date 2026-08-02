@@ -23,7 +23,7 @@ class StagingCompletionServiceTest {
     @Test
     void recordsCoordinatesThenMarksProcessed() {
         ClaimedWebhookEvent event =
-                new ClaimedWebhookEvent(9L, "evt-1", Path.of("/farther-feed/landing/feed.zip"), "stager-1");
+                new ClaimedWebhookEvent(9L, "evt-1", Path.of("/farther-feed/landing/feed.zip"), "stager-1", 0);
         StagingResult result = new StagingResult(
                 Path.of("/farther-feed/staging/feed.zip"),
                 List.of(new StagedFile(

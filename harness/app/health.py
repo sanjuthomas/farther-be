@@ -19,9 +19,26 @@ class ServiceHealth:
     detail: str
     checked_at: str
     url: str
+    healthy: int | None = None
+    replicas: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def actuator_health_urls(csv_or_base: str, *, fallback_base: str) -> list[str]:
+    """Build /actuator/health URLs from a comma-separated base list (or one fallback)."""
+    raw = (csv_or_base or fallback_base).strip()
+    urls: list[str] = []
+    for part in raw.split(","):
+        base = part.strip().rstrip("/")
+        if not base:
+            continue
+        if base.endswith("/actuator/health"):
+            urls.append(base)
+        else:
+            urls.append(f"{base}/actuator/health")
+    return urls
 
 
 def _utc_now() -> str:
@@ -66,10 +83,12 @@ async def check_ingest_api(settings: Settings, client: httpx.AsyncClient | None 
 
 
 async def check_stager(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
-    url = f"{settings.stager_base_url.rstrip('/')}/actuator/health"
-    return await _probe(
+    urls = actuator_health_urls(
+        settings.stager_health_urls, fallback_base=settings.stager_base_url
+    )
+    return await _probe_replicas(
         name="stager",
-        url=url,
+        urls=urls,
         client=client,
         ok_when=lambda response: response.status_code == 200
         and str(_safe_json(response).get("status", "")).upper() == "UP",
@@ -77,10 +96,12 @@ async def check_stager(settings: Settings, client: httpx.AsyncClient | None = No
 
 
 async def check_etl(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
-    url = f"{settings.etl_base_url.rstrip('/')}/actuator/health"
-    return await _probe(
+    urls = actuator_health_urls(
+        settings.etl_health_urls, fallback_base=settings.etl_base_url
+    )
+    return await _probe_replicas(
         name="etl",
-        url=url,
+        urls=urls,
         client=client,
         ok_when=lambda response: response.status_code == 200
         and str(_safe_json(response).get("status", "")).upper() == "UP",
@@ -327,6 +348,64 @@ async def _probe(
             checked_at=checked_at,
             url=url,
         )
+
+
+async def _probe_one(url: str, client: httpx.AsyncClient | None, ok_when) -> bool:
+    try:
+        if client is None:
+            async with httpx.AsyncClient(timeout=3.0) as owned:
+                response = await owned.get(url)
+        else:
+            response = await client.get(url)
+        return bool(ok_when(response))
+    except httpx.HTTPError:
+        return False
+
+
+async def _probe_replicas(
+    *,
+    name: str,
+    urls: list[str],
+    client: httpx.AsyncClient | None,
+    ok_when,
+) -> ServiceHealth:
+    checked_at = _utc_now()
+    if not urls:
+        return ServiceHealth(
+            name=name,
+            status="down",
+            detail="0/0 up · no health URLs configured",
+            checked_at=checked_at,
+            url="",
+            healthy=0,
+            replicas=0,
+        )
+    if len(urls) == 1:
+        single = await _probe(name=name, url=urls[0], client=client, ok_when=ok_when)
+        healthy = 1 if single.status == "up" else 0
+        return ServiceHealth(
+            name=name,
+            status=single.status,
+            detail=f"{healthy}/1 up",
+            checked_at=checked_at,
+            url=urls[0],
+            healthy=healthy,
+            replicas=1,
+        )
+
+    flags = await asyncio.gather(*[_probe_one(url, client, ok_when) for url in urls])
+    healthy = sum(1 for ok in flags if ok)
+    replicas = len(urls)
+    status = "up" if healthy == replicas else "down"
+    return ServiceHealth(
+        name=name,
+        status=status,
+        detail=f"{healthy}/{replicas} up",
+        checked_at=checked_at,
+        url=",".join(urls),
+        healthy=healthy,
+        replicas=replicas,
+    )
 
 
 def _safe_json(response: httpx.Response) -> dict[str, Any]:

@@ -23,6 +23,10 @@ class Settings:
     session_secret: str
     output_dir: str
     port: int
+    # Comma-separated base URLs for replica health (e.g. farther-be-stager-1:8082,…).
+    # Empty → fall back to stager_base_url / etl_base_url (single probe).
+    stager_health_urls: str = ""
+    etl_health_urls: str = ""
 
     @property
     def oidc_authorize_url(self) -> str:
@@ -89,4 +93,6 @@ def load_settings() -> Settings:
         session_secret=os.getenv("SESSION_SECRET", "change-me-local-dev-only"),
         output_dir=os.getenv("OUTPUT_DIR", "/farther-feed/landing"),
         port=int(os.getenv("HARNESS_PORT", "8081")),
+        stager_health_urls=os.getenv("STAGER_HEALTH_URLS", ""),
+        etl_health_urls=os.getenv("ETL_HEALTH_URLS", ""),
     )

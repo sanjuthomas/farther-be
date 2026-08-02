@@ -12,7 +12,7 @@ docker compose up --build
 |---|---|
 | http://localhost:8081 | Harness UI |
 | http://localhost:8080/actuator/health | ingest-api health |
-| http://localhost:8082/actuator/health | stager health |
+| http://localhost:8090/actuator/health (also `:8091`) | stager health (2 replicas) |
 | http://localhost:8083 | Keycloak |
 | http://localhost:8084 | Kafka Connect (JDBC Source) REST API |
 | http://localhost:8085 | Ops Console (arrival / staging / Kafka lag) |

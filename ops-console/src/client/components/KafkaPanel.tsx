@@ -68,8 +68,9 @@ export function KafkaPanel({ data }: Props) {
         )}
       </div>
       <p className="meta">
-        Publish lag = max(feed_file.id) − JDBC incrementing offset. Consumer lag appears when an ETL
-        group commits on <span className="mono">{data.topic}</span>.
+        Publish lag ≈ unpublished feed_file rows (min of JDBC offset lag and feed_file − topic
+        messages — Connect commits offsets after produce). Consumer lag appears when an ETL group
+        commits on <span className="mono">{data.topic}</span>.
       </p>
     </section>
   );

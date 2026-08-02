@@ -163,22 +163,40 @@ services:
 
   stager:
     build: ./stager
+    # Two replicas; host ports 8090–8091 (8083 is Keycloak). In-network: http://stager:8082
     ports:
-      - "8082:8082"
+      - "8090-8091:8082"
     environment:
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      STAGER_INSTANCE_ID: stager-1
+      # Unique per replica via container hostname (override with STAGER_INSTANCE_ID if needed).
       STAGER_STAGING_DIR: /farther-feed/staging
       STAGER_FIXED_DELAY_MS: "2500"
+      # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
       - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
       - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8082/actuator/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "1.0"
+          memory: 1G
 
   etl:
     build: ./etl
@@ -229,6 +247,7 @@ services:
       PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_TOPIC: portfolio
+      KAFKA_CONSUMER_GROUPS: farther-etl
       CONNECT_URL: http://kafka-connect:8083
       CONNECTOR_NAME: feed-file-connector
       KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
@@ -261,7 +280,10 @@ services:
       KEYCLOAK_CLIENT_ID: harness
       INGEST_API_BASE_URL: http://ingest-api:8080
       STAGER_BASE_URL: http://stager:8082
+      # Probe each replica (compose project name farther-be → farther-be-stager-N / farther-be-etl-N).
+      STAGER_HEALTH_URLS: http://farther-be-stager-1:8082,http://farther-be-stager-2:8082
       ETL_BASE_URL: http://etl:8086
+      ETL_HEALTH_URLS: http://farther-be-etl-1:8086,http://farther-be-etl-2:8086,http://farther-be-etl-3:8086,http://farther-be-etl-4:8086
       OPS_CONSOLE_BASE_URL: http://ops-console:8085
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_CONNECT_URL: http://kafka-connect:8083

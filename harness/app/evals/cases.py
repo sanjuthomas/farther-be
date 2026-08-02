@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,7 +11,11 @@ from uuid import uuid4
 import httpx
 
 from app.checksum import sha256_file
-from app.evals.ops_probe import derive_ops_database_url, wait_for_stager
+from app.evals.ops_probe import (
+    derive_ops_database_url,
+    wait_for_stager,
+    wait_for_webhook_failed,
+)
 from app.evals.portfolio_probe import (
     wait_for_portfolio,
     wait_for_portfolio_versions,
@@ -260,6 +265,58 @@ async def _blank_event_id(ctx: EvalCaseContext) -> None:
     body = response.json()
     if body.get("status") != "rejected":
         raise AssertionError(f"Expected status=rejected, got {body}")
+
+
+def _write_poison_pill_zip(path: Path) -> None:
+    """Write a zip-slip archive that stager refuses to extract (IOException)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("../poison.json", '{"evil":true}')
+
+
+async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
+    """Corrupt/unsafe zip is accepted by ingest, then terminal FAILED after 3 unzip tries."""
+    ops_database_url = _require_ops_database_url(ctx)
+    out_dir = ctx.output_dir / "evals" / "poison_pill_zip"
+    zip_path = out_dir / f"client-portfolio-poison-{uuid4().hex}.zip"
+    _write_poison_pill_zip(zip_path)
+    absolute_path = str(zip_path.resolve())
+    checksum = sha256_file(zip_path)
+    await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(
+        ctx, absolute_path=absolute_path, checksum=checksum
+    )
+    await ctx.log(
+        "Polling farther_ops until webhook is FAILED after max unzip attempts "
+        f"(event_id={event_id})..."
+    )
+    failed = await wait_for_webhook_failed(
+        ops_database_url,
+        event_id=event_id,
+        min_attempts=3,
+        timeout_s=90.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if failed.attempt_count < 3:
+        raise AssertionError(
+            f"Expected attempt_count >= 3, got {failed.attempt_count}"
+        )
+    if failed.feed_files != 0:
+        raise AssertionError(
+            f"Expected no feed_file rows for poison pill, got {failed.feed_files}"
+        )
+    error = (failed.last_error or "").lower()
+    if "escape" not in error and "zip" not in error:
+        raise AssertionError(
+            f"Expected unzip failure message, got last_error={failed.last_error!r}"
+        )
+    await ctx.log(
+        f"Poison pill ok: status=FAILED attempts={failed.attempt_count} "
+        f"error={failed.last_error!r}"
+    )
 
 
 async def _stager_e2e(ctx: EvalCaseContext) -> None:
@@ -641,6 +698,15 @@ GOLDEN_CASES: list[EvalCase] = [
             "400 rejected (unique constraint mapped to invalid input)."
         ),
         run=_duplicate_absolute_path,
+    ),
+    EvalCase(
+        case_id="poison_pill_zip",
+        name="Poison-pill zip fails terminally",
+        description=(
+            "Zip-slip archive passes checksum and is accepted, then stager fails "
+            "unzip 3 times and marks the webhook FAILED (no feed_file rows, no DLQ)."
+        ),
+        run=_poison_pill_zip,
     ),
     EvalCase(
         case_id="stager_e2e",

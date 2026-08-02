@@ -21,6 +21,12 @@ type OffsetsJson = {
   }>;
 };
 
+const CONNECT_TIMEOUT_MS = 3_000;
+
+async function connectFetch(url: string): Promise<Response> {
+  return fetch(url, { signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) });
+}
+
 export function createConnectClient(config: AppConfig): ConnectClient {
   const base = config.connectUrl.replace(/\/$/, "");
   const name = encodeURIComponent(config.connectorName);
@@ -28,7 +34,7 @@ export function createConnectClient(config: AppConfig): ConnectClient {
   return {
     async fetchStatus(): Promise<ConnectorStatus> {
       try {
-        const res = await fetch(`${base}/connectors/${name}/status`);
+        const res = await connectFetch(`${base}/connectors/${name}/status`);
         if (!res.ok) {
           return { connectorState: `HTTP_${res.status}`, taskState: null };
         }
@@ -44,7 +50,7 @@ export function createConnectClient(config: AppConfig): ConnectClient {
 
     async fetchIncrementingOffset(): Promise<number | null> {
       try {
-        const res = await fetch(`${base}/connectors/${name}/offsets`);
+        const res = await connectFetch(`${base}/connectors/${name}/offsets`);
         if (!res.ok) {
           return null;
         }

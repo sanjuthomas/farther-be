@@ -56,11 +56,26 @@ def test_generate_zip_writes_named_json_entries(tmp_path: Path) -> None:
 
 def test_generate_zip_with_run_id(tmp_path: Path) -> None:
     run_id = new_run_id()
-    generated = generate_zip(1, tmp_path, run_id=run_id)
+    generated = generate_zip(
+        1,
+        tmp_path,
+        now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc),
+        run_id=run_id,
+    )
     assert generated.run_id == run_id
+    assert generated.zip_path.name == f"client-portfolio-20260801T174000Z-{run_id}.zip"
     assert generated.payloads[0]["client_id"] == f"CLT-{run_id}-1"
     with zipfile.ZipFile(generated.zip_path) as archive:
         assert archive.namelist() == [f"CLT-{run_id}-1.json"]
+
+
+def test_generate_zip_run_ids_do_not_collide_in_same_second(tmp_path: Path) -> None:
+    now = datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc)
+    first = generate_zip(1, tmp_path / "a", now=now, run_id="aaaaaaaaaa")
+    second = generate_zip(1, tmp_path / "b", now=now, run_id="bbbbbbbbbb")
+    assert first.zip_path.name != second.zip_path.name
+    assert "aaaaaaaaaa" in first.zip_path.name
+    assert "bbbbbbbbbb" in second.zip_path.name
 
 
 def test_generate_zip_rejects_non_positive() -> None:

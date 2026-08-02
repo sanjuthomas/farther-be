@@ -5,9 +5,12 @@ import com.farther.stager.claim.WebhookEventClaimRepository;
 import com.farther.stager.config.StagerProperties;
 import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.ZipUnpacker;
+import io.github.resilience4j.retry.Retry;
+import java.io.IOException;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -21,39 +24,50 @@ public class StagingScheduler {
     private final StagingCompletionService completionService;
     private final ZipUnpacker zipUnpacker;
     private final StagerProperties properties;
+    private final Retry dbRetry;
 
     public StagingScheduler(
             WebhookEventClaimRepository claimRepository,
             StagingCompletionService completionService,
             ZipUnpacker zipUnpacker,
-            StagerProperties properties) {
+            StagerProperties properties,
+            @Qualifier("dbRetry") Retry dbRetry) {
         this.claimRepository = claimRepository;
         this.completionService = completionService;
         this.zipUnpacker = zipUnpacker;
         this.properties = properties;
+        this.dbRetry = dbRetry;
     }
 
     @Scheduled(fixedDelayString = "${stager.fixed-delay-ms:2500}")
     public void pollAndStage() {
         synchronized (schedulerLock) {
-            Optional<ClaimedWebhookEvent> claimed =
-                    claimRepository.claimNextAccepted(properties.instanceId());
+            Optional<ClaimedWebhookEvent> claimed = dbRetry.executeSupplier(
+                    () -> claimRepository.claimNextAccepted(properties.instanceId()));
             if (claimed.isEmpty()) {
                 return;
             }
 
             ClaimedWebhookEvent event = claimed.get();
             log.info(
-                    "Claimed webhook_event id={} eventId={} owner={} zip={}",
+                    "Claimed webhook_event id={} eventId={} owner={} zip={} priorAttempts={}",
                     event.id(),
                     event.eventId(),
                     event.owner(),
-                    event.absolutePath());
+                    event.absolutePath(),
+                    event.attemptCount());
+
+            StagingResult result;
+            try {
+                result = zipUnpacker.unpack(event.absolutePath(), properties.stagingDir());
+            } catch (IOException ex) {
+                handleUnzipFailure(event, ex);
+                return;
+            }
 
             try {
-                StagingResult result = zipUnpacker.unpack(event.absolutePath(), properties.stagingDir());
-                completionService.recordCoordinatesAndMarkProcessed(
-                        event, result, properties.instanceId());
+                dbRetry.executeRunnable(() -> completionService
+                        .recordCoordinatesAndMarkProcessed(event, result, properties.instanceId()));
                 log.info(
                         "Staged webhook_event id={} eventId={} files={} dir={}",
                         event.id(),
@@ -62,12 +76,68 @@ public class StagingScheduler {
                         result.extractDir());
             } catch (Exception ex) {
                 log.error(
-                        "Staging failed for webhook_event id={} eventId={}; releasing to ACCEPTED",
+                        "DB completion failed after retries for webhook_event id={} eventId={}; "
+                                + "releasing to ACCEPTED for another claim (unzip will replace)",
                         event.id(),
                         event.eventId(),
                         ex);
-                claimRepository.releaseToAccepted(event.id(), properties.instanceId());
+                dbRetry.executeRunnable(() -> claimRepository.releaseToAccepted(
+                        event.id(),
+                        properties.instanceId(),
+                        "DB completion failed after retries: " + rootMessage(ex)));
             }
         }
+    }
+
+    private void handleUnzipFailure(ClaimedWebhookEvent event, IOException ex) {
+        String message = rootMessage(ex);
+        int attempts = dbRetry.executeSupplier(() -> claimRepository.incrementUnzipAttempt(
+                event.id(), properties.instanceId(), message));
+        if (attempts <= 0) {
+            log.error(
+                    "Unzip failed but could not increment attempt_count for webhook_event id={} eventId={}",
+                    event.id(),
+                    event.eventId(),
+                    ex);
+            dbRetry.executeRunnable(() ->
+                    claimRepository.releaseToAccepted(event.id(), properties.instanceId(), message));
+            return;
+        }
+
+        if (attempts >= properties.maxUnzipAttempts()) {
+            log.error(
+                    "Unzip failed permanently for webhook_event id={} eventId={} attempts={}/{}; "
+                            + "marking FAILED (terminal — vendor must send a new file)",
+                    event.id(),
+                    event.eventId(),
+                    attempts,
+                    properties.maxUnzipAttempts(),
+                    ex);
+            dbRetry.executeRunnable(() ->
+                    claimRepository.markFailed(event.id(), properties.instanceId(), message));
+            return;
+        }
+
+        log.warn(
+                "Unzip failed for webhook_event id={} eventId={} attempts={}/{}; releasing to ACCEPTED",
+                event.id(),
+                event.eventId(),
+                attempts,
+                properties.maxUnzipAttempts(),
+                ex);
+        dbRetry.executeRunnable(() ->
+                claimRepository.releaseToAccepted(event.id(), properties.instanceId(), message));
+    }
+
+    private static String rootMessage(Throwable ex) {
+        Throwable current = ex;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        String message = current.getMessage();
+        if (message == null || message.isBlank()) {
+            return current.getClass().getSimpleName();
+        }
+        return message;
     }
 }
