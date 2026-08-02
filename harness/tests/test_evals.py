@@ -99,7 +99,7 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     done = next(event for event in events if event["type"] == "done")
     # Pipeline/stager cases skip when portfolio/ops DSN is unset; webhook cases still pass.
     assert done["payload"]["summary"]["passed"] == 6
-    assert done["payload"]["summary"]["skipped"] == 5
+    assert done["payload"]["summary"]["skipped"] == 8
     assert done["payload"]["summary"]["failed"] == 0
     assert any(
         event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
@@ -209,6 +209,9 @@ def test_golden_cases_include_expected_ids() -> None:
         "pipeline_e2e",
         "multi_client_pipeline",
         "entity_version_bump",
+        "holding_snapshot",
+        "holding_alternating",
+        "client_profile_change",
     }
 
 
@@ -400,6 +403,170 @@ async def test_entity_version_bump_passes(tmp_path: Path, monkeypatch) -> None:
     assert done["payload"]["summary"]["passed"] == 1
     assert any(
         event["type"] == "log" and "Entity version bump ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_client_profile_change_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import StagerSnapshot
+    from app.evals.portfolio_probe import CurrentClient
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-profile", "status": "accepted", "message": None}
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    profiles = iter(
+        [
+            CurrentClient("CLT-x-1", "Ada", "Lovelace", "ada.lovelace.x@example.com", 1),
+            CurrentClient("CLT-x-1", "Ada", "King", "ada.king.x@example.com", 2),
+        ]
+    )
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def next_profile(*_args, **_kwargs) -> CurrentClient:
+        return next(profiles)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_client", next_profile)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "client_profile_change"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log"
+        and "Client profile change ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_holding_alternating_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import StagerSnapshot
+    from app.evals.portfolio_probe import EntityVersion
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-alt", "status": "accepted", "message": None}
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_holdings(*_args, **kwargs):
+        return set(kwargs.get("expected_current_cusips") or set())
+
+    async def closed_only(*_args, **_kwargs) -> EntityVersion:
+        return EntityVersion(0, 1)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_account_holdings", immediate_holdings)
+    monkeypatch.setattr("app.evals.cases.fetch_holding_version", closed_only)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "holding_alternating"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log"
+        and "Holding alternating ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_holding_snapshot_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import StagerSnapshot
+    from app.evals.portfolio_probe import EntityVersion
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-hold", "status": "accepted", "message": None}
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_holdings(*_args, **kwargs):
+        return set(kwargs.get("expected_current_cusips") or set())
+
+    async def closed_or_current(*_args, **kwargs) -> EntityVersion:
+        # Soft-delete assertions expect current=0 with at least one closed row.
+        return EntityVersion(0, 1)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_account_holdings", immediate_holdings)
+    monkeypatch.setattr("app.evals.cases.fetch_holding_version", closed_or_current)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "holding_snapshot"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log" and "Holding snapshot ok:" in event["payload"]["message"]
         for event in events
     )
 

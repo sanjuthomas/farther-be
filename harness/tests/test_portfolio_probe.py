@@ -3,9 +3,12 @@ from __future__ import annotations
 import pytest
 
 from app.evals.portfolio_probe import (
+    CurrentClient,
     EntityVersion,
     PortfolioSnapshot,
     PortfolioVersionSnapshot,
+    wait_for_account_holdings,
+    wait_for_current_client,
     wait_for_portfolio,
     wait_for_portfolio_versions,
     wait_for_run_portfolio,
@@ -178,6 +181,84 @@ async def test_wait_for_run_portfolio_succeeds(monkeypatch: pytest.MonkeyPatch) 
     )
     assert snapshot.clients == 10
     assert any("Load portfolio ready" in line for line in logs)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_current_client_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    logs: list[str] = []
+
+    async def fake_fetch(database_url: str, **_kwargs) -> CurrentClient | None:
+        del database_url
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return CurrentClient("CLT-1", "Ada", "Lovelace", "old@example.com", 1)
+        return CurrentClient("CLT-1", "Ada", "King", "new@example.com", 2)
+
+    async def capture(message: str) -> None:
+        logs.append(message)
+
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_current_client", fake_fetch)
+    monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
+
+    client = await wait_for_current_client(
+        "postgresql://example",
+        client_id="CLT-1",
+        first_name="Ada",
+        last_name="King",
+        email="new@example.com",
+        min_version=2,
+        timeout_s=5,
+        poll_s=0.01,
+        log=capture,
+    )
+    assert client.last_name == "King"
+    assert client.email == "new@example.com"
+    assert any("Client profile ready" in line for line in logs)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_account_holdings_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    logs: list[str] = []
+
+    async def fake_cusips(database_url: str, **_kwargs) -> set[str]:
+        del database_url
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return {"AAAA11111"}
+        return {"AAAA11111", "BBBB22222"}
+
+    async def fake_version(database_url: str, **_kwargs) -> EntityVersion:
+        del database_url
+        return EntityVersion(2, 1)
+
+    async def capture(message: str) -> None:
+        logs.append(message)
+
+    monkeypatch.setattr(
+        "app.evals.portfolio_probe.fetch_current_holding_cusips", fake_cusips
+    )
+    monkeypatch.setattr(
+        "app.evals.portfolio_probe.fetch_holding_version", fake_version
+    )
+    monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
+
+    current = await wait_for_account_holdings(
+        "postgresql://example",
+        account_id="ACC-1",
+        expected_current_cusips={"AAAA11111", "BBBB22222"},
+        min_versions={"AAAA11111": 2},
+        timeout_s=5,
+        poll_s=0.01,
+        log=capture,
+    )
+    assert current == {"AAAA11111", "BBBB22222"}
+    assert any("Account holdings ready" in line for line in logs)
 
 
 async def _noop_sleep(_: float) -> None:

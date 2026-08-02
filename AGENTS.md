@@ -86,17 +86,20 @@ The harness hosts live integration evals:
 - `pipeline_e2e` — zip → webhook → stager → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
 - `multi_client_pipeline` — zip with N=3 unique clients → webhook → stager → portfolio for the whole run
 - `entity_version_bump` — load same advisor/client/account/security/holding IDs twice via distinct zips → each entity current `version_number` is 2 with a closed prior version
+- `holding_snapshot` — one account: seed A,B → qty change A,B (close `out` + insert next version) → add C → soft-delete to A only → sell all → re-add A,B; assert current CUSIP set + holding versions each step
+- `holding_alternating` — day1 A,B → day2 A only → day3 B only (swap/re-open) → day4 A,B; assert closes + re-opens across days
+- `client_profile_change` — same `client_id` reloaded with new last name + email; current client row matches and `version_number` ≥ 2
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. **Load test** posts one N-client zip; **Stress tests** generate N zips (M clients each) and post webhooks 100 ms apart (SSE `/stress/run`). E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
 ## Databases
 
-- **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
+- **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [postgres/README.md](postgres/README.md).
 - **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for stager claim).
 - **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file; no DLQ). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace.
 - **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
-- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Versioning: find current (`out = 9999-12-31T23:59:59Z`), close previous (`out = now`), insert next version (always a new version in v1, even if unchanged). Datasource is **`farther`**. Staging mount is read-only.
+- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Per account, feed holdings are a **full snapshot**: after upserting present positions, any current holding whose security is **absent** from the feed is closed (`out = now`) with no replacement row (full sell-off / dropped from opening balance). Versioning: find current (`out = 9999-12-31T23:59:59Z`), close previous (`out = now`), insert next version (always a new version in v1, even if unchanged). Datasource is **`farther`**. Staging mount is read-only.
 - **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQs deferred.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
@@ -109,16 +112,17 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 ```
 farther-be/
   AGENTS.md
-  README.md
+  README.md                 # overview + dataflow; links to service READMEs
   docker-compose.yml
-  postgres/init/
-  kafka/connectors/
-  keycloak/realm-export.json
-  harness/
-  ops-console/
-  ingest-api/
-  stager/
-  etl/
+  postgres/README.md
+  kafka/README.md
+  keycloak/README.md
+  harness/README.md
+  ops-console/README.md
+  ingest-api/README.md
+  stager/README.md
+  etl/README.md
+  .github/workflows/
 ```
 
 ## Quality gates
@@ -146,4 +150,4 @@ HTML reports land in each module’s `target/pit-reports/`.
 
 ## Out of scope (later)
 
-CQRS read views, removed-holding policy (absent holdings not closed), ETL change-detection skip, DLQ.
+CQRS read views, ETL change-detection skip, DLQ. Accounts absent from a client feed are not closed.

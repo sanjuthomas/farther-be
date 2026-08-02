@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.farther.etl.versioning.CurrentHolding;
 import com.farther.etl.versioning.CurrentVersion;
 import com.farther.etl.versioning.Versioning;
 import java.math.BigDecimal;
@@ -28,7 +29,7 @@ class HoldingRepositoryTest {
     @Test
     void findCloseAndInsert() {
         when(jdbc.query(
-                        contains("FROM portfolio.holding"),
+                        contains("SELECT version_number"),
                         ArgumentMatchers.<RowMapper<CurrentVersion>>any(),
                         any(),
                         any(),
@@ -70,5 +71,38 @@ class HoldingRepositoryTest {
                         eq(Timestamp.from(event)),
                         eq(Timestamp.from(out)),
                         eq(Timestamp.from(Versioning.CURRENT_OUT)));
+    }
+
+    @Test
+    void findCurrentByAccount() {
+        when(jdbc.query(
+                        contains("SELECT security_id, version_number"),
+                        ArgumentMatchers.<RowMapper<CurrentHolding>>any(),
+                        eq("ACC-1"),
+                        any()))
+                .thenReturn(List.of(new CurrentHolding(9L, 2), new CurrentHolding(11L, 1)));
+
+        assertThat(repository.findCurrentByAccount("ACC-1"))
+                .containsExactly(new CurrentHolding(9L, 2), new CurrentHolding(11L, 1));
+    }
+
+    @Test
+    void findMaxVersion() {
+        when(jdbc.query(
+                        contains("SELECT MAX(version_number)"),
+                        ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
+                        eq("ACC-1"),
+                        eq(9L)))
+                .thenReturn(3);
+
+        assertThat(repository.findMaxVersion("ACC-1", 9L)).contains(3);
+
+        when(jdbc.query(
+                        contains("SELECT MAX(version_number)"),
+                        ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
+                        eq("ACC-1"),
+                        eq(9L)))
+                .thenReturn(null);
+        assertThat(repository.findMaxVersion("ACC-1", 9L)).isEmpty();
     }
 }

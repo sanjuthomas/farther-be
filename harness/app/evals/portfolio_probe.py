@@ -492,6 +492,205 @@ async def fetch_run_portfolio_snapshot(
     return await asyncio.to_thread(_query)
 
 
+@dataclass(frozen=True)
+class CurrentClient:
+    client_id: str
+    first_name: str
+    last_name: str
+    email: str
+    version_number: int
+
+
+async def fetch_current_client(
+    database_url: str,
+    *,
+    client_id: str,
+) -> CurrentClient | None:
+    """Current client profile row, or None if no open version."""
+
+    def _query() -> CurrentClient | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT client_id, first_name, last_name, email, version_number
+                      FROM portfolio.client
+                     WHERE client_id = %s AND "out" = %s::timestamptz
+                    """,
+                    (client_id, CURRENT_OUT),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return CurrentClient(
+                    client_id=str(row[0]),
+                    first_name=str(row[1]),
+                    last_name=str(row[2]),
+                    email=str(row[3]),
+                    version_number=int(row[4]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_current_client(
+    database_url: str,
+    *,
+    client_id: str,
+    first_name: str,
+    last_name: str,
+    email: str,
+    min_version: int = 1,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> CurrentClient:
+    """Poll until the current client row matches name/email and min version."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: CurrentClient | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_current_client(database_url, client_id=client_id)
+        if (
+            last is not None
+            and last.first_name == first_name
+            and last.last_name == last_name
+            and last.email == email
+            and last.version_number >= min_version
+        ):
+            if log is not None:
+                await log(
+                    f"Client profile ready: client_id={client_id} "
+                    f"name={last.first_name} {last.last_name} email={last.email} "
+                    f"version={last.version_number}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            detail = "none" if last is None else (
+                f"{last.first_name} {last.last_name} <{last.email}> v{last.version_number}"
+            )
+            await log(
+                f"Waiting for client profile (attempt {attempt}): got={detail} "
+                f"want={first_name} {last_name} <{email}> v>={min_version}"
+            )
+        await asyncio.sleep(poll_s)
+
+    detail = "none" if last is None else (
+        f"{last.first_name} {last.last_name} <{last.email}> v{last.version_number}"
+    )
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for client profile "
+        f"client_id={client_id} got={detail} "
+        f"want={first_name} {last_name} <{email}> v>={min_version}"
+    )
+
+
+async def fetch_current_holding_cusips(
+    database_url: str,
+    *,
+    account_id: str,
+) -> set[str]:
+    """CUSIPs of current holdings for one account."""
+
+    def _query() -> set[str]:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT s.cusip
+                      FROM portfolio.holding h
+                      JOIN portfolio.security s
+                        ON s.security_id = h.security_id
+                     WHERE h.account_id = %s
+                       AND h."out" = %s::timestamptz
+                       AND s."out" = %s::timestamptz
+                    """,
+                    (account_id, CURRENT_OUT, CURRENT_OUT),
+                )
+                return {str(row[0]) for row in cur.fetchall()}
+
+    return await asyncio.to_thread(_query)
+
+
+async def fetch_holding_version(
+    database_url: str,
+    *,
+    account_id: str,
+    cusip: str,
+) -> EntityVersion:
+    """Current/closed version counts for one account+CUSIP holding."""
+
+    def _query() -> EntityVersion:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT h.version_number, (h."out" = %s::timestamptz) AS is_current
+                      FROM portfolio.holding h
+                     WHERE h.account_id = %s
+                       AND EXISTS (
+                             SELECT 1
+                               FROM portfolio.security s
+                              WHERE s.security_id = h.security_id
+                                AND s.cusip = %s
+                           )
+                    """,
+                    (CURRENT_OUT, account_id, cusip),
+                )
+                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                return _entity_version_from_rows(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_account_holdings(
+    database_url: str,
+    *,
+    account_id: str,
+    expected_current_cusips: set[str],
+    min_versions: dict[str, int] | None = None,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> set[str]:
+    """Poll until current holding CUSIPs match expected (and optional min versions)."""
+    wanted = set(expected_current_cusips)
+    versions = min_versions or {}
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: set[str] = set()
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_current_holding_cusips(database_url, account_id=account_id)
+        versions_ok = True
+        for cusip, min_version in versions.items():
+            entity = await fetch_holding_version(
+                database_url, account_id=account_id, cusip=cusip
+            )
+            if entity.current_version < min_version:
+                versions_ok = False
+                break
+        if last == wanted and versions_ok:
+            if log is not None:
+                await log(
+                    f"Account holdings ready: account_id={account_id} "
+                    f"current_cusips={sorted(last)}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for account holdings (attempt {attempt}): "
+                f"got={sorted(last)} want={sorted(wanted)}"
+            )
+        await asyncio.sleep(poll_s)
+
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for holdings "
+        f"account_id={account_id} got={sorted(last)} want={sorted(wanted)}"
+    )
+
+
 async def wait_for_run_portfolio(
     database_url: str,
     *,

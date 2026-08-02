@@ -1,10 +1,12 @@
 package com.farther.etl.load;
 
+import com.farther.etl.versioning.CurrentHolding;
 import com.farther.etl.versioning.CurrentVersion;
 import com.farther.etl.versioning.Versioning;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,6 +30,32 @@ public class HoldingRepository {
                 securityId,
                 Timestamp.from(Versioning.CURRENT_OUT));
         return rows.stream().findFirst();
+    }
+
+    public List<CurrentHolding> findCurrentByAccount(String accountId) {
+        return jdbc.query(
+                """
+                SELECT security_id, version_number
+                FROM portfolio.holding
+                WHERE account_id = ? AND "out" = ?
+                """,
+                (rs, i) -> new CurrentHolding(rs.getLong("security_id"), rs.getInt("version_number")),
+                accountId,
+                Timestamp.from(Versioning.CURRENT_OUT));
+    }
+
+    /** Highest version for the business key, including closed rows (for re-add after sell-off). */
+    public Optional<Integer> findMaxVersion(String accountId, long securityId) {
+        Integer max = jdbc.query(
+                """
+                SELECT MAX(version_number) AS max_version
+                FROM portfolio.holding
+                WHERE account_id = ? AND security_id = ?
+                """,
+                rs -> rs.next() ? (Integer) rs.getObject("max_version") : null,
+                accountId,
+                securityId);
+        return Optional.ofNullable(max);
     }
 
     public void closeCurrent(String accountId, long securityId, int versionNumber, Instant out) {

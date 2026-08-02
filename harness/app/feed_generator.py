@@ -124,6 +124,116 @@ def build_client_payload(
     }
 
 
+def build_holding(
+    *,
+    run_id: str,
+    holding_offset: int,
+    quantity: float | None = None,
+) -> dict[str, Any]:
+    """One holding with a stable unique CUSIP for run_id + offset (for snapshot evals)."""
+    ticker, _base_cusip, description, price, asset_class = HOLDING_TEMPLATES[
+        holding_offset % len(HOLDING_TEMPLATES)
+    ]
+    cusip = _unique_cusip(run_id, 1, holding_offset)
+    ticker = f"{ticker[:3]}{run_id[:3].upper()}{holding_offset}"
+    description = f"{description} ({run_id})"
+    qty = float(10 + holding_offset * 5) if quantity is None else float(quantity)
+    market_value = round(qty * price, 2)
+    return {
+        "ticker": ticker,
+        "cusip": cusip,
+        "description": description,
+        "quantity": qty,
+        "market_value": market_value,
+        "cost_basis": round(market_value * 0.9, 2),
+        "price": price,
+        "asset_class": asset_class,
+    }
+
+
+def build_holding_snapshot_payload(
+    *,
+    run_id: str,
+    holding_offsets: list[int],
+    now: datetime | None = None,
+    quantity_by_offset: dict[int, float] | None = None,
+    first_name: str = "Snapshot",
+    last_name: str = "Client",
+    email: str | None = None,
+) -> dict[str, Any]:
+    """Single-account client feed with an explicit holding set (full snapshot semantics)."""
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    else:
+        moment = moment.astimezone(timezone.utc)
+
+    holdings: list[dict[str, Any]] = []
+    total_holdings_value = 0.0
+    for offset in holding_offsets:
+        qty = None if quantity_by_offset is None else quantity_by_offset.get(offset)
+        holding = build_holding(run_id=run_id, holding_offset=offset, quantity=qty)
+        holdings.append(holding)
+        total_holdings_value += float(holding["market_value"])
+
+    cash_balance = 1000.0
+    account_id = f"ACC-{run_id}-1-0"
+    return {
+        "client_id": f"CLT-{run_id}-1",
+        "first_name": first_name,
+        "last_name": last_name,
+        "email": email if email is not None else f"snapshot-{run_id}@example.com",
+        "accounts": [
+            {
+                "account_id": account_id,
+                "account_type": "INDIVIDUAL",
+                "custodian": "Apex Clearing",
+                "opened_date": "2023-03-15",
+                "status": "ACTIVE",
+                "holdings": holdings,
+                "cash_balance": cash_balance,
+                "total_value": round(total_holdings_value + cash_balance, 2),
+            }
+        ],
+        "advisor_id": f"ADV-{run_id}-1",
+        "last_updated": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def write_payload_zip(
+    payloads: list[dict[str, Any]],
+    output_dir: Path,
+    now: datetime | None = None,
+    *,
+    run_id: str | None = None,
+    label: str | None = None,
+) -> GeneratedFeed:
+    """Write an explicit list of client payloads into a landing zip."""
+    if not payloads:
+        raise ValueError("payloads must be non-empty")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = utc_timestamp(now)
+    parts = ["client-portfolio", stamp]
+    if run_id:
+        parts.append(run_id)
+    if label:
+        parts.append(label)
+    zip_path = output_dir / f"{'-'.join(parts)}.zip"
+
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for payload in payloads:
+            client_id = payload["client_id"]
+            archive.writestr(f"{client_id}.json", json.dumps(payload, indent=2))
+
+    return GeneratedFeed(
+        zip_path=zip_path,
+        client_count=len(payloads),
+        payloads=tuple(payloads),
+        run_id=run_id,
+    )
+
+
 def generate_zip(
     client_count: int,
     output_dir: Path,
@@ -134,26 +244,8 @@ def generate_zip(
     if client_count < 1:
         raise ValueError("client_count must be >= 1")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    stamp = utc_timestamp(now)
-    # Include run_id so burst/stress zips in the same UTC second do not collide.
-    # Stager extracts to staging/{zipFileName}/ — identical names overwrite each other.
-    if run_id:
-        zip_path = output_dir / f"client-portfolio-{stamp}-{run_id}.zip"
-    else:
-        zip_path = output_dir / f"client-portfolio-{stamp}.zip"
-
-    payloads: list[dict[str, Any]] = []
-    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for index in range(1, client_count + 1):
-            payload = build_client_payload(index, now=now, run_id=run_id)
-            payloads.append(payload)
-            client_id = payload["client_id"]
-            archive.writestr(f"{client_id}.json", json.dumps(payload, indent=2))
-
-    return GeneratedFeed(
-        zip_path=zip_path,
-        client_count=client_count,
-        payloads=tuple(payloads),
-        run_id=run_id,
-    )
+    payloads = [
+        build_client_payload(index, now=now, run_id=run_id)
+        for index in range(1, client_count + 1)
+    ]
+    return write_payload_zip(payloads, output_dir, now=now, run_id=run_id)

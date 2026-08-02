@@ -17,7 +17,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -75,8 +78,26 @@ public class PortfolioLoadService {
 
         for (Account account : portfolio.getAccounts()) {
             upsertAccount(account, client.getClientId(), asOfDate, eventTs, now);
-            for (Holding holding : account.getHoldings()) {
+            Set<Long> presentSecurityIds = new HashSet<>();
+            List<Holding> holdings =
+                    account.getHoldings() == null ? List.of() : account.getHoldings();
+            for (Holding holding : holdings) {
                 upsertHolding(account.getAccountId(), holding, eventTs, now);
+                presentSecurityIds.add(holding.getSecurity().getSecurityId());
+            }
+            closeAbsentHoldings(account.getAccountId(), presentSecurityIds, now);
+        }
+    }
+
+    /**
+     * Feed holdings are a full account snapshot: close any current position not present in this
+     * load (full sell-off or dropped from opening balance). No replacement row is inserted.
+     */
+    private void closeAbsentHoldings(String accountId, Set<Long> presentSecurityIds, Instant now) {
+        for (var current : holdingRepository.findCurrentByAccount(accountId)) {
+            if (!presentSecurityIds.contains(current.getSecurityId())) {
+                holdingRepository.closeCurrent(
+                        accountId, current.getSecurityId(), current.getVersionNumber(), now);
             }
         }
     }
@@ -152,7 +173,11 @@ public class PortfolioLoadService {
     private void upsertHolding(String accountId, Holding holding, Instant eventTs, Instant now) {
         long securityId = holding.getSecurity().getSecurityId();
         var current = holdingRepository.findCurrent(accountId, securityId);
-        int nextVersion = current.map(c -> c.getVersionNumber() + 1).orElse(1);
+        // Prefer current+1 when open; otherwise max+1 so a sold-then-rebought position does not
+        // collide with a prior closed version_number.
+        int nextVersion = current.map(c -> c.getVersionNumber() + 1)
+                .orElseGet(
+                        () -> holdingRepository.findMaxVersion(accountId, securityId).orElse(0) + 1);
         current.ifPresent(
                 c -> holdingRepository.closeCurrent(accountId, securityId, c.getVersionNumber(), now));
         holdingRepository.insert(

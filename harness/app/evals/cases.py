@@ -17,11 +17,19 @@ from app.evals.ops_probe import (
     wait_for_webhook_failed,
 )
 from app.evals.portfolio_probe import (
+    fetch_holding_version,
+    wait_for_account_holdings,
+    wait_for_current_client,
     wait_for_portfolio,
     wait_for_portfolio_versions,
     wait_for_run_portfolio,
 )
-from app.feed_generator import generate_zip, new_run_id
+from app.feed_generator import (
+    build_holding_snapshot_payload,
+    generate_zip,
+    new_run_id,
+    write_payload_zip,
+)
 from app.webhook_client import post_feed_arrived
 
 LogFn = Callable[[str], Awaitable[None]]
@@ -659,6 +667,381 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
     await ctx.log(f"Entity version bump ok: {version_2.summary()}")
 
 
+async def _load_holding_snapshot(
+    ctx: EvalCaseContext,
+    *,
+    ops_database_url: str,
+    out_dir: Path,
+    run_id: str,
+    label: str,
+    holding_offsets: list[int],
+    now: datetime,
+    quantity_by_offset: dict[int, float] | None = None,
+    first_name: str = "Snapshot",
+    last_name: str = "Client",
+    email: str | None = None,
+) -> tuple[str, list[str]]:
+    """POST one snapshot zip and wait for stager; return account_id + current CUSIPs."""
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=holding_offsets,
+        now=now,
+        quantity_by_offset=quantity_by_offset,
+        first_name=first_name,
+        last_name=last_name,
+        email=email,
+    )
+    generated = write_payload_zip(
+        [payload],
+        out_dir / label,
+        now=now,
+        run_id=run_id,
+        label=label,
+    )
+    path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    account_id = payload["accounts"][0]["account_id"]
+    cusips = [h["cusip"] for h in payload["accounts"][0]["holdings"]]
+    await ctx.log(
+        f"Holding snapshot {label}: path={path} account_id={account_id} "
+        f"cusips={cusips}"
+    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id,
+        client_id=payload["client_id"],
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    return account_id, cusips
+
+
+async def _holding_snapshot(ctx: EvalCaseContext) -> None:
+    """Full-account holding snapshot: update, add, partial sell, full sell, re-add."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "holding_snapshot" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+
+    # 1) Seed A,B
+    account_id, cusips_ab = await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="seed_ab",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    cusip_a, cusip_b = cusips_ab
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b},
+        min_versions={cusip_a: 1, cusip_b: 1},
+        log=ctx.log,
+    )
+    await ctx.log("Seed A,B ok")
+
+    # 2) A,B still present with new quantities → close prior (out only) + insert next version
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="qty_change_ab",
+        holding_offsets=[0, 1],
+        now=t0 + timedelta(seconds=2),
+        quantity_by_offset={0: 99.0, 1: 88.0},
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b},
+        min_versions={cusip_a: 2, cusip_b: 2},
+        log=ctx.log,
+    )
+    await ctx.log("Quantity change A,B ok (close out + new version)")
+
+    # 3) Upsert add: A,B,C
+    _, cusips_abc = await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="add_c",
+        holding_offsets=[0, 1, 2],
+        now=t0 + timedelta(seconds=4),
+    )
+    cusip_c = cusips_abc[2]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b, cusip_c},
+        min_versions={cusip_a: 3, cusip_b: 3, cusip_c: 1},
+        log=ctx.log,
+    )
+    await ctx.log("Upsert add C ok")
+
+    # 4) Soft delete partial: only A remains
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="keep_a",
+        holding_offsets=[0],
+        now=t0 + timedelta(seconds=6),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a},
+        min_versions={cusip_a: 4},
+        log=ctx.log,
+    )
+    for sold in (cusip_b, cusip_c):
+        await _assert_holding_closed(
+            portfolio_url, account_id=account_id, cusip=sold
+        )
+    await ctx.log("Soft delete B,C ok")
+
+    # 5) Soft delete all: empty holdings
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="sell_all",
+        holding_offsets=[],
+        now=t0 + timedelta(seconds=8),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=set(),
+        log=ctx.log,
+    )
+    for sold in (cusip_a, cusip_b, cusip_c):
+        await _assert_holding_closed(
+            portfolio_url, account_id=account_id, cusip=sold
+        )
+    await ctx.log("Soft delete all ok")
+
+    # 6) Re-add A,B after full sell
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="readd_ab",
+        holding_offsets=[0, 1],
+        now=t0 + timedelta(seconds=10),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b},
+        min_versions={cusip_a: 5, cusip_b: 4},
+        log=ctx.log,
+    )
+    await ctx.log(
+        "Holding snapshot ok: qty change, add, partial sell, full sell, re-add"
+    )
+
+
+async def _assert_holding_closed(
+    portfolio_url: str,
+    *,
+    account_id: str,
+    cusip: str,
+) -> None:
+    version = await fetch_holding_version(
+        portfolio_url, account_id=account_id, cusip=cusip
+    )
+    if version.current_version != 0 or version.closed_versions < 1:
+        raise AssertionError(
+            f"Expected {cusip} closed with no current row, got {version}"
+        )
+
+
+async def _holding_alternating(ctx: EvalCaseContext) -> None:
+    """AB → A → B → AB: sell one side, re-open the other, then both again."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "holding_alternating" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+
+    # Day 1: A, B
+    account_id, cusips_ab = await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day1_ab",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    cusip_a, cusip_b = cusips_ab
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b},
+        min_versions={cusip_a: 1, cusip_b: 1},
+        log=ctx.log,
+    )
+    await ctx.log("Day 1 A,B ok")
+
+    # Day 2: A only (B sold)
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day2_a",
+        holding_offsets=[0],
+        now=t0 + timedelta(days=1),
+        quantity_by_offset={0: 11.0},
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a},
+        min_versions={cusip_a: 2},
+        log=ctx.log,
+    )
+    await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_b)
+    await ctx.log("Day 2 A only (B closed) ok")
+
+    # Day 3: B only (A sold, B re-opened after prior close)
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day3_b",
+        holding_offsets=[1],
+        now=t0 + timedelta(days=2),
+        quantity_by_offset={1: 22.0},
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_b},
+        min_versions={cusip_b: 2},
+        log=ctx.log,
+    )
+    await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_a)
+    await ctx.log("Day 3 B only (A closed, B re-opened) ok")
+
+    # Day 4: A, B again (A re-opened alongside B)
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day4_ab",
+        holding_offsets=[0, 1],
+        now=t0 + timedelta(days=3),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b},
+        min_versions={cusip_a: 3, cusip_b: 3},
+        log=ctx.log,
+    )
+    await ctx.log("Holding alternating ok: day1 AB → day2 A → day3 B → day4 AB")
+
+
+async def _client_profile_change(ctx: EvalCaseContext) -> None:
+    """Same client_id: name change (e.g. marriage) and email change bump client version."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "client_profile_change" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+    client_id = f"CLT-{run_id}-1"
+
+    maiden_first = "Ada"
+    maiden_last = "Lovelace"
+    maiden_email = f"ada.lovelace.{run_id}@example.com"
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="before_marriage",
+        holding_offsets=[0],
+        now=t0,
+        first_name=maiden_first,
+        last_name=maiden_last,
+        email=maiden_email,
+    )
+    before = await wait_for_current_client(
+        portfolio_url,
+        client_id=client_id,
+        first_name=maiden_first,
+        last_name=maiden_last,
+        email=maiden_email,
+        min_version=1,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"Initial client profile ok: {before.first_name} {before.last_name} "
+        f"<{before.email}> v{before.version_number}"
+    )
+
+    married_first = "Ada"
+    married_last = "King"
+    married_email = f"ada.king.{run_id}@example.com"
+    await _load_holding_snapshot(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="after_marriage",
+        holding_offsets=[0],
+        now=t0 + timedelta(days=1),
+        first_name=married_first,
+        last_name=married_last,
+        email=married_email,
+    )
+    after = await wait_for_current_client(
+        portfolio_url,
+        client_id=client_id,
+        first_name=married_first,
+        last_name=married_last,
+        email=married_email,
+        min_version=2,
+        log=ctx.log,
+    )
+    if after.version_number < 2:
+        raise AssertionError(
+            f"Expected client version >= 2 after profile change, got {after}"
+        )
+    await ctx.log(
+        "Client profile change ok: "
+        f"{maiden_first} {maiden_last} <{maiden_email}> → "
+        f"{after.first_name} {after.last_name} <{after.email}> "
+        f"v{after.version_number}"
+    )
+
+
 GOLDEN_CASES: list[EvalCase] = [
     EvalCase(
         case_id="checksum_match",
@@ -746,5 +1129,34 @@ GOLDEN_CASES: list[EvalCase] = [
             "a closed prior version exists."
         ),
         run=_entity_version_bump,
+    ),
+    EvalCase(
+        case_id="holding_snapshot",
+        name="Holding feed is a full account snapshot",
+        description=(
+            "For one account: load A,B; change A,B quantities (close prior out + "
+            "insert next version); add C; drop B,C (close out only); sell all; "
+            "re-add A,B. Assert current CUSIP set and holding versions each step."
+        ),
+        run=_holding_snapshot,
+    ),
+    EvalCase(
+        case_id="holding_alternating",
+        name="Alternating sell and re-open of A/B",
+        description=(
+            "Day1 A,B → day2 A only (B closed) → day3 B only (A closed, B "
+            "re-opened) → day4 A,B (A re-opened). Covers swap + dual re-add."
+        ),
+        run=_holding_alternating,
+    ),
+    EvalCase(
+        case_id="client_profile_change",
+        name="Client name and email change",
+        description=(
+            "Reload the same client_id with a new last name (e.g. after marriage) "
+            "and a new email; assert the current client row reflects both and "
+            "version_number is at least 2."
+        ),
+        run=_client_profile_change,
     ),
 ]

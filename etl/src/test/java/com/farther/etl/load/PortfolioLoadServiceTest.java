@@ -19,6 +19,7 @@ import com.farther.etl.entity.Security;
 import com.farther.etl.feed.FeedParser;
 import com.farther.etl.feed.TotalValueValidator;
 import com.farther.etl.kafka.FeedFileMessage;
+import com.farther.etl.versioning.CurrentHolding;
 import com.farther.etl.versioning.CurrentSecurity;
 import com.farther.etl.versioning.CurrentVersion;
 import java.math.BigDecimal;
@@ -68,6 +69,7 @@ class PortfolioLoadServiceTest {
         when(securityRepository.findCurrentByCusip(anyString())).thenReturn(Optional.empty());
         when(securityRepository.nextSecurityId()).thenReturn(42L);
         when(holdingRepository.findCurrent(anyString(), anyLong())).thenReturn(Optional.empty());
+        when(holdingRepository.findCurrentByAccount(anyString())).thenReturn(List.of());
     }
 
     @Test
@@ -238,6 +240,80 @@ class PortfolioLoadServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("total_value mismatch");
         verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
+    }
+
+    @Test
+    void closesHoldingAbsentFromFeed() {
+        when(securityRepository.findCurrentByCusip("037833100"))
+                .thenReturn(Optional.of(new CurrentSecurity(7L, 1)));
+        when(securityRepository.findCurrentByCusip("9128285M8"))
+                .thenReturn(Optional.of(new CurrentSecurity(8L, 1)));
+        when(holdingRepository.findCurrent("ACC-1", 7L)).thenReturn(Optional.of(new CurrentVersion(2)));
+        when(holdingRepository.findCurrentByAccount("ACC-1"))
+                .thenReturn(List.of(new CurrentHolding(7L, 3), new CurrentHolding(8L, 1)));
+
+        ClientPortfolio portfolio = samplePortfolio();
+        // Keep AAPL only; BND was current but sold off.
+        portfolio.getAccounts().getFirst().setCashBalance(new BigDecimal("1000.00"));
+        portfolio.getAccounts().getFirst().setTotalValue(new BigDecimal("12500.00"));
+        portfolio.getAccounts().getFirst().setHoldings(List.of(aaplHolding()));
+
+        service.loadPortfolio(portfolio);
+
+        verify(holdingRepository).closeCurrent("ACC-1", 8L, 1, NOW);
+        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(3),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+    }
+
+    @Test
+    void closesAllHoldingsWhenFeedHasNone() {
+        when(holdingRepository.findCurrentByAccount("ACC-1"))
+                .thenReturn(List.of(new CurrentHolding(7L, 2), new CurrentHolding(8L, 4)));
+
+        ClientPortfolio portfolio = samplePortfolio();
+        portfolio.getAccounts().getFirst().setHoldings(List.of());
+        portfolio.getAccounts().getFirst().setCashBalance(new BigDecimal("12500.00"));
+        portfolio.getAccounts().getFirst().setTotalValue(new BigDecimal("12500.00"));
+
+        service.loadPortfolio(portfolio);
+
+        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
+        verify(holdingRepository).closeCurrent("ACC-1", 8L, 4, NOW);
+        verify(holdingRepository, never()).insert(anyString(), anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void reAddAfterSellUsesMaxVersionPlusOne() {
+        when(securityRepository.findCurrentByCusip("037833100"))
+                .thenReturn(Optional.of(new CurrentSecurity(7L, 1)));
+        when(holdingRepository.findCurrent("ACC-1", 7L)).thenReturn(Optional.empty());
+        when(holdingRepository.findMaxVersion("ACC-1", 7L)).thenReturn(Optional.of(2));
+        when(holdingRepository.findCurrentByAccount("ACC-1")).thenReturn(List.of());
+
+        service.loadPortfolio(samplePortfolio());
+
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(3),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository, never()).closeCurrent(eq("ACC-1"), eq(7L), anyInt(), any());
     }
 
     private static ClientPortfolio samplePortfolio() {

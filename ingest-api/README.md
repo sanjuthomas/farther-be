@@ -1,0 +1,41 @@
+# ingest-api
+
+Spring Boot **4.1.0** webhook receiver. Verifies the feed zip checksum, then persists an `ACCEPTED` row to **`farther_ops`**.
+
+| | |
+|---|---|
+| Health | http://localhost:8080/actuator/health |
+| Auth | OAuth2 resource server (JWT); realm role `admin` |
+| UI | No |
+| DB | `farther_ops` |
+
+## Contract
+
+```http
+POST /webhooks/v1/feeds/client-portfolio
+Authorization: Bearer <access_token>
+Content-Type: application/json
+```
+
+Body includes `event_id`, `feed.absolute_path`, `feed.checksum`, `feed.checksum_algorithm` (`SHA-256`).
+
+| Outcome | HTTP | Notes |
+|---|---|---|
+| Checksum match + persist | `202` | `status=accepted` |
+| Checksum mismatch | `422` | rejected; no DB write |
+| Missing / unreadable file | `400` | rejected |
+| Duplicate `absolute_path` | `400` | already registered |
+| Unsupported algorithm | `400` | lists accepted values |
+
+DB writes use Resilience4j retry (same defaults as stager/etl). Integrity violations (duplicates) are not retried.
+
+## Local tests
+
+```bash
+cd ingest-api
+mvn verify   # JaCoCo ≥ 80%
+# Optional mutation testing:
+mvn org.pitest:pitest-maven:mutationCoverage
+```
+
+CI: [`.github/workflows/ingest-api.yml`](../.github/workflows/ingest-api.yml).

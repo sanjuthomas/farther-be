@@ -1,0 +1,231 @@
+# Postgres
+
+Two databases share one Postgres 16 instance (host port **5433**).
+
+| Database | Purpose | Credentials | Init |
+|---|---|---|---|
+| `farther` | Portfolio user data (`portfolio.*`) | `farther` / `farther` | [`init/01_schema.sql`](init/01_schema.sql) |
+| `farther_ops` | Ops / ingest tracking (`ops.*`) | `farther` / `farther` | [`init/00_create_ops_db.sql`](init/00_create_ops_db.sql) + [`init/02_ops_schema.sh`](init/02_ops_schema.sh) |
+
+Connect:
+
+```bash
+docker compose up -d postgres
+psql postgresql://farther:farther@localhost:5433/farther -c '\dt portfolio.*'
+psql postgresql://farther:farther@localhost:5433/farther_ops -c '\dt ops.*'
+```
+
+> Init scripts run only on an empty data volume. After changing DDL, either `docker compose down -v` (wipes DB) or apply a follow-up migration under [`migrations/`](migrations/).
+
+---
+
+## Ops schema (`farther_ops`)
+
+- **`ops.webhook_event`** — persisted only after checksum verification succeeds. Status enum: `ACCEPTED` → `PROCESSING` → `PROCESSED`, or terminal `FAILED` after unzip exhaustion. Columns include `owner`, `claimed_at`, `attempt_count`, `last_error`.
+- **`ops.feed_file`** — one row per extracted client JSON (coordinates for Kafka JDBC). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry).
+
+`ingest-api` and `stager` use **`farther_ops`**. `etl` uses **`farther`**.
+
+---
+
+## Portfolio database schema (`farther` / `portfolio`)
+
+DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first Postgres container init.
+
+### Design choices
+
+| Topic | Decision |
+|---|---|
+| Vocabulary | **client** (not party) — matches feed `client_id` |
+| Entities | `advisor`, `client`, `account`, `security`, `holding` |
+| History | Append-only **`in` / `out`** versioning. **Never DELETE.** Closing a version updates **only** `"out"`, then inserts the next row. |
+| Current row | `"out" = timestamptz '9999-12-31 23:59:59+00'` (`CURRENT_OUT`) |
+| Feed time | Feed `last_updated` → column **`event_timestamp`** |
+| Money | Custodian values are truth; store `quantity`, `price`, `market_value`, `cost_basis`, `cash_balance` as sent |
+| Currency | Assumed **USD** (no currency column yet) |
+| `total_value` | **Stored on `account`.** ETL still validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`. Query day balances via `as_of_date` |
+| `as_of_date` | On `account`: UTC date of feed `last_updated` |
+| Removed holdings | Per account: feed list is a full snapshot — ETL closes current holdings whose security is absent from the feed (no replacement row) |
+| CQRS | Write model = these tables. Read views TBD |
+| Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s require a **current** parent at **COMMIT** |
+
+### Versioning mechanics
+
+1. **Create:** insert version `1` with `"in" = now`, `"out" = CURRENT_OUT`.
+2. **Change:** in one transaction, `UPDATE` current row setting `"out" = now`, then `INSERT` next `version_number` with open `CURRENT_OUT`.
+3. **Remove (holding):** when a security disappears from an account’s feed snapshot, `UPDATE` current holding `"out" = now` only — no next version.
+4. **Read current:** `WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00'`.
+
+Uniques per versioned table include `(business_key…, version_number)`, `(business_key…, out)`, and a partial unique on the business key `WHERE out = CURRENT_OUT`. New securities allocate `security_id` from `portfolio.security_id_seq`.
+
+### Referential integrity (deferred triggers)
+
+Checked at **COMMIT** (insert order inside the transaction does not matter):
+
+| Trigger | Child | Requires current parent |
+|---|---|---|
+| `client_requires_current_advisor` | `client.advisor_id` | `advisor` |
+| `account_requires_current_client` | `account.client_id` | `client` |
+| `holding_requires_current_account` | `holding.account_id` | `account` |
+| `holding_requires_current_security` | `holding.security_id` | `security` |
+
+### ER diagram
+
+Surrogate `id` is the version-row PK. Business keys are plain columns. Edges are logical relationships enforced by deferred triggers against **current** parents.
+
+```mermaid
+erDiagram
+    advisor {
+        bigint id PK
+        text advisor_id UK
+        int version_number
+        timestamptz event_timestamp
+        timestamptz in
+        timestamptz out
+    }
+
+    client {
+        bigint id PK
+        text client_id UK
+        int version_number
+        text first_name
+        text last_name
+        text email
+        text advisor_id
+        timestamptz event_timestamp
+        timestamptz in
+        timestamptz out
+    }
+
+    account {
+        bigint id PK
+        text account_id UK
+        text client_id
+        int version_number
+        text account_type
+        text custodian
+        date opened_date
+        text status
+        numeric cash_balance
+        numeric total_value
+        date as_of_date
+        timestamptz event_timestamp
+        timestamptz in
+        timestamptz out
+    }
+
+    security {
+        bigint id PK
+        bigint security_id UK
+        int version_number
+        text ticker
+        text cusip
+        text description
+        text asset_class
+        timestamptz event_timestamp
+        timestamptz in
+        timestamptz out
+    }
+
+    holding {
+        bigint id PK
+        text account_id
+        bigint security_id
+        int version_number
+        numeric quantity
+        numeric cost_basis
+        numeric market_value
+        numeric price
+        timestamptz event_timestamp
+        timestamptz in
+        timestamptz out
+    }
+
+    advisor ||--o{ client : "advisor_id (trigger)"
+    client ||--o{ account : "client_id (trigger)"
+    account ||--o{ holding : "account_id (trigger)"
+    security ||--o{ holding : "security_id (trigger)"
+```
+
+### Tables
+
+#### `portfolio.advisor`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigserial | Version-row PK |
+| `advisor_id` | text | Business key from feed |
+| `version_number` | int | Starts at 1 |
+| `event_timestamp` | timestamptz | From feed / ingest clock |
+| `in` / `out` | timestamptz | Validity window |
+
+#### `portfolio.client`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigserial | Version-row PK |
+| `client_id` | text | Business key from feed |
+| `version_number` | int | |
+| `first_name`, `last_name`, `email` | text | From feed |
+| `advisor_id` | text | Must reference a **current** advisor at commit |
+| `event_timestamp` | timestamptz | Feed `last_updated` |
+| `in` / `out` | timestamptz | |
+
+#### `portfolio.account`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigserial | Version-row PK |
+| `account_id` | text | Business key from feed |
+| `client_id` | text | Must reference a **current** client at commit |
+| `version_number` | int | |
+| `account_type` | text | e.g. `INDIVIDUAL`, `ROTH_IRA` |
+| `custodian` | text | |
+| `opened_date` | date | |
+| `status` | text | e.g. `ACTIVE` |
+| `cash_balance` | numeric(20,4) | USD |
+| `total_value` | numeric(20,4) | USD — custodian account total from feed |
+| `as_of_date` | date | UTC date of feed `last_updated` |
+| `event_timestamp` | timestamptz | Full feed `last_updated` |
+| `in` / `out` | timestamptz | |
+
+#### `portfolio.security`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigserial | Version-row PK |
+| `security_id` | bigint | Stable id; `nextval('portfolio.security_id_seq')` for new securities |
+| `version_number` | int | |
+| `ticker` | text | Indexed |
+| `cusip` | text | Indexed; **unique among current** rows |
+| `description` | text | From feed |
+| `asset_class` | text | e.g. `US_EQUITY` |
+| `event_timestamp` | timestamptz | |
+| `in` / `out` | timestamptz | |
+
+ETL resolve: match current row by **cusip**, else allocate new `security_id` + version 1.
+
+#### `portfolio.holding`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigserial | Version-row PK |
+| `account_id` | text | Must reference a **current** account at commit |
+| `security_id` | bigint | Must reference a **current** security at commit |
+| `version_number` | int | Unique with `(account_id, security_id)` |
+| `quantity` | numeric(28,8) | Feed |
+| `cost_basis` | numeric(20,4) | Feed (USD) |
+| `market_value` | numeric(20,4) | Feed (USD) — authoritative |
+| `price` | numeric(20,8) | Feed (USD) |
+| `event_timestamp` | timestamptz | |
+| `in` / `out` | timestamptz | |
+
+Business key for a position: `(account_id, security_id)`.
+
+### Example feed → tables
+
+Feed client `CLT-29481` with accounts `ACC-10042` / `ACC-10043`, holdings in `VTI` / `BND` / …, advisor `ADV-0052`:
+
+1. In one transaction, insert (any order) current versions of `advisor`, `client`, `account`, `security`, `holding`.
+2. At commit, deferred triggers verify current parents exist.
+3. ETL checks: for each account, `feed.total_value` vs `cash_balance + sum(market_value)` of holdings in that feed payload.

@@ -5,7 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from app.feed_generator import build_client_payload, generate_zip, new_run_id, utc_timestamp
+from app.feed_generator import (
+    build_client_payload,
+    build_holding_snapshot_payload,
+    generate_zip,
+    new_run_id,
+    utc_timestamp,
+    write_payload_zip,
+)
 
 
 def test_utc_timestamp_format() -> None:
@@ -81,3 +88,39 @@ def test_generate_zip_run_ids_do_not_collide_in_same_second(tmp_path: Path) -> N
 def test_generate_zip_rejects_non_positive() -> None:
     with pytest.raises(ValueError):
         generate_zip(0, Path("/tmp"))
+
+
+def test_build_holding_snapshot_payload_controls_holdings() -> None:
+    run_id = "snap000001"
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 2],
+        now=datetime(2026, 8, 2, tzinfo=timezone.utc),
+        quantity_by_offset={0: 42.0},
+        first_name="Ada",
+        last_name="King",
+        email="ada.king@example.com",
+    )
+    holdings = payload["accounts"][0]["holdings"]
+    assert payload["client_id"] == f"CLT-{run_id}-1"
+    assert payload["first_name"] == "Ada"
+    assert payload["last_name"] == "King"
+    assert payload["email"] == "ada.king@example.com"
+    assert len(holdings) == 2
+    assert holdings[0]["quantity"] == 42.0
+    empty = build_holding_snapshot_payload(run_id=run_id, holding_offsets=[])
+    assert empty["accounts"][0]["holdings"] == []
+    assert empty["accounts"][0]["total_value"] == empty["accounts"][0]["cash_balance"]
+
+
+def test_write_payload_zip_uses_label(tmp_path: Path) -> None:
+    payload = build_holding_snapshot_payload(run_id="lab0000001", holding_offsets=[0])
+    generated = write_payload_zip(
+        [payload],
+        tmp_path,
+        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc),
+        run_id="lab0000001",
+        label="seed_ab",
+    )
+    assert "seed_ab" in generated.zip_path.name
+    assert generated.payloads[0]["client_id"] == payload["client_id"]

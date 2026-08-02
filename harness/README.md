@@ -1,0 +1,32 @@
+# Harness
+
+Python **FastAPI** test UI for generating feeds, driving the webhook, and running evals / load / stress.
+
+| | |
+|---|---|
+| URL | http://localhost:8081 |
+| Auth | Keycloak OIDC (Authorization Code + PKCE), client `harness` |
+| Login | `admin` / `admin` |
+| Stack | FastAPI + Jinja2 + httpx + pytest |
+
+## What it does
+
+1. **Generate zip** — N client JSON files → `/farther-feed/landing/...`
+2. **Webhook** — POST absolute path + SHA-256 to `ingest-api`
+3. **Integration tests** — golden evals over SSE (`/evals/run`), including holding snapshot/alternating and `client_profile_change`
+4. **Load test** — one N-client zip; times stager + portfolio stages
+5. **Stress tests** — N zips × M clients; webhooks ~100 ms apart
+6. **Dependency health** — probes Keycloak, ingest, stager (2/2), etl (4/4), Postgres, Kafka, Connect
+
+Bind mount: `FEED_LANDING_HOST_PATH` (default host path under `~/work/farther-feed/landing`).
+
+## Local tests
+
+```bash
+cd harness
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest   # coverage gate ≥ 80%
+```
+
+CI: [`.github/workflows/harness.yml`](../.github/workflows/harness.yml).
