@@ -1,0 +1,25 @@
+{
+  "name": "feed-file-connector",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSourceConnector",
+    "tasks.max": "1",
+    "connection.url": "jdbc:postgresql://postgres:5432/farther_ops",
+    "connection.user": "farther",
+    "connection.password": "farther",
+    "mode": "incrementing",
+    "incrementing.column.name": "id",
+    "query": "SELECT id, webhook_event_id, event_id, zip_file_name, file_name, client_id, absolute_path, recorded_at FROM ops.feed_file",
+    "topic.prefix": "portfolio",
+    "poll.interval.ms": "5000",
+    "validate.non.null": "false",
+    "transforms": "createKey,extractKey",
+    "transforms.createKey.type": "org.apache.kafka.connect.transforms.ValueToKey",
+    "transforms.createKey.fields": "client_id",
+    "transforms.extractKey.type": "org.apache.kafka.connect.transforms.ExtractField$Key",
+    "transforms.extractKey.field": "client_id",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false"
+  }
+}

@@ -13,8 +13,12 @@ Client portfolio feed ingest path for a wealth-management platform.
 | Service | Stack | Port | Role |
 |---|---|---|---|
 | `postgres` | PostgreSQL 16 | `5433` (host) → `5432` (container) | DBs `farther` (portfolio) + `farther_ops` (ops) |
+| `kafka` | Apache Kafka 3.8 KRaft | `9092` | Event bus |
+| `kafka-connect` | Confluent Connect + JDBC Source | `8084` → `8083` | Polls `ops.feed_file` |
+| `kafka-connect-init` | curl | — | Registers `feed-file-connector` |
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
+| `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, Kafka/JDBC lag |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; writes accepted webhooks to `farther_ops` |
 | `extractor` | Spring Boot 4.1.0 | `8082` | Claims `ACCEPTED` webhooks, unzips to `/farther-feed/staging/{zip-name}/` |
 
@@ -26,10 +30,11 @@ docker compose up --build
 
 ## Auth model
 
-- **Harness UI:** OAuth2 / OIDC **Authorization Code + PKCE** against Keycloak.
+- **Harness UI:** OAuth2 / OIDC **Authorization Code + PKCE** against Keycloak (`harness` client).
+- **Ops Console:** OAuth2 / OIDC **Authorization Code + PKCE** (`ops-console` client, http://localhost:8085). API is a JWT resource server; realm role `admin` required.
 - **ingest-api:** OAuth2 **Resource Server** (JWT). Only realm role `admin` may `POST` the webhook.
 - Dev user: `admin` / `admin` (realm role `admin`).
-- Harness UI uses Authorization Code + PKCE. Direct access (password) grant is also enabled on the `harness` client for local smoke/automation only.
+- Direct access (password) grant is enabled on the `harness` client for local smoke/automation only (not on `ops-console`).
 - Harness must call Keycloak token endpoints on the same public issuer base URL (`http://localhost:8083`) so refresh tokens validate. Do not use `http://keycloak:8080` for token refresh.
 
 ## Webhook contract
@@ -79,7 +84,9 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [README.md](README.md) § Portfolio database schema.
 - **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for extractor claim).
-- **Extractor:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`. Kafka source on `feed_file` is next phase.
+- **Extractor:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` preserving entry names, inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`), then `PROCESSED`. On failure releases back to `ACCEPTED`.
+- **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
+- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = `max(feed_file.id) − JDBC incrementing offset`. Consumer lag listed when groups commit on `portfolio`. DLQs deferred.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
@@ -94,8 +101,10 @@ farther-be/
   README.md
   docker-compose.yml
   postgres/init/
+  kafka/connectors/
   keycloak/realm-export.json
   harness/
+  ops-console/
   ingest-api/
   extractor/
 ```
@@ -106,4 +115,4 @@ farther-be/
 
 ## Out of scope (later)
 
-Coordinates table + Kafka fan-out, ETL into `portfolio.*`, CQRS read views, removed-holding policy.
+Kafka consumers / ETL into `portfolio.*`, CQRS read views, removed-holding policy.

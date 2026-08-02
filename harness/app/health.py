@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +24,18 @@ class ServiceHealth:
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def first_kafka_broker(bootstrap_servers: str) -> tuple[str, int]:
+    """Return host/port for the first broker in a Kafka bootstrap list."""
+    first = bootstrap_servers.split(",")[0].strip()
+    if "://" in first:
+        first = first.split("://", 1)[1]
+    host, sep, port_s = first.partition(":")
+    if not host:
+        raise ValueError(f"invalid kafka bootstrap servers: {bootstrap_servers!r}")
+    port = int(port_s) if sep and port_s else 9092
+    return host, port
 
 
 async def check_keycloak(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
@@ -50,11 +63,137 @@ async def check_ingest_api(settings: Settings, client: httpx.AsyncClient | None 
     )
 
 
+async def check_extractor(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+    url = f"{settings.extractor_base_url.rstrip('/')}/actuator/health"
+    return await _probe(
+        name="extractor",
+        url=url,
+        client=client,
+        ok_when=lambda response: response.status_code == 200
+        and str(_safe_json(response).get("status", "")).upper() == "UP",
+    )
+
+
+async def check_ops_console(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+    url = f"{settings.ops_console_base_url.rstrip('/')}/health"
+    return await _probe(
+        name="ops-console",
+        url=url,
+        client=client,
+        ok_when=lambda response: response.status_code == 200
+        and str(_safe_json(response).get("status", "")).lower() == "ok",
+    )
+
+
+async def check_kafka(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+    """TCP reachability of the first bootstrap broker (Kafka has no HTTP health API)."""
+    del client  # unused; signature matches other checkers
+    checked_at = _utc_now()
+    try:
+        host, port = first_kafka_broker(settings.kafka_bootstrap_servers)
+    except ValueError as exc:
+        return ServiceHealth(
+            name="kafka",
+            status="down",
+            detail=str(exc),
+            checked_at=checked_at,
+            url=settings.kafka_bootstrap_servers,
+        )
+
+    url = f"tcp://{host}:{port}"
+    try:
+        _reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=3.0)
+        writer.close()
+        await writer.wait_closed()
+        return ServiceHealth(
+            name="kafka",
+            status="up",
+            detail=f"TCP connect ok · {host}:{port}",
+            checked_at=checked_at,
+            url=url,
+        )
+    except (OSError, asyncio.TimeoutError) as exc:
+        return ServiceHealth(
+            name="kafka",
+            status="down",
+            detail=str(exc) or exc.__class__.__name__,
+            checked_at=checked_at,
+            url=url,
+        )
+
+
+async def check_kafka_connect(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
+    base = settings.kafka_connect_url.rstrip("/")
+    connector = settings.kafka_connector_name
+    url = f"{base}/connectors/{connector}/status"
+    checked_at = _utc_now()
+    try:
+        if client is None:
+            async with httpx.AsyncClient(timeout=3.0) as owned:
+                response = await owned.get(url)
+        else:
+            response = await client.get(url)
+    except httpx.HTTPError as exc:
+        return ServiceHealth(
+            name="kafka-connect",
+            status="down",
+            detail=str(exc),
+            checked_at=checked_at,
+            url=url,
+        )
+
+    if response.status_code != 200:
+        return ServiceHealth(
+            name="kafka-connect",
+            status="down",
+            detail=f"HTTP {response.status_code}: {response.text[:160]}",
+            checked_at=checked_at,
+            url=url,
+        )
+
+    body = _safe_json(response)
+    connector_state = str((body.get("connector") or {}).get("state", "")).upper()
+    task_state = ""
+    tasks = body.get("tasks")
+    if isinstance(tasks, list) and tasks:
+        task_state = str((tasks[0] or {}).get("state", "")).upper()
+
+    if connector_state == "RUNNING" and (not task_state or task_state == "RUNNING"):
+        detail = f"connector {connector_state}"
+        if task_state:
+            detail = f"connector {connector_state} · task {task_state}"
+        return ServiceHealth(
+            name="kafka-connect",
+            status="up",
+            detail=detail,
+            checked_at=checked_at,
+            url=url,
+        )
+
+    return ServiceHealth(
+        name="kafka-connect",
+        status="down",
+        detail=f"connector {connector_state or 'UNKNOWN'}"
+        + (f" · task {task_state}" if task_state else ""),
+        checked_at=checked_at,
+        url=url,
+    )
+
+
 async def check_dependencies(settings: Settings) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=3.0) as client:
-        keycloak = await check_keycloak(settings, client)
-        ingest_api = await check_ingest_api(settings, client)
-    services = [keycloak, ingest_api]
+        services = list(
+            await asyncio.gather(
+                check_keycloak(settings, client),
+                check_ingest_api(settings, client),
+                check_extractor(settings, client),
+                check_ops_console(settings, client),
+                check_kafka(settings, client),
+                check_kafka_connect(settings, client),
+            )
+        )
     overall = "up" if all(item.status == "up" for item in services) else "degraded"
     return {
         "status": overall,

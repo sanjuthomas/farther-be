@@ -18,6 +18,105 @@ services:
       retries: 20
       start_period: 10s
 
+  kafka:
+    image: apache/kafka:3.8.1
+    hostname: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 4
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:3.8.1
+    volumes:
+      - ./kafka/create-portfolio-topic.sh:/create-portfolio-topic.sh:ro
+    entrypoint: ["/bin/sh", "/create-portfolio-topic.sh"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      KAFKA_TOPIC: portfolio
+      KAFKA_PARTITIONS: 4
+      KAFKA_REPLICATION_FACTOR: 1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+
+  kafka-connect:
+    build:
+      context: ./kafka/connect
+    image: farther-be/kafka-connect:jdbc
+    ports:
+      # Host 8084 — Keycloak already uses 8083.
+      - "8084:8083"
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:29092
+      CONNECT_REST_ADVERTISED_HOST_NAME: kafka-connect
+      CONNECT_REST_PORT: 8083
+      CONNECT_GROUP_ID: farther-connect
+      # Fresh topic names (compact) — old Debezium Connect topics used cleanup.policy=delete.
+      CONNECT_CONFIG_STORAGE_TOPIC: farther_jdbc_connect_configs
+      CONNECT_OFFSET_STORAGE_TOPIC: farther_jdbc_connect_offsets
+      CONNECT_STATUS_STORAGE_TOPIC: farther_jdbc_connect_statuses
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 50s
+
+  kafka-connect-init:
+    image: curlimages/curl:8.12.1
+    volumes:
+      - ./kafka/connectors:/connectors:ro
+      - ./kafka/register-feed-file-connector.sh:/register-feed-file-connector.sh:ro
+    entrypoint: ["/bin/sh", "/register-feed-file-connector.sh"]
+    environment:
+      CONNECT_URL: http://kafka-connect:8083
+      CONNECTOR_FILE: /connectors/feed-file.json
+    depends_on:
+      kafka-connect:
+        condition: service_healthy
+    restart: "no"
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.3.2
     command: ["start-dev", "--import-realm"]
@@ -81,6 +180,32 @@ services:
       postgres:
         condition: service_healthy
 
+  ops-console:
+    build: ./ops-console
+    ports:
+      - "8085:8085"
+    environment:
+      OPS_CONSOLE_PORT: 8085
+      DATABASE_URL: postgresql://farther:farther@postgres:5432/farther_ops
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: portfolio
+      CONNECT_URL: http://kafka-connect:8083
+      CONNECTOR_NAME: feed-file-connector
+      KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
+      KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
+      STATIC_DIR: /app/dist/client
+    extra_hosts:
+      - "localhost:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-connect:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+
   harness:
     build: ./harness
     ports:
@@ -95,6 +220,11 @@ services:
       KEYCLOAK_REALM: farther
       KEYCLOAK_CLIENT_ID: harness
       INGEST_API_BASE_URL: http://ingest-api:8080
+      EXTRACTOR_BASE_URL: http://extractor:8082
+      OPS_CONSOLE_BASE_URL: http://ops-console:8085
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_CONNECT_URL: http://kafka-connect:8083
+      KAFKA_CONNECTOR_NAME: feed-file-connector
       SESSION_SECRET: change-me-local-dev-only
       OUTPUT_DIR: /farther-feed/landing
     volumes:
@@ -106,6 +236,14 @@ services:
         condition: service_healthy
       ingest-api:
         condition: service_started
+      extractor:
+        condition: service_started
+      ops-console:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      kafka-connect:
+        condition: service_healthy
 
 volumes:
   postgres-data:

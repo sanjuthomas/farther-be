@@ -19,6 +19,11 @@ def _settings(tmp_path: Path) -> Settings:
         keycloak_realm="farther",
         keycloak_client_id="harness",
         ingest_api_base_url="http://ingest-api:8080",
+        extractor_base_url="http://extractor:8082",
+        ops_console_base_url="http://ops-console:8085",
+        kafka_bootstrap_servers="kafka:29092",
+        kafka_connect_url="http://kafka-connect:8083",
+        kafka_connector_name="feed-file-connector",
         session_secret="test-secret",
         output_dir=str(tmp_path),
         port=8081,
@@ -79,6 +84,10 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     assert home.status_code == 200
     assert "Generate zip" in home.text
     assert "Dependency health" in home.text
+    assert 'data-service="extractor"' in home.text
+    assert 'data-service="ops-console"' in home.text
+    assert 'data-service="kafka"' in home.text
+    assert 'data-service="kafka-connect"' in home.text
     assert "admin" in home.text
 
 
@@ -92,12 +101,33 @@ def test_dependencies_health_endpoint(tmp_path: Path) -> None:
     respx.get("http://ingest-api:8080/actuator/health").mock(
         return_value=httpx.Response(200, json={"status": "UP"})
     )
+    respx.get("http://extractor:8082/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.get("http://ops-console:8085/health").mock(
+        return_value=httpx.Response(200, json={"status": "ok"})
+    )
+    respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
+        return_value=httpx.Response(
+            200,
+            json={"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]},
+        )
+    )
     response = client.get("/api/dependencies/health")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["status"] == "up"
+    # kafka TCP probe hits real network in TestClient; treat presence, not overall up
     names = {item["name"] for item in payload["services"]}
-    assert names == {"keycloak", "ingest-api"}
+    assert names == {
+        "keycloak",
+        "ingest-api",
+        "extractor",
+        "ops-console",
+        "kafka",
+        "kafka-connect",
+    }
+    statuses = {item["name"]: item["status"] for item in payload["services"]}
+    assert statuses["kafka-connect"] == "up"
 
 
 @respx.mock

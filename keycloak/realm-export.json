@@ -64,6 +64,29 @@
       "fullScopeAllowed": true
     },
     {
+      "clientId": "ops-console",
+      "name": "Ops Console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "bearerOnly": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8085/*"
+      ],
+      "webOrigins": [
+        "http://localhost:8085"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8085/*"
+      },
+      "fullScopeAllowed": true
+    },
+    {
       "clientId": "ingest-api",
       "name": "Ingest API Resource Server",
       "enabled": true,

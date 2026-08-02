@@ -14,6 +14,9 @@ docker compose up --build
 | http://localhost:8080/actuator/health | ingest-api health |
 | http://localhost:8082/actuator/health | extractor health |
 | http://localhost:8083 | Keycloak |
+| http://localhost:8084 | Kafka Connect (JDBC Source) REST API |
+| http://localhost:8085 | Ops Console (arrival / staging / Kafka lag) |
+| `localhost:9092` | Kafka (KRaft) |
 | `localhost:5433` | Postgres — user data db `farther`, ops db `farther_ops` (`farther` / `farther`) |
 
 **Login:** `admin` / `admin` (realm role `admin`)
@@ -31,7 +34,52 @@ Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracte
 
 `ops.webhook_event` stores the webhook payload and denormalized feed fields **only after checksum verification succeeds**. Persistence completes before the API returns accepted; failures to write do not return `202`. Row `status` is enum `ops.webhook_event_status`: `ACCEPTED` → `PROCESSING` → `PROCESSED`.
 
-`ops.feed_file` stores extract coordinates (one row per unzipped file). Distinct on `(zip_file_name, file_name)` so retries do not create duplicates. Kafka Connect source comes later.
+`ops.feed_file` stores extract coordinates (one row per unzipped file). Distinct on `(zip_file_name, file_name)` so retries do not create duplicates.
+
+### Kafka / JDBC Source
+
+| Piece | Role |
+|---|---|
+| `kafka` | Apache Kafka 3.8 (KRaft, no ZooKeeper) |
+| `kafka-connect` | Confluent Connect + JDBC (`kafka/connect/Dockerfile`) |
+| `kafka-connect-init` | Registers `feed-file-connector` on startup |
+
+- Connector config: [`kafka/connectors/feed-file.json`](kafka/connectors/feed-file.json)
+- Source: polls `farther_ops.ops.feed_file` (`mode=incrementing` on `id`)
+- Topic: `portfolio` (**4 partitions**)
+- Message key: `client_id` (ValueToKey SMT) — same client → same partition
+- Topic ensured at startup by `kafka-init` (`kafka/create-portfolio-topic.sh`)
+
+```bash
+# Connector status
+curl -s http://localhost:8084/connectors/feed-file-connector/status | jq
+
+# Peek topic (from kafka container)
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 \
+  --topic portfolio \
+  --from-beginning --max-messages 5
+```
+
+### Ops Console
+
+TypeScript (Hono + React) UI at http://localhost:8085 — Keycloak login (`admin` / `admin`).
+
+Tracks:
+
+| Panel | Signals |
+|---|---|
+| Arrival | `ops.webhook_event` by status, queue age, recent receipts |
+| Staging | `ops.feed_file` counts, active PROCESSING claims, recent files |
+| Kafka | JDBC **publish lag** (`max(feed_file.id) − connector offset`), topic end offsets, consumer-group lag (when ETL exists) |
+
+```bash
+# Overview JSON (with bearer token)
+curl -s http://localhost:8085/api/overview -H "Authorization: Bearer $TOKEN" | jq
+
+# Local dev (API :8085, Vite :5173)
+cd ops-console && npm install && npm run dev
+```
 
 ## Local tests
 
@@ -46,6 +94,9 @@ cd extractor && mvn verify
 cd harness && python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
+
+# ops-console
+cd ops-console && npm test
 ```
 
 Coverage gate: **≥ 80%** for ingest-api, extractor, and harness.
