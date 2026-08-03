@@ -10,6 +10,7 @@ from app.evals.portfolio_probe import (
     PortfolioSnapshot,
     PortfolioVersionSnapshot,
     ViewHoldingRow,
+    _day_scoped_entity_version_from_rows,
     wait_for_account_holdings,
     wait_for_current_client,
     wait_for_portfolio,
@@ -24,6 +25,18 @@ def test_portfolio_snapshot_ready() -> None:
     assert PortfolioSnapshot(0, 1, 1, 1, 1).ready is False
     assert PortfolioSnapshot(1, 1, 2, 3, 2).meets(accounts=2, holdings=3, securities=2)
     assert not PortfolioSnapshot(1, 1, 1, 3, 2).meets(accounts=2, holdings=3, securities=2)
+
+
+def test_day_scoped_entity_version_from_rows() -> None:
+    d1 = date(2026, 8, 1)
+    d2 = date(2026, 8, 2)
+    # Two days, v1 each → current=1, closed=1
+    assert _day_scoped_entity_version_from_rows([(d1, 1), (d2, 1)]) == EntityVersion(1, 1)
+    # Same-day correction → current=2, closed=1
+    assert _day_scoped_entity_version_from_rows([(d1, 1), (d1, 2)]) == EntityVersion(2, 1)
+    # Sold on latest account day → current=0, closed=historical count
+    assert _day_scoped_entity_version_from_rows([(d1, 1)], current_as_of=d2) == EntityVersion(0, 1)
+    assert _day_scoped_entity_version_from_rows([]) == EntityVersion(0, 0)
 
 
 @pytest.mark.asyncio
@@ -100,8 +113,24 @@ def test_portfolio_version_snapshot_ready() -> None:
         expected_securities=1,
         expected_holdings=3,
     )
+    # Day-scoped across days: current stays 1 while closed grows.
+    cross_day = PortfolioVersionSnapshot(
+        advisor=EntityVersion(2, 1),
+        client=EntityVersion(2, 1),
+        accounts=(EntityVersion(1, 1), EntityVersion(1, 1)),
+        securities=(EntityVersion(2, 1),),
+        holdings=(EntityVersion(1, 1), EntityVersion(1, 1)),
+    )
+    assert cross_day.ready(
+        min_version=2,
+        expected_accounts=2,
+        expected_securities=1,
+        expected_holdings=2,
+    )
     assert not EntityVersion(2, 0).ready(min_version=2)
     assert EntityVersion(1, 0).ready(min_version=1)
+    assert EntityVersion(1, 1).day_scoped_ready(min_version=2)
+    assert not EntityVersion(0, 2).day_scoped_ready(min_version=2)
 
 
 @pytest.mark.asyncio

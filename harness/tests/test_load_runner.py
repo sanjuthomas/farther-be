@@ -50,7 +50,7 @@ async def test_load_runner_logs_stage_durations(
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         client_count=3,
     )
     events = [event async for event in runner.run()]

@@ -11,4 +11,5 @@ public class LiveAccount {
     String custodian;
     LocalDate openedDate;
     String status;
+    LocalDate asOfDate;
 }

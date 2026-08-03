@@ -1,27 +1,18 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { ArrivalPanel } from "../../src/client/components/ArrivalPanel";
-import { KafkaPanel } from "../../src/client/components/KafkaPanel";
+import { OutboxPanel } from "../../src/client/components/OutboxPanel";
 import { PortfolioPanel } from "../../src/client/components/PortfolioPanel";
 import { StagingPanel } from "../../src/client/components/StagingPanel";
 import { Stat } from "../../src/client/components/Stat";
 import { sampleOverview } from "../helpers";
 
 describe("panels", () => {
-  it("renders arrival staging kafka portfolio and stat", () => {
+  it("renders arrival staging outbox portfolio and stat", () => {
     const overview = sampleOverview();
-    overview.kafka.consumerGroups = [
-      {
-        groupId: "etl",
-        lag: 2,
-        partitions: [
-          { partition: 0, endOffset: "1", committedOffset: "0", lag: 1 },
-          { partition: 1, endOffset: "1", committedOffset: "0", lag: 1 },
-        ],
-      },
-    ];
-    overview.kafka.consumerLagTotal = 2;
-    overview.kafka.publishLag = 10;
+    overview.outbox.outboxLag = 10;
+    overview.outbox.unprocessedCount = 10;
+    overview.outbox.claimedCount = 2;
     overview.arrival.byStatus.PROCESSING = 1;
     overview.arrival.byStatus.FAILED = 1;
     overview.arrival.oldestProcessingAgeSeconds = 400;
@@ -49,9 +40,10 @@ describe("panels", () => {
     expect(screen.getByText("Staging")).toBeTruthy();
     expect(screen.getByText("CLT-10001")).toBeTruthy();
 
-    render(<KafkaPanel data={overview.kafka} />);
-    expect(screen.getByText("Kafka")).toBeTruthy();
-    expect(screen.getByText("etl")).toBeTruthy();
+    render(<OutboxPanel data={overview.outbox} />);
+    expect(screen.getByText("Outbox")).toBeTruthy();
+    expect(screen.getByText("Outbox lag")).toBeTruthy();
+    expect(screen.getByText("Unprocessed")).toBeTruthy();
 
     render(<PortfolioPanel data={overview.portfolio} />);
     expect(screen.getByText("Portfolio")).toBeTruthy();

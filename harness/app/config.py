@@ -15,9 +15,6 @@ class Settings:
     stager_base_url: str
     etl_base_url: str
     ops_console_base_url: str
-    kafka_bootstrap_servers: str
-    kafka_connect_url: str
-    kafka_connector_name: str
     portfolio_database_url: str
     ops_database_url: str
     session_secret: str
@@ -80,16 +77,13 @@ def load_settings() -> Settings:
         stager_base_url=os.getenv("STAGER_BASE_URL", "http://localhost:8082"),
         etl_base_url=os.getenv("ETL_BASE_URL", "http://localhost:8086"),
         ops_console_base_url=os.getenv("OPS_CONSOLE_BASE_URL", "http://localhost:8085"),
-        kafka_bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-        kafka_connect_url=os.getenv("KAFKA_CONNECT_URL", "http://localhost:8084"),
-        kafka_connector_name=os.getenv("KAFKA_CONNECTOR_NAME", "feed-file-connector"),
         portfolio_database_url=os.getenv(
             "PORTFOLIO_DATABASE_URL",
             "postgresql://farther:farther@localhost:5433/farther",
         ),
         ops_database_url=os.getenv(
             "OPS_DATABASE_URL",
-            "postgresql://farther:farther@localhost:5433/farther_ops",
+            "postgresql://farther:farther@localhost:5433/farther",
         ),
         session_secret=os.getenv("SESSION_SECRET", "change-me-local-dev-only"),
         output_dir=os.getenv("OUTPUT_DIR", "/farther-feed/landing"),

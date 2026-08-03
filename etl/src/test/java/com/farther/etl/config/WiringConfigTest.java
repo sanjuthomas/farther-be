@@ -24,34 +24,20 @@ class WiringConfigTest {
     }
 
     @Test
-    void dualDatasourcesExposePortfolioAndOpsBeans() {
+    void singleDatasourceExposesJdbcAndTxBeans() {
         DataSourceConfig config = new DataSourceConfig();
-        DataSource portfolio =
+        DataSource ds =
                 config.dataSource("jdbc:postgresql://127.0.0.1:1/farther", "farther", "farther");
-        DataSource ops =
-                config.opsDataSource(
-                        "jdbc:postgresql://127.0.0.1:1/farther_ops", "farther", "farther");
 
-        assertThat(portfolio).isInstanceOf(HikariDataSource.class);
-        assertThat(ops).isInstanceOf(HikariDataSource.class);
-        assertThat(((HikariDataSource) portfolio).getPoolName()).isEqualTo("etl-portfolio");
-        assertThat(((HikariDataSource) ops).getPoolName()).isEqualTo("etl-ops");
-        assertThat(((HikariDataSource) portfolio).getJdbcUrl())
+        assertThat(ds).isInstanceOf(HikariDataSource.class);
+        assertThat(((HikariDataSource) ds).getPoolName()).isEqualTo("etl-farther");
+        assertThat(((HikariDataSource) ds).getJdbcUrl())
                 .isEqualTo("jdbc:postgresql://127.0.0.1:1/farther");
-        assertThat(((HikariDataSource) portfolio).getUsername()).isEqualTo("farther");
-        assertThat(((HikariDataSource) portfolio).getPassword()).isEqualTo("farther");
-        assertThat(((HikariDataSource) ops).getJdbcUrl())
-                .isEqualTo("jdbc:postgresql://127.0.0.1:1/farther_ops");
-        assertThat(((HikariDataSource) ops).getUsername()).isEqualTo("farther");
-        assertThat(((HikariDataSource) ops).getPassword()).isEqualTo("farther");
-        assertThat(config.jdbcTemplate(portfolio)).isInstanceOf(JdbcTemplate.class);
-        assertThat(config.opsJdbcTemplate(ops)).isInstanceOf(JdbcTemplate.class);
-        assertThat(config.transactionManager(portfolio))
-                .isInstanceOf(PlatformTransactionManager.class);
-        assertThat(config.opsTransactionManager(ops))
-                .isInstanceOf(PlatformTransactionManager.class);
+        assertThat(((HikariDataSource) ds).getUsername()).isEqualTo("farther");
+        assertThat(((HikariDataSource) ds).getPassword()).isEqualTo("farther");
+        assertThat(config.jdbcTemplate(ds)).isInstanceOf(JdbcTemplate.class);
+        assertThat(config.transactionManager(ds)).isInstanceOf(PlatformTransactionManager.class);
 
-        ((HikariDataSource) portfolio).close();
-        ((HikariDataSource) ops).close();
+        ((HikariDataSource) ds).close();
     }
 }

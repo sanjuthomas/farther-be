@@ -57,6 +57,24 @@ public class FeedWebhookService {
             throw new FeedFileNotFoundException(request.eventId(), absolutePath);
         }
 
+        long sizeBytes;
+        try {
+            sizeBytes = Files.size(absolutePath);
+        } catch (IOException ex) {
+            throw new FeedFileReadException(request.eventId(), absolutePath, ex);
+        }
+        long maxZipBytes = properties.maxZipBytes();
+        if (sizeBytes > maxZipBytes) {
+            log.warn(
+                    "Rejected feed webhook eventId={} reason=zip_too_large absolutePath={} sizeBytes={} maxBytes={}",
+                    request.eventId(),
+                    absolutePath,
+                    sizeBytes,
+                    maxZipBytes);
+            throw new FeedZipTooLargeException(
+                    request.eventId(), absolutePath, sizeBytes, maxZipBytes);
+        }
+
         String computedChecksum;
         try {
             computedChecksum =

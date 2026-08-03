@@ -34,9 +34,6 @@ export type DlqRow = {
   payload: string | null;
   error_code: string;
   detail: string;
-  kafka_topic: string | null;
-  kafka_partition: number | null;
-  kafka_offset: string | number | null;
   attempt_count: number;
   resubmit_event_id: string | null;
   related_dlq_id: string | number | null;
@@ -60,9 +57,6 @@ export function mapEntry(row: DlqRow): DlqEntry {
     payload: row.payload,
     errorCode: row.error_code,
     detail: row.detail,
-    kafkaTopic: row.kafka_topic,
-    kafkaPartition: row.kafka_partition,
-    kafkaOffset: row.kafka_offset == null ? null : Number(row.kafka_offset),
     attemptCount: Number(row.attempt_count),
     resubmitEventId: row.resubmit_event_id ?? null,
     relatedDlqId: row.related_dlq_id == null ? null : Number(row.related_dlq_id),
@@ -74,7 +68,7 @@ export function mapEntry(row: DlqRow): DlqEntry {
 export const SELECT_COLS = `
   id, dlq_id, version_number, status::text AS status, recorded_at, client_id, event_id,
   webhook_event_id, zip_file_name, file_name, absolute_path, payload, error_code, detail,
-  kafka_topic, kafka_partition, kafka_offset, attempt_count, resubmit_event_id, related_dlq_id,
+  attempt_count, resubmit_event_id, related_dlq_id,
   "in", "out"
 `;
 
@@ -286,11 +280,10 @@ async function advanceLiveVersion(
       INSERT INTO ops.feed_dlq
         (dlq_id, version_number, status, recorded_at, client_id, event_id, webhook_event_id,
          zip_file_name, file_name, absolute_path, payload, error_code, detail,
-         kafka_topic, kafka_partition, kafka_offset, attempt_count,
-         resubmit_event_id, related_dlq_id, "in", "out")
+         attempt_count, resubmit_event_id, related_dlq_id, "in", "out")
       VALUES
         ($1, $2, $3::ops.feed_dlq_status, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-         $14, $15, $16, $17, $18, $19, $20, $21)
+         $14, $15, $16, $17, $18)
       RETURNING ${SELECT_COLS}
       `,
       [
@@ -307,9 +300,6 @@ async function advanceLiveVersion(
         patch.payload !== undefined ? patch.payload : current.payload,
         current.error_code,
         current.detail,
-        current.kafka_topic,
-        current.kafka_partition,
-        current.kafka_offset,
         current.attempt_count,
         patch.resubmitEventId !== undefined ? patch.resubmitEventId : current.resubmit_event_id,
         patch.relatedDlqId !== undefined ? patch.relatedDlqId : current.related_dlq_id,
@@ -425,17 +415,18 @@ export async function portfolioClientLoadedSince(
   clientId: string,
   since: Date,
 ): Promise<boolean> {
+  // Account is day-scoped (has "in", no "out"). A post-resubmit load always appends
+  // at least one account version; client SCD2 may skip if attributes are unchanged.
   const result = await portfolioDb.query<{ ok: boolean }>(
     `
     SELECT EXISTS (
       SELECT 1
       FROM portfolio.account
       WHERE client_id = $1
-        AND "out" = $2
-        AND "in" >= $3
+        AND "in" >= $2
     ) AS ok
     `,
-    [clientId, DLQ_CURRENT_OUT, since],
+    [clientId, since],
   );
   return Boolean(result.rows[0]?.ok);
 }

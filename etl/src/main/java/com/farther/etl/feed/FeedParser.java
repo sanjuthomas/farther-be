@@ -6,7 +6,6 @@ import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
 import com.farther.etl.entity.Security;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.springframework.stereotype.Component;
@@ -36,10 +35,12 @@ public class FeedParser {
     }
 
     public ClientPortfolio parseFile(Path path) throws IOException {
-        try (InputStream in = Files.newInputStream(path)) {
-            ClientPortfolio portfolio = mapper.readValue(in, ClientPortfolio.class);
-            return finalize(portfolio, path);
-        }
+        return parseBytes(Files.readAllBytes(path), path);
+    }
+
+    public ClientPortfolio parseBytes(byte[] bytes, Path path) throws IOException {
+        ClientPortfolio portfolio = mapper.readValue(bytes, ClientPortfolio.class);
+        return finalize(portfolio, path);
     }
 
     public ClientPortfolio parseJson(String json) {

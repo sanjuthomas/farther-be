@@ -43,12 +43,12 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 
 ## DLQ / bad-data handling
 
-ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only; no Kafka DLT). Offset is committed **only after** a successful DLQ insert.
+ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only). The outbox row is marked processed (`processed_at`) **only after** a successful DLQ insert (or successful load).
 
-- [x] DDL `ops.feed_dlq` + ETL dual datasource (`farther` + `farther_ops`)
-- [x] Poison → DLQ + ack (malformed JSON, missing fields, type mismatch, total_value, unknown status, CLOSED+holdings, …)
-- [x] Transient (`ConcurrentVersionException` / DB) → retry, never silent skip
-- [x] Unknown → configurable Kafka retries (`ETL_UNKNOWN_RETRY_MAX_ATTEMPTS`, default 3) then DLQ via recoverer
+- [x] DDL `ops.feed_dlq` + ETL single datasource (`farther`: portfolio + ops schemas)
+- [x] Poison → DLQ + mark processed (malformed JSON, missing fields, type mismatch, total_value, unknown status, CLOSED+holdings, …)
+- [x] Transient (`ConcurrentVersionException` / DB) → release claim / retry, never silent skip
+- [x] Unknown → configurable retries (`ETL_UNKNOWN_RETRY_MAX_ATTEMPTS`, default 3) then DLQ + mark processed
 - [x] `total_value_rejected` harness eval (covers former `total_value_rejected_dlq`)
 - [x] `closed_with_holdings_dlq` harness eval
 - [x] `unknown_account_status_dlq` harness eval

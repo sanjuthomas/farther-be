@@ -1,6 +1,6 @@
 # Ops Console
 
-TypeScript **Hono + React** ops UI for arrival, staging, Kafka lag, and portfolio snapshot.
+TypeScript **Hono + React** ops UI for arrival, staging, outbox lag, and portfolio snapshot.
 
 |       |                                                                 |
 | ----- | --------------------------------------------------------------- |
@@ -15,10 +15,10 @@ TypeScript **Hono + React** ops UI for arrival, staging, Kafka lag, and portfoli
 | --------- | ----------------------------------------------------------------------------------- |
 | Arrival   | `ops.webhook_event` by status (incl. `FAILED`), queue age, recent / failed receipts |
 | Staging   | `ops.feed_file` counts, active `PROCESSING` claims, recent files                    |
-| Kafka     | Publish lag (unpublished outbox), consumer lag (`farther-etl`), topic ends          |
+| Outbox    | Outbox lag (unprocessed `feed_file`), claimed count, max id                         |
 | Portfolio | Current row counts + recent clients from `farther.portfolio.*`                      |
 
-Publish lag = `COUNT(*) FROM ops.feed_file WHERE published_at IS NULL` (stager claimed outbox). UI auto-refresh every **2s**.
+Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claimed outbox). UI auto-refresh every **2s**.
 
 ```bash
 # Overview JSON (bearer token)

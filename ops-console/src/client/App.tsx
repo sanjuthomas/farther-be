@@ -12,7 +12,7 @@ import {
 } from "./auth";
 import { ArrivalPanel } from "./components/ArrivalPanel";
 import { DlqDetailPage, DlqListPage } from "./components/DlqPage";
-import { KafkaPanel } from "./components/KafkaPanel";
+import { OutboxPanel } from "./components/OutboxPanel";
 import { PortfolioPanel } from "./components/PortfolioPanel";
 import { StagingPanel } from "./components/StagingPanel";
 
@@ -130,7 +130,7 @@ export function App() {
       <div className="banner">
         <h1>Farther Ops Console</h1>
         <p className="meta">
-          Sign in with Keycloak to view arrival, staging, Kafka, portfolio, and DLQ.
+          Sign in with Keycloak to view arrival, staging, outbox, portfolio, and DLQ.
         </p>
         {error && <p className="error">{error}</p>}
         <p style={{ marginTop: "1.25rem" }}>
@@ -151,7 +151,7 @@ export function App() {
           <h1>Ops Console</h1>
           <p className="meta">
             {onOverview
-              ? `Arrival · Staging · Kafka · Portfolio${
+              ? `Arrival · Staging · Outbox · Portfolio${
                   overview
                     ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}`
                     : ""
@@ -195,7 +195,7 @@ export function App() {
         <div className="stages">
           <ArrivalPanel data={overview.arrival} />
           <StagingPanel data={overview.staging} />
-          <KafkaPanel data={overview.kafka} />
+          <OutboxPanel data={overview.outbox} />
           <PortfolioPanel data={overview.portfolio} />
         </div>
       )}

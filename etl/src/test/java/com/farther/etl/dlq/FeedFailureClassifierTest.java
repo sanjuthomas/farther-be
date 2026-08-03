@@ -3,13 +3,16 @@ package com.farther.etl.dlq;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.farther.etl.load.ConcurrentVersionException;
+import com.farther.etl.load.DuplicatePayloadException;
 import java.lang.reflect.UndeclaredThrowableException;
 import java.nio.file.NoSuchFileException;
+import java.sql.SQLException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 
 class FeedFailureClassifierTest {
 
@@ -24,8 +27,6 @@ class FeedFailureClassifierTest {
                                 new IllegalArgumentException("client_id is required")))
                 .isTrue();
         assertThat(FeedFailureClassifier.isPoison(new NoSuchFileException("/x"))).isTrue();
-        assertThat(FeedFailureClassifier.isPoison(new DataIntegrityViolationException("uq")))
-                .isTrue();
         assertThat(
                         FeedFailureClassifier.isPoison(
                                 new RuntimeException("unknown account status FROZEN")))
@@ -37,8 +38,37 @@ class FeedFailureClassifierTest {
                         FeedFailureClassifier.isTransient(
                                 new PoisonFeedException(FeedErrorCode.TOTAL_VALUE, "x")))
                 .isFalse();
-        assertThat(FeedFailureClassifier.isTransient(new DataIntegrityViolationException("uq")))
-                .isFalse();
+    }
+
+    @Test
+    void uniqueViolationsAreTransientNotPoison() {
+        DuplicateKeyException dup = new DuplicateKeyException("duplicate key");
+        assertThat(FeedFailureClassifier.isPoison(dup)).isFalse();
+        assertThat(FeedFailureClassifier.isTransient(dup)).isTrue();
+
+        DataIntegrityViolationException wrapped =
+                new DataIntegrityViolationException(
+                        "uq", new SQLException("duplicate key", PG_UNIQUE_VIOLATION));
+        assertThat(FeedFailureClassifier.isPoison(wrapped)).isFalse();
+        assertThat(FeedFailureClassifier.isTransient(wrapped)).isTrue();
+        assertThat(FeedFailureClassifier.isUniqueViolation(wrapped)).isTrue();
+    }
+
+    @Test
+    void duplicatePayloadIsIdempotentSuccessNotPoisonOrTransient() {
+        DuplicatePayloadException dup = new DuplicatePayloadException("abc", "f.json", null);
+        assertThat(FeedFailureClassifier.isPoison(dup)).isFalse();
+        assertThat(FeedFailureClassifier.isTransient(dup)).isFalse();
+        assertThat(FeedFailureClassifier.isDuplicatePayload(dup)).isTrue();
+    }
+
+    @Test
+    void nonUniqueIntegrityIsNeitherPoisonNorTransient() {
+        DataIntegrityViolationException other =
+                new DataIntegrityViolationException(
+                        "check", new SQLException("check_violation", "23514"));
+        assertThat(FeedFailureClassifier.isPoison(other)).isFalse();
+        assertThat(FeedFailureClassifier.isTransient(other)).isFalse();
     }
 
     @Test
@@ -97,4 +127,6 @@ class FeedFailureClassifierTest {
         assertThat(FeedFailureClassifier.errorCode(new IllegalStateException("boom")))
                 .isEqualTo(FeedErrorCode.UNKNOWN);
     }
+
+    private static final String PG_UNIQUE_VIOLATION = "23505";
 }

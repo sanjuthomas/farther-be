@@ -22,11 +22,8 @@ def _settings(tmp_path: Path) -> Settings:
         stager_base_url="http://stager:8082",
         etl_base_url="http://etl:8086",
         ops_console_base_url="http://ops-console:8085",
-        kafka_bootstrap_servers="kafka:29092",
-        kafka_connect_url="http://kafka-connect:8083",
-        kafka_connector_name="feed-file-connector",
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         session_secret="test-secret",
         output_dir=str(tmp_path),
         port=8081,
@@ -95,8 +92,8 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     assert 'data-service="stager"' in home.text
     assert 'data-service="ops-console"' in home.text
     assert 'data-service="postgres"' in home.text
-    assert 'data-service="kafka"' in home.text
-    assert 'data-service="kafka-connect"' in home.text
+    assert 'data-service="kafka"' not in home.text
+    assert 'data-service="kafka-connect"' not in home.text
     assert "admin" in home.text
 
 
@@ -123,13 +120,9 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
     respx.get("http://localhost:8095/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
-    respx.get("http://kafka-connect:8083/connectors").mock(
-        return_value=httpx.Response(200, json=[])
-    )
     response = client.get("/api/dependencies/health")
     assert response.status_code == 200
     payload = response.json()
-    # kafka TCP probe hits real network in TestClient; treat presence, not overall up
     names = {item["name"] for item in payload["services"]}
     assert names == {
         "keycloak",
@@ -139,12 +132,10 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
         "ops-console",
         "portfolio-ui",
         "postgres",
-        "kafka",
-        "kafka-connect",
     }
     statuses = {item["name"]: item["status"] for item in payload["services"]}
-    assert statuses["kafka-connect"] == "up"
     assert statuses["postgres"] == "up"
+    assert payload["status"] == "up"
 
 
 @respx.mock

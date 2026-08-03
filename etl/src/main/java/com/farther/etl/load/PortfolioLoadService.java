@@ -9,11 +9,12 @@ import com.farther.etl.entity.Client;
 import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
 import com.farther.etl.entity.Security;
+import com.farther.etl.feed.FeedFileMessage;
 import com.farther.etl.feed.FeedParser;
 import com.farther.etl.feed.TotalValueValidator;
-import com.farther.etl.kafka.FeedFileMessage;
 import com.farther.etl.versioning.LiveAccount;
 import com.farther.etl.versioning.LiveClient;
+import com.farther.etl.versioning.LiveClientAccount;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -46,6 +47,7 @@ public class PortfolioLoadService {
     private final AccountRepository accountRepository;
     private final SecurityRepository securityRepository;
     private final HoldingRepository holdingRepository;
+    private final FeedPayloadAppliedRepository feedPayloadAppliedRepository;
     private final Clock clock;
 
     @Transactional
@@ -57,23 +59,42 @@ public class PortfolioLoadService {
                     "Staging file missing or not a regular file: " + path,
                     new NoSuchFileException(path.toString()));
         }
-        ClientPortfolio portfolio = feedParser.parseFile(path);
+        byte[] payloadBytes = Files.readAllBytes(path);
+        String checksum = PayloadChecksum.sha256Hex(payloadBytes);
+        try {
+            feedPayloadAppliedRepository.insert(
+                    checksum,
+                    message.getId(),
+                    message.getClientId(),
+                    message.getFileName(),
+                    message.getAbsolutePath());
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            throw new DuplicatePayloadException(checksum, message.getFileName(), ex);
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            if (com.farther.etl.dlq.FeedFailureClassifier.isUniqueViolation(ex)) {
+                throw new DuplicatePayloadException(checksum, message.getFileName(), ex);
+            }
+            throw ex;
+        }
+
+        ClientPortfolio portfolio = feedParser.parseBytes(payloadBytes, path);
         if (message.getClientId() != null
                 && !message.getClientId().isBlank()
                 && !message.getClientId().equals(portfolio.getClient().getClientId())) {
             throw new PoisonFeedException(
                     FeedErrorCode.CLIENT_ID_MISMATCH,
-                    "Kafka client_id="
+                    "Outbox client_id="
                             + message.getClientId()
                             + " does not match JSON client_id="
                             + portfolio.getClient().getClientId());
         }
         loadPortfolio(portfolio);
         log.info(
-                "Loaded portfolio file clientId={} path={} accounts={}",
+                "Loaded portfolio file clientId={} path={} accounts={} checksum={}",
                 portfolio.getClient().getClientId(),
                 path,
-                portfolio.getAccounts().size());
+                portfolio.getAccounts().size(),
+                checksum);
     }
 
     @Transactional
@@ -114,8 +135,8 @@ public class PortfolioLoadService {
             account.setHoldings(lastWinsByCusipAndTicker(holdings));
         }
 
-        // All-or-nothing: every live non-CLOSED account for this client must appear.
-        assertFullAccountCoverage(client.getClientId(), portfolio.getAccounts());
+        // All-or-nothing: every non-CLOSED account known as of this feed day must appear.
+        assertFullAccountCoverage(client.getClientId(), portfolio.getAccounts(), asOfDate);
 
         upsertAdvisor(portfolio.getAdvisor(), eventTs, now);
         upsertClient(client, eventTs, now);
@@ -133,19 +154,15 @@ public class PortfolioLoadService {
 
         for (Account account : portfolio.getAccounts()) {
             AccountStatus status = AccountStatus.valueOf(account.getStatus());
-            upsertAccount(account, client.getClientId(), asOfDate, eventTs, now);
+            insertAccountVersion(account, client.getClientId(), asOfDate, eventTs, now);
             if (status.isClosed()) {
-                closeAbsentHoldings(account.getAccountId(), Set.of(), now);
                 continue;
             }
-            Set<Long> presentSecurityIds = new HashSet<>();
             List<Holding> holdings =
                     account.getHoldings() == null ? List.of() : account.getHoldings();
             for (Holding holding : holdings) {
-                upsertHolding(account.getAccountId(), holding, eventTs, now);
-                presentSecurityIds.add(holding.getSecurity().getSecurityId());
+                insertHoldingVersion(account.getAccountId(), holding, asOfDate, eventTs, now);
             }
-            closeAbsentHoldings(account.getAccountId(), presentSecurityIds, now);
         }
     }
 
@@ -170,17 +187,19 @@ public class PortfolioLoadService {
     }
 
     /**
-     * Client feeds are a full snapshot of open accounts. Omitting any live non-CLOSED account is
-     * poison (DLQ) — all-or-nothing with the rest of the pipeline.
+     * Client feeds are a full snapshot of open accounts for the feed's as-of day. Omitting any
+     * account that was non-CLOSED on or before {@code asOfDate} (latest version with {@code
+     * as_of_date <= asOfDate}) is poison — without comparing against newer days' books.
      */
-    private void assertFullAccountCoverage(String clientId, List<Account> feedAccounts) {
+    private void assertFullAccountCoverage(
+            String clientId, List<Account> feedAccounts, LocalDate asOfDate) {
         Set<String> feedAccountIds = new HashSet<>();
         for (Account account : feedAccounts) {
             feedAccountIds.add(account.getAccountId());
         }
         List<String> omitted =
-                accountRepository.findLiveNonClosedByClientId(clientId).stream()
-                        .map(a -> a.getAccountId())
+                accountRepository.findLatestNonClosedByClientId(clientId, asOfDate).stream()
+                        .map(LiveClientAccount::getAccountId)
                         .filter(id -> !feedAccountIds.contains(id))
                         .sorted()
                         .toList();
@@ -191,16 +210,9 @@ public class PortfolioLoadService {
                             + clientId
                             + " feed omits open account(s) "
                             + omitted
-                            + "; every non-CLOSED current account must appear in the feed");
-        }
-    }
-
-    private void closeAbsentHoldings(String accountId, Set<Long> presentSecurityIds, Instant now) {
-        for (var current : holdingRepository.findLiveByAccount(accountId)) {
-            if (!presentSecurityIds.contains(current.getSecurityId())) {
-                holdingRepository.closeCurrent(
-                        accountId, current.getSecurityId(), current.getVersionNumber(), now);
-            }
+                            + "; every non-CLOSED account as of "
+                            + asOfDate
+                            + " must appear in the feed");
         }
     }
 
@@ -270,21 +282,18 @@ public class PortfolioLoadService {
     }
 
     /**
-     * Always insert a new account version each feed (as_of_date / PIT for the view). Immutable
-     * fields (client_id, account_type, custodian, opened_date) must match current or DLQ; status
-     * and as_of_date may differ.
+     * Always append a new account version for this as_of_date (corrections bump version_number).
+     * Immutable fields must match the latest prior version or DLQ.
      */
-    private void upsertAccount(
+    private void insertAccountVersion(
             Account account, String clientId, LocalDate asOfDate, Instant eventTs, Instant now) {
-        var current = accountRepository.findLive(account.getAccountId());
-        if (current.isPresent()) {
-            assertAccountImmutables(current.get(), account, clientId);
+        var latest = accountRepository.findLatest(account.getAccountId());
+        if (latest.isPresent()) {
+            assertAccountImmutables(latest.get(), account, clientId);
         }
-        int nextVersion = current.map(LiveAccount::getVersionNumber).map(v -> v + 1).orElse(1);
-        current.ifPresent(
-                c ->
-                        accountRepository.closeCurrent(
-                                account.getAccountId(), c.getVersionNumber(), now));
+        int nextVersion =
+                accountRepository.findMaxVersionForDay(account.getAccountId(), asOfDate).orElse(0)
+                        + 1;
         accountRepository.insert(
                 account.getAccountId(),
                 clientId,
@@ -312,25 +321,17 @@ public class PortfolioLoadService {
         }
     }
 
-    /** Always close+insert a new holding version when present in the feed. */
-    private void upsertHolding(String accountId, Holding holding, Instant eventTs, Instant now) {
+    /** Always append a new holding version for this as_of_date when present in the feed. */
+    private void insertHoldingVersion(
+            String accountId, Holding holding, LocalDate asOfDate, Instant eventTs, Instant now) {
         long securityId = holding.getSecurity().getSecurityId();
-        var current = holdingRepository.findLive(accountId, securityId);
         int nextVersion =
-                current.map(c -> c.getVersionNumber() + 1)
-                        .orElseGet(
-                                () ->
-                                        holdingRepository
-                                                        .findMaxVersion(accountId, securityId)
-                                                        .orElse(0)
-                                                + 1);
-        current.ifPresent(
-                c ->
-                        holdingRepository.closeCurrent(
-                                accountId, securityId, c.getVersionNumber(), now));
+                holdingRepository.findMaxVersionForDay(accountId, securityId, asOfDate).orElse(0)
+                        + 1;
         holdingRepository.insert(
                 accountId,
                 securityId,
+                asOfDate,
                 nextVersion,
                 holding.getQuantity(),
                 holding.getCostBasis(),

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fetchArrivalSnapshot } from "../../src/server/metrics/arrival";
-import { fetchKafkaSnapshot } from "../../src/server/metrics/kafka";
+import { fetchOutboxSnapshot } from "../../src/server/metrics/outbox";
 import { fetchOverview } from "../../src/server/metrics/overview";
 import { fetchStagingSnapshot } from "../../src/server/metrics/staging";
 import type { Db } from "../../src/server/db";
@@ -160,11 +160,11 @@ describe("fetchStagingSnapshot", () => {
   });
 });
 
-describe("fetchKafkaSnapshot / overview", () => {
-  it("computes publish and consumer lag", async () => {
+describe("fetchOutboxSnapshot / overview", () => {
+  it("computes outbox lag from unprocessed rows", async () => {
     const db = dbFromSql((sql) => {
-      if (sql.includes("unpublished") || (sql.includes("MAX(id)") && sql.includes("COUNT(*)"))) {
-        return { rows: [{ max_id: "20", total: "20", unpublished: "2" }] };
+      if (sql.includes("unprocessed") || (sql.includes("MAX(id)") && sql.includes("COUNT(*)"))) {
+        return { rows: [{ max_id: "20", total: "20", unprocessed: "2", claimed: "1" }] };
       }
       if (sql.includes("MAX(id)")) {
         return { rows: [{ max_id: "20" }] };
@@ -191,39 +191,13 @@ describe("fetchKafkaSnapshot / overview", () => {
       }
       return { rows: [] };
     });
-    const kafka = {
-      fetchPartitionEndOffsets: vi.fn(async () => [
-        { partition: 0, endOffset: "5" },
-        { partition: 1, endOffset: "7" },
-      ]),
-      fetchConsumerGroupLags: vi.fn(async () => [
-        {
-          groupId: "etl",
-          lag: 3,
-          partitions: [
-            {
-              partition: 0,
-              endOffset: "5",
-              committedOffset: "4",
-              lag: 1,
-            },
-            {
-              partition: 1,
-              endOffset: "7",
-              committedOffset: "5",
-              lag: 2,
-            },
-          ],
-        },
-      ]),
-      disconnect: vi.fn(async () => undefined),
-    };
 
-    const snap = await fetchKafkaSnapshot(db, kafka, "portfolio");
-    expect(snap.publishLag).toBe(2);
-    expect(snap.unpublishedCount).toBe(2);
-    expect(snap.topicMessages).toBe(12);
-    expect(snap.consumerLagTotal).toBe(3);
+    const snap = await fetchOutboxSnapshot(db);
+    expect(snap.outboxLag).toBe(2);
+    expect(snap.unprocessedCount).toBe(2);
+    expect(snap.claimedCount).toBe(1);
+    expect(snap.feedFileTotal).toBe(20);
+    expect(snap.maxFeedFileId).toBe(20);
 
     const portfolioDb = {
       query: vi.fn(async (sql: string) => {
@@ -246,23 +220,21 @@ describe("fetchKafkaSnapshot / overview", () => {
       }),
     };
 
-    const overview = await fetchOverview(db, portfolioDb as never, kafka, {
-      port: 8085,
-      databaseUrl: "x",
-      portfolioDatabaseUrl: "y",
-      kafkaBootstrapServers: "kafka:29092",
-      kafkaTopic: "portfolio",
-      kafkaConsumerGroups: ["farther-etl"],
-      keycloakIssuer: "http://i",
-      keycloakJwksUri: "http://j",
-      staticDir: null,
-      authDisabled: true,
-      feedLandingDir: "/tmp/landing",
-      ingestApiBaseUrl: "http://ingest",
-      resubmitMonitorIntervalMs: 5000,
-    });
-    expect(overview.kafka.publishLag).toBe(2);
+    const overview = await fetchOverview(db, portfolioDb as never);
+    expect(overview.outbox.outboxLag).toBe(2);
     expect(overview.portfolio.currentClients).toBe(2);
     expect(overview.generatedAt).toMatch(/T/);
+  });
+
+  it("defaults empty feed_file aggregates to zero", async () => {
+    const db = dbFromSql(() => ({ rows: [{}] }));
+    const snap = await fetchOutboxSnapshot(db);
+    expect(snap).toEqual({
+      maxFeedFileId: 0,
+      feedFileTotal: 0,
+      unprocessedCount: 0,
+      claimedCount: 0,
+      outboxLag: 0,
+    });
   });
 });

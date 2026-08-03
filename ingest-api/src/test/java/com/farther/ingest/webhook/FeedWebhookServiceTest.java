@@ -56,6 +56,7 @@ class FeedWebhookServiceTest {
                         webhookEventRepository,
                         new com.farther.ingest.config.IngestProperties(
                                 tempDir,
+                                1_048_576L,
                                 new com.farther.ingest.config.IngestProperties.DbRetry(
                                         3, 1L, 2.0, 0.0)),
                         dbRetry);
@@ -104,6 +105,52 @@ class FeedWebhookServiceTest {
                 .hasMessageContaining("Checksum mismatch");
 
         verifyNoInteractions(webhookEventRepository);
+    }
+
+    @Test
+    void acceptDoesNotPersistWhenZipExceedsMaxBytes() throws Exception {
+        service =
+                new FeedWebhookService(
+                        webhookEventRepository,
+                        new com.farther.ingest.config.IngestProperties(
+                                tempDir,
+                                8L,
+                                new com.farther.ingest.config.IngestProperties.DbRetry(
+                                        3, 1L, 2.0, 0.0)),
+                        dbRetry);
+        Path zip = tempDir.resolve("client-portfolio-20260801T174008Z.zip");
+        Files.writeString(zip, "twelve-bytes"); // 12 > 8
+        String checksum = sha256(Files.readAllBytes(zip));
+
+        assertThatThrownBy(() -> service.accept(request(zip.toString(), checksum, "SHA-256")))
+                .isInstanceOf(FeedZipTooLargeException.class)
+                .hasMessageContaining("Feed zip too large")
+                .hasMessageContaining("sizeBytes=12")
+                .hasMessageContaining("maxBytes=8");
+
+        verifyNoInteractions(webhookEventRepository);
+    }
+
+    @Test
+    void acceptAllowsZipAtExactMaxBytes() throws Exception {
+        service =
+                new FeedWebhookService(
+                        webhookEventRepository,
+                        new com.farther.ingest.config.IngestProperties(
+                                tempDir,
+                                12L,
+                                new com.farther.ingest.config.IngestProperties.DbRetry(
+                                        3, 1L, 2.0, 0.0)),
+                        dbRetry);
+        Path zip = tempDir.resolve("client-portfolio-20260801T174009Z.zip");
+        Files.writeString(zip, "twelve-bytes"); // exactly 12
+        String checksum = sha256(Files.readAllBytes(zip));
+
+        FeedArrivedResponse response =
+                service.accept(request(zip.toString(), checksum, "SHA-256"));
+
+        assertThat(response.status()).isEqualTo("accepted");
+        verify(webhookEventRepository).saveAccepted(any());
     }
 
     @Test

@@ -314,7 +314,7 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
 
     event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        "Polling farther_ops until webhook is FAILED after max unzip attempts "
+        "Polling farther ops schema until webhook is FAILED after max unzip attempts "
         f"(event_id={event_id})..."
     )
     failed = await wait_for_webhook_failed(
@@ -340,7 +340,7 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
 
 
 async def _stager_e2e(ctx: EvalCaseContext) -> None:
-    """Zip → webhook → stager PROCESSED + feed_file rows (stops before Kafka/etl)."""
+    """Zip → webhook → stager PROCESSED + feed_file rows (stops before outbox/etl)."""
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     await ctx.log(f"Stager e2e: generating unique zip (N=1) run_id={run_id}")
@@ -353,7 +353,7 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
 
     event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        "Polling farther_ops for stager claim/process "
+        "Polling farther ops schema for stager claim/process "
         f"(event_id={event_id}, client_id={client_id})..."
     )
     stager_snap = await wait_for_stager(
@@ -380,7 +380,7 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
 
 
 async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
-    """Zip → ingest webhook → stager → Kafka/etl → current rows in portfolio.*."""
+    """Zip → ingest webhook → stager → outbox/etl → current rows in portfolio.*."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
@@ -417,7 +417,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     await ctx.log(f"E2E stage webhook: {webhook_s:.2f}s")
 
     await ctx.log(
-        f"Polling farther_ops for stager claim/process timestamps (event_id={event_id})..."
+        f"Polling farther ops schema for stager claim/process timestamps (event_id={event_id})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -464,7 +464,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     portfolio_s = time.perf_counter() - t0
     await ctx.log(
         f"E2E stage portfolio: {portfolio_s:.2f}s "
-        f"(kafka → etl → portfolio.*) "
+        f"(outbox → etl → portfolio.*) "
         f"advisor={snapshot.advisors} client={snapshot.clients} "
         f"accounts={snapshot.accounts} holdings={snapshot.holdings} "
         f"securities={snapshot.securities}"
@@ -500,7 +500,7 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
 
     event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        f"Polling farther_ops for stager (event_id={event_id}, expected_files={client_count})..."
+        f"Polling farther ops schema for stager (event_id={event_id}, expected_files={client_count})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -643,10 +643,10 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
             cusips=cusips,
         )
         accounts_ok = len(last.accounts) >= len(account_ids) and all(
-            a.ready(min_version=2) for a in last.accounts
+            a.day_scoped_ready(min_version=2) for a in last.accounts
         )
         holdings_ok = len(last.holdings) >= holding_count and all(
-            h.ready(min_version=2) for h in last.holdings
+            h.day_scoped_ready(min_version=2) for h in last.holdings
         )
         identity_ok = (
             last.advisor == EntityVersion(1, 0)
@@ -854,7 +854,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     )
     await ctx.log("Seed A,B ok")
 
-    # 2) A,B still present with new quantities → close prior (out only) + insert next version
+    # 2) A,B still present with new quantities → same-day correction (version bump)
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -872,7 +872,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
         min_versions={cusip_a: 2, cusip_b: 2},
         log=ctx.log,
     )
-    await ctx.log("Quantity change A,B ok (close out + new version)")
+    await ctx.log("Quantity change A,B ok (new day/version)")
 
     # 3) Upsert add: A,B,C
     _, cusips_abc = await _load_holding_snapshot(
@@ -997,7 +997,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     )
     await ctx.log("Day 1 A,B ok")
 
-    # Day 2: A only (B sold)
+    # Day 2: A only (B sold). New as_of_date → holding version resets to 1.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1012,13 +1012,13 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, CASH_CUSIP},
-        min_versions={cusip_a: 2},
+        min_versions={cusip_a: 1},
         log=ctx.log,
     )
     await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_b)
     await ctx.log("Day 2 A only (B closed) ok")
 
-    # Day 3: B only (A sold, B re-opened after prior close)
+    # Day 3: B only (A sold, B re-opened after prior close). New day → v1.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1033,13 +1033,13 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_b, CASH_CUSIP},
-        min_versions={cusip_b: 2},
+        min_versions={cusip_b: 1},
         log=ctx.log,
     )
     await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_a)
     await ctx.log("Day 3 B only (A closed, B re-opened) ok")
 
-    # Day 4: A, B again (A re-opened alongside B)
+    # Day 4: A, B again (A re-opened alongside B). New day → v1 each.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1053,7 +1053,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
-        min_versions={cusip_a: 3, cusip_b: 3},
+        min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
     await ctx.log("Holding alternating ok: day1 AB → day2 A → day3 B → day4 AB")
@@ -1719,14 +1719,15 @@ async def _assert_status_with_holdings(
     portfolio_url: str,
     account_id: str,
     status: str,
-    min_version: int,
     expected_cusips: set[str],
+    as_of_date: str | None = None,
 ) -> None:
     await wait_for_current_account(
         portfolio_url,
         account_id=account_id,
         status=status,
-        min_version=min_version,
+        min_version=1,
+        as_of_date=as_of_date,
         log=ctx.log,
     )
     await wait_for_account_holdings(
@@ -1776,12 +1777,12 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
             portfolio_url=portfolio_url,
             account_id=account_id,
             status=status,
-            min_version=day + 1,
             expected_cusips=cusips,
+            as_of_date=_as_of_date(payload),
         )
         await ctx.log(f"Soft status {status} kept holdings={sorted(cusips)}")
 
-    await _load_snapshot_payload(
+    closed = await _load_snapshot_payload(
         ctx,
         ops_database_url=ops_database_url,
         out_dir=out_dir,
@@ -1795,7 +1796,8 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="CLOSED",
-        min_version=len(soft_steps) + 1,
+        min_version=1,
+        as_of_date=_as_of_date(closed),
         log=ctx.log,
     )
     await wait_for_account_holdings(
@@ -1849,7 +1851,8 @@ async def _account_status_aliases(ctx: EvalCaseContext) -> None:
             portfolio_url,
             account_id=account_id,
             status=canonical,
-            min_version=day + 1,
+            min_version=1,
+            as_of_date=_as_of_date(payload),
             log=ctx.log,
         )
         await wait_for_account_holdings(
@@ -2212,14 +2215,14 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
         holding_offsets=[0],
         now=t0,
     )
-    kafka_client_id = payload["client_id"]
-    json_client_id = f"{kafka_client_id}-JSON"
+    zip_client_id = payload["client_id"]
+    json_client_id = f"{zip_client_id}-JSON"
     account_id = payload["accounts"][0]["account_id"]
     mismatched = copy.deepcopy(payload)
     mismatched["client_id"] = json_client_id
 
     generated = write_raw_client_zip(
-        client_id=kafka_client_id,
+        client_id=zip_client_id,
         body=json.dumps(mismatched, indent=2),
         output_dir=out_dir / "mismatch",
         now=t0,
@@ -2228,9 +2231,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     )
     path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
-    await ctx.log(
-        f"Client-id mismatch zip: path={path} kafka={kafka_client_id} json={json_client_id}"
-    )
+    await ctx.log(f"Client-id mismatch zip: path={path} zip={zip_client_id} json={json_client_id}")
     event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
     await wait_for_stager(
         ops_database_url,
@@ -2243,7 +2244,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     )
     dlq = await wait_for_feed_dlq(
         ops_database_url,
-        client_id=kafka_client_id,
+        client_id=zip_client_id,
         error_code="CLIENT_ID_MISMATCH",
         log=ctx.log,
     )
@@ -2259,7 +2260,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
         log=ctx.log,
     )
     await ctx.log(
-        f"Client-id mismatch DLQ ok: dlq_id={dlq.id} kafka={kafka_client_id} json={json_client_id}"
+        f"Client-id mismatch DLQ ok: dlq_id={dlq.id} zip={zip_client_id} json={json_client_id}"
     )
 
 
@@ -2319,7 +2320,7 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="ACTIVE",
-        min_version=2,
+        min_version=1,
         as_of_date=_as_of_date(day2_payload),
         log=ctx.log,
     )
@@ -2335,8 +2336,8 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
     if cash_holding is None or abs(cash_holding.quantity - 2500.0) > 0.001:
         raise AssertionError(f"Expected cash holding qty=2500, got {cash_holding}")
     versions = await fetch_account_version(portfolio_url, account_id=account_id)
-    if versions.closed_versions < 1 or versions.current_version < 2:
-        raise AssertionError(f"Expected closed prior + current v>=2, got {versions}")
+    if versions.closed_versions < 1 or versions.current_version < 1:
+        raise AssertionError(f"Expected prior day history + current day row, got {versions}")
     await ctx.log(
         f"Account balances update ok: cash={cash_holding.quantity} "
         f"total={day2_payload['accounts'][0]['total_value']} as_of={after.as_of_date} "
@@ -2737,11 +2738,11 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, CASH_CUSIP},
-        min_versions={cusip_a: 2},
+        min_versions={cusip_a: 1},
         log=ctx.log,
     )
 
-    await _load_snapshot_payload(
+    day3 = await _load_snapshot_payload(
         ctx,
         ops_database_url=ops_database_url,
         out_dir=out_dir,
@@ -2754,7 +2755,7 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
-        min_versions={cusip_a: 3, cusip_b: 2},
+        min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
     # Unchanged client profile does not version across identical reloads.
@@ -2771,7 +2772,8 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="ACTIVE",
-        min_version=3,
+        min_version=1,
+        as_of_date=_as_of_date(day3),
         log=ctx.log,
     )
 
@@ -2879,7 +2881,7 @@ GOLDEN_CASES: list[EvalCase] = [
         case_id="stager_e2e",
         name="Stager processes accepted webhook",
         description=(
-            "Generate a unique feed, POST webhook, then poll farther_ops until "
+            "Generate a unique feed, POST webhook, then poll farther (ops schema) until "
             "the webhook is PROCESSED and feed_file rows exist."
         ),
         run=_stager_e2e,
@@ -2938,8 +2940,8 @@ GOLDEN_CASES: list[EvalCase] = [
         case_id="holding_snapshot",
         name="Holding feed is a full account snapshot",
         description=(
-            "For one account: load A,B; change A,B quantities (close prior out + "
-            "insert next version); add C; drop B,C (close out only); sell all; "
+            "For one account: load A,B; change A,B quantities (same-day new "
+            "version); add C; drop B,C (absent that day); sell all; "
             "re-add A,B. Assert current CUSIP set and holding versions each step."
         ),
         run=_holding_snapshot,
@@ -3343,7 +3345,7 @@ GOLDEN_CASES: list[EvalCase] = [
     ),
     EvalCase(
         case_id="client_id_mismatch_dlq",
-        name="Kafka vs JSON client_id mismatch goes to DLQ",
+        name="Zip vs JSON client_id mismatch goes to DLQ",
         description=(
             "Zip entry name client_id differing from JSON client_id writes "
             "ops.feed_dlq (CLIENT_ID_MISMATCH) and creates no portfolio rows."

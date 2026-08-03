@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import urlparse, urlunparse
 
 import psycopg
 
@@ -51,17 +50,8 @@ class StagerSnapshot:
 
 
 def derive_ops_database_url(portfolio_database_url: str) -> str:
-    """Map .../farther → .../farther_ops when OPS_DATABASE_URL is unset."""
-    parsed = urlparse(portfolio_database_url)
-    path = parsed.path.rstrip("/")
-    if path.endswith("/farther_ops"):
-        return portfolio_database_url
-    if path.endswith("/farther"):
-        return urlunparse(parsed._replace(path=f"{path}_ops"))
-    raise ValueError(
-        "Cannot derive OPS_DATABASE_URL from PORTFOLIO_DATABASE_URL; "
-        "set OPS_DATABASE_URL explicitly"
-    )
+    """Ops tables live in the same database as portfolio (schemas ops + portfolio)."""
+    return portfolio_database_url
 
 
 async def fetch_stager_snapshot(

@@ -495,14 +495,6 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
               <p className="mono wrap">{entry.absolutePath ?? "—"}</p>
             </div>
             <div>
-              <span className="meta">Kafka</span>
-              <p className="mono">
-                {entry.kafkaTopic ?? "—"}
-                {entry.kafkaPartition != null ? ` p${entry.kafkaPartition}` : ""}
-                {entry.kafkaOffset != null ? ` @${entry.kafkaOffset}` : ""}
-              </p>
-            </div>
-            <div>
               <span className="meta">Event</span>
               <p className="mono">{entry.eventId ?? "—"}</p>
             </div>

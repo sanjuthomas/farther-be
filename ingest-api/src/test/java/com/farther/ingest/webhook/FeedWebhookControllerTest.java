@@ -72,6 +72,29 @@ class FeedWebhookControllerTest {
     }
 
     @Test
+    void returnsContentTooLargeWhenZipExceedsMax() throws Exception {
+        when(feedWebhookService.accept(any()))
+                .thenThrow(
+                        new FeedZipTooLargeException(
+                                "evt-9",
+                                java.nio.file.Path.of("/farther-feed/landing/big.zip"),
+                                2_000_000L,
+                                1_048_576L));
+
+        mockMvc.perform(
+                        post("/webhooks/v1/feeds/client-portfolio")
+                                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(validPayload("evt-9")))
+                .andExpect(status().isContentTooLarge())
+                .andExpect(jsonPath("$.event_id").value("evt-9"))
+                .andExpect(jsonPath("$.status").value("rejected"))
+                .andExpect(
+                        jsonPath("$.message")
+                                .value(org.hamcrest.Matchers.containsString("Feed zip too large")));
+    }
+
+    @Test
     void returnsBadRequestWhenFeedFileMissing() throws Exception {
         when(feedWebhookService.accept(any()))
                 .thenThrow(

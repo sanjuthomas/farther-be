@@ -333,7 +333,7 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
         access_token="token",
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "poison_pill_zip"],
     )
     events = await _collect(runner)
@@ -376,7 +376,7 @@ async def test_stager_e2e_passes_with_ops_url(tmp_path: Path, monkeypatch) -> No
         access_token="token",
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "stager_e2e"],
     )
     events = await _collect(runner)
@@ -421,7 +421,7 @@ async def test_multi_client_pipeline_passes(tmp_path: Path, monkeypatch) -> None
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "multi_client_pipeline"],
     )
     events = await _collect(runner)
@@ -508,7 +508,7 @@ async def test_entity_version_bump_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "entity_version_bump"],
     )
     events = await _collect(runner)
@@ -563,7 +563,7 @@ async def test_client_profile_change_passes(tmp_path: Path, monkeypatch) -> None
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "client_profile_change"],
     )
     events = await _collect(runner)
@@ -648,7 +648,7 @@ async def test_client_advisor_and_malformed_json_cases_pass(tmp_path: Path, monk
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -700,7 +700,7 @@ async def test_holding_alternating_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "holding_alternating"],
     )
     events = await _collect(runner)
@@ -754,7 +754,7 @@ async def test_holding_snapshot_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "holding_snapshot"],
     )
     events = await _collect(runner)
@@ -834,7 +834,7 @@ async def test_view_golden_cases_pass(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in view_case_ids],
     )
     events = await _collect(runner)
@@ -897,7 +897,7 @@ async def test_account_status_cases_pass(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in status_case_ids],
     )
     events = await _collect(runner)
@@ -1018,7 +1018,7 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1106,7 +1106,7 @@ async def test_account_immutable_and_field_dlq_cases_pass(tmp_path: Path, monkey
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1187,7 +1187,7 @@ async def test_partial_account_feed_dlq_case_passes(tmp_path: Path, monkeypatch)
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "partial_account_feed_dlq"],
     )
     events = await _collect(runner)
@@ -1287,7 +1287,7 @@ async def test_partial_feed_and_integrity_cases_pass(tmp_path: Path, monkeypatch
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1337,7 +1337,7 @@ async def test_pipeline_e2e_logs_duration(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "pipeline_e2e"],
     )
     events = await _collect(runner)

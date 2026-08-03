@@ -188,29 +188,50 @@ async def fetch_portfolio_snapshot(
                          FROM portfolio.client
                         WHERE client_id = %s AND "out" = %s::timestamptz),
                       (SELECT COUNT(*)::int
-                         FROM portfolio.account
-                        WHERE client_id = %s
-                          AND "out" = %s::timestamptz
-                          AND (%s::text[] IS NULL OR account_id = ANY(%s::text[]))),
+                         FROM (
+                           SELECT DISTINCT ON (account_id) account_id
+                             FROM portfolio.account
+                            WHERE client_id = %s
+                              AND (%s::text[] IS NULL OR account_id = ANY(%s::text[]))
+                            ORDER BY account_id, as_of_date DESC, version_number DESC
+                         ) latest_accounts),
                       (SELECT COUNT(*)::int
-                         FROM portfolio.holding h
-                         JOIN portfolio.account a
-                           ON a.account_id = h.account_id
-                          AND a."out" = %s::timestamptz
-                        WHERE a.client_id = %s
-                          AND h."out" = %s::timestamptz
-                          AND (%s::text[] IS NULL OR a.account_id = ANY(%s::text[]))),
+                         FROM (
+                           SELECT DISTINCT ON (h.account_id, h.security_id)
+                                  h.account_id, h.security_id
+                             FROM portfolio.holding h
+                             JOIN (
+                               SELECT DISTINCT ON (account_id) account_id, as_of_date, "in"
+                                 FROM portfolio.account
+                                WHERE client_id = %s
+                                  AND (%s::text[] IS NULL OR account_id = ANY(%s::text[]))
+                                ORDER BY account_id, as_of_date DESC, version_number DESC
+                             ) a
+                               ON a.account_id = h.account_id
+                              AND h.as_of_date = a.as_of_date
+                              AND h."in" = a."in"
+                            ORDER BY h.account_id, h.security_id, h.version_number DESC
+                         ) latest_holdings),
                       (SELECT COUNT(DISTINCT s.security_id)::int
                          FROM portfolio.security s
-                         JOIN portfolio.holding h
-                           ON h.security_id = s.security_id
-                          AND h."out" = %s::timestamptz
-                         JOIN portfolio.account a
-                           ON a.account_id = h.account_id
-                          AND a."out" = %s::timestamptz
-                        WHERE a.client_id = %s
-                          AND s."out" = %s::timestamptz
-                          AND (%s::text[] IS NULL OR a.account_id = ANY(%s::text[]))
+                         JOIN (
+                           SELECT DISTINCT ON (h.account_id, h.security_id)
+                                  h.security_id
+                             FROM portfolio.holding h
+                             JOIN (
+                               SELECT DISTINCT ON (account_id) account_id, as_of_date, "in"
+                                 FROM portfolio.account
+                                WHERE client_id = %s
+                                  AND (%s::text[] IS NULL OR account_id = ANY(%s::text[]))
+                                ORDER BY account_id, as_of_date DESC, version_number DESC
+                             ) a
+                               ON a.account_id = h.account_id
+                              AND h.as_of_date = a.as_of_date
+                              AND h."in" = a."in"
+                            ORDER BY h.account_id, h.security_id, h.version_number DESC
+                         ) lh
+                           ON lh.security_id = s.security_id
+                        WHERE s."out" = %s::timestamptz
                           AND (%s::text[] IS NULL OR s.cusip = ANY(%s::text[])))
                     """,
                     (
@@ -219,20 +240,15 @@ async def fetch_portfolio_snapshot(
                         client_id,
                         CURRENT_OUT,
                         client_id,
-                        CURRENT_OUT,
                         account_filter,
                         account_filter,
-                        CURRENT_OUT,
                         client_id,
-                        CURRENT_OUT,
                         account_filter,
                         account_filter,
-                        CURRENT_OUT,
-                        CURRENT_OUT,
                         client_id,
+                        account_filter,
+                        account_filter,
                         CURRENT_OUT,
-                        account_filter,
-                        account_filter,
                         cusip_filter,
                         cusip_filter,
                     ),
@@ -313,13 +329,31 @@ async def wait_for_portfolio(
 
 @dataclass(frozen=True)
 class EntityVersion:
+    """Version counts for one business key.
+
+    SCD2 entities (advisor/client/security): current_version is the open row's
+    version_number; closed_versions counts rows with a closed ``out``.
+
+    Day-scoped entities (account/holding): current_version is the latest row's
+    version_number (latest as_of_date, then max version that day), or 0 when
+    absent on the latest account day; closed_versions counts all other rows.
+    """
+
     current_version: int
     closed_versions: int
 
+    def total(self) -> int:
+        return self.current_version + self.closed_versions
+
     def ready(self, *, min_version: int) -> bool:
+        """SCD2 readiness: open version >= min and enough closed priors."""
         return self.current_version >= min_version and self.closed_versions >= max(
             0, min_version - 1
         )
+
+    def day_scoped_ready(self, *, min_version: int) -> bool:
+        """Day-scoped readiness: present (current >= 1) and total rows written >= min."""
+        return self.current_version >= 1 and self.total() >= min_version
 
 
 @dataclass(frozen=True)
@@ -348,12 +382,15 @@ class PortfolioVersionSnapshot:
             return False
         if len(self.securities) < expected_securities:
             return False
-        if len(self.holdings) < expected_holdings:
+        # Only currently-present holdings (current >= 1) count toward expected.
+        present_holdings = [h for h in self.holdings if h.current_version >= 1]
+        if len(present_holdings) < expected_holdings:
             return False
-        return all(
-            entity.ready(min_version=min_version)
-            for entity in (*self.accounts, *self.securities, *self.holdings)
-        )
+        if not all(s.ready(min_version=min_version) for s in self.securities):
+            return False
+        if not all(a.day_scoped_ready(min_version=min_version) for a in self.accounts):
+            return False
+        return all(h.day_scoped_ready(min_version=min_version) for h in present_holdings)
 
     def summary(self) -> str:
         def _fmt(label: str, entity: EntityVersion) -> str:
@@ -378,6 +415,7 @@ class PortfolioVersionSnapshot:
 def _entity_version_from_rows(
     rows: list[tuple[int, bool]],
 ) -> EntityVersion:
+    """SCD2: (version_number, is_current) rows → EntityVersion."""
     current = 0
     closed = 0
     for version_number, is_current in rows:
@@ -386,6 +424,31 @@ def _entity_version_from_rows(
         else:
             closed += 1
     return EntityVersion(current, closed)
+
+
+def _day_scoped_entity_version_from_rows(
+    rows: list[tuple[date, int]],
+    *,
+    current_as_of: date | None = None,
+) -> EntityVersion:
+    """Day-scoped account/holding rows → EntityVersion.
+
+    ``rows`` are ``(as_of_date, version_number)`` for one business key.
+    When ``current_as_of`` is set (holdings), the position is current only if a
+    row exists on that account-latest day; otherwise current_version=0 and all
+    historical rows count as closed.
+    """
+    if not rows:
+        return EntityVersion(0, 0)
+    if current_as_of is None:
+        latest_day = max(as_of for as_of, _ in rows)
+    else:
+        latest_day = current_as_of
+    on_latest = [version for as_of, version in rows if as_of == latest_day]
+    if not on_latest:
+        return EntityVersion(0, len(rows))
+    current = max(on_latest)
+    return EntityVersion(current, len(rows) - 1)
 
 
 async def fetch_portfolio_version_snapshot(
@@ -431,14 +494,24 @@ async def fetch_portfolio_version_snapshot(
                 for account_id in account_ids_list:
                     cur.execute(
                         """
-                        SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                        SELECT as_of_date, version_number
                           FROM portfolio.account
                          WHERE account_id = %s
                         """,
-                        (CURRENT_OUT, account_id),
+                        (account_id,),
                     )
                     accounts.append(
-                        _entity_version_from_rows([(int(r[0]), bool(r[1])) for r in cur.fetchall()])
+                        _day_scoped_entity_version_from_rows(
+                            [
+                                (
+                                    r[0]
+                                    if isinstance(r[0], date)
+                                    else date.fromisoformat(str(r[0])),
+                                    int(r[1]),
+                                )
+                                for r in cur.fetchall()
+                            ]
+                        )
                     )
 
                 securities: list[EntityVersion] = []
@@ -457,11 +530,25 @@ async def fetch_portfolio_version_snapshot(
 
                 holdings: list[EntityVersion] = []
                 for account_id in account_ids_list:
+                    cur.execute(
+                        """
+                        SELECT as_of_date
+                          FROM portfolio.account
+                         WHERE account_id = %s
+                         ORDER BY as_of_date DESC, version_number DESC
+                         LIMIT 1
+                        """,
+                        (account_id,),
+                    )
+                    account_day_row = cur.fetchone()
+                    account_day: date | None = None
+                    if account_day_row is not None:
+                        raw = account_day_row[0]
+                        account_day = raw if isinstance(raw, date) else date.fromisoformat(str(raw))
                     for cusip in cusips_list:
                         cur.execute(
                             """
-                            SELECT h.version_number,
-                                   (h."out" = %s::timestamptz) AS is_current
+                            SELECT h.as_of_date, h.version_number
                               FROM portfolio.holding h
                              WHERE h.account_id = %s
                                AND EXISTS (
@@ -471,11 +558,21 @@ async def fetch_portfolio_version_snapshot(
                                         AND s.cusip = %s
                                    )
                             """,
-                            (CURRENT_OUT, account_id, cusip),
+                            (account_id, cusip),
                         )
-                        rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                        rows = [
+                            (
+                                r[0] if isinstance(r[0], date) else date.fromisoformat(str(r[0])),
+                                int(r[1]),
+                            )
+                            for r in cur.fetchall()
+                        ]
                         if rows:
-                            holdings.append(_entity_version_from_rows(rows))
+                            holdings.append(
+                                _day_scoped_entity_version_from_rows(
+                                    rows, current_as_of=account_day
+                                )
+                            )
 
                 return PortfolioVersionSnapshot(
                     advisor=advisor,
@@ -565,25 +662,47 @@ async def fetch_run_portfolio_snapshot(
                          FROM portfolio.client
                         WHERE client_id LIKE %s AND "out" = %s::timestamptz),
                       (SELECT COUNT(*)::int
-                         FROM portfolio.account
-                        WHERE account_id LIKE %s AND "out" = %s::timestamptz),
+                         FROM (
+                           SELECT DISTINCT ON (account_id) account_id
+                             FROM portfolio.account
+                            WHERE account_id LIKE %s
+                            ORDER BY account_id, as_of_date DESC, version_number DESC
+                         ) latest_accounts),
                       (SELECT COUNT(*)::int
-                         FROM portfolio.holding h
-                         JOIN portfolio.account a
-                           ON a.account_id = h.account_id
-                          AND a."out" = %s::timestamptz
-                        WHERE a.account_id LIKE %s
-                          AND h."out" = %s::timestamptz),
+                         FROM (
+                           SELECT DISTINCT ON (h.account_id, h.security_id)
+                                  h.account_id, h.security_id
+                             FROM portfolio.holding h
+                             JOIN (
+                               SELECT DISTINCT ON (account_id) account_id, as_of_date, "in"
+                                 FROM portfolio.account
+                                WHERE account_id LIKE %s
+                                ORDER BY account_id, as_of_date DESC, version_number DESC
+                             ) a
+                               ON a.account_id = h.account_id
+                              AND h.as_of_date = a.as_of_date
+                              AND h."in" = a."in"
+                            ORDER BY h.account_id, h.security_id, h.version_number DESC
+                         ) latest_holdings),
                       (SELECT COUNT(DISTINCT s.security_id)::int
                          FROM portfolio.security s
-                         JOIN portfolio.holding h
-                           ON h.security_id = s.security_id
-                          AND h."out" = %s::timestamptz
-                         JOIN portfolio.account a
-                           ON a.account_id = h.account_id
-                          AND a."out" = %s::timestamptz
-                        WHERE a.account_id LIKE %s
-                          AND s."out" = %s::timestamptz)
+                         JOIN (
+                           SELECT DISTINCT ON (h.account_id, h.security_id)
+                                  h.security_id
+                             FROM portfolio.holding h
+                             JOIN (
+                               SELECT DISTINCT ON (account_id) account_id, as_of_date, "in"
+                                 FROM portfolio.account
+                                WHERE account_id LIKE %s
+                                ORDER BY account_id, as_of_date DESC, version_number DESC
+                             ) a
+                               ON a.account_id = h.account_id
+                              AND h.as_of_date = a.as_of_date
+                              AND h."in" = a."in"
+                            ORDER BY h.account_id, h.security_id, h.version_number DESC
+                         ) lh
+                           ON lh.security_id = s.security_id
+                        WHERE s."out" = %s::timestamptz)
                     """,
                     (
                         f"{advisor_prefix}%",
@@ -591,12 +710,7 @@ async def fetch_run_portfolio_snapshot(
                         f"{client_prefix}%",
                         CURRENT_OUT,
                         f"{account_prefix}%",
-                        CURRENT_OUT,
-                        CURRENT_OUT,
                         f"{account_prefix}%",
-                        CURRENT_OUT,
-                        CURRENT_OUT,
-                        CURRENT_OUT,
                         f"{account_prefix}%",
                         CURRENT_OUT,
                     ),
@@ -632,7 +746,7 @@ async def fetch_current_account(
     *,
     account_id: str,
 ) -> CurrentAccount | None:
-    """Current account row (status, as_of, version), or None if no open version."""
+    """Latest account row (status, as_of, version), or None if no rows."""
 
     def _query() -> CurrentAccount | None:
         with psycopg.connect(database_url) as conn:
@@ -641,9 +755,11 @@ async def fetch_current_account(
                     """
                     SELECT account_id, status::text, version_number, as_of_date
                       FROM portfolio.account
-                     WHERE account_id = %s AND "out" = %s::timestamptz
+                     WHERE account_id = %s
+                     ORDER BY as_of_date DESC, version_number DESC
+                     LIMIT 1
                     """,
-                    (account_id, CURRENT_OUT),
+                    (account_id,),
                 )
                 row = cur.fetchone()
                 if row is None:
@@ -664,21 +780,27 @@ async def fetch_account_version(
     *,
     account_id: str,
 ) -> EntityVersion:
-    """Current/closed version counts for one account_id."""
+    """Current/closed version counts for one account_id (day-scoped)."""
 
     def _query() -> EntityVersion:
         with psycopg.connect(database_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                    SELECT as_of_date, version_number
                       FROM portfolio.account
                      WHERE account_id = %s
                     """,
-                    (CURRENT_OUT, account_id),
+                    (account_id,),
                 )
-                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
-                return _entity_version_from_rows(rows)
+                rows = [
+                    (
+                        r[0] if isinstance(r[0], date) else date.fromisoformat(str(r[0])),
+                        int(r[1]),
+                    )
+                    for r in cur.fetchall()
+                ]
+                return _day_scoped_entity_version_from_rows(rows)
 
     return await asyncio.to_thread(_query)
 
@@ -1068,7 +1190,7 @@ async def fetch_current_holding_cusips(
     *,
     account_id: str,
 ) -> set[str]:
-    """CUSIPs of current holdings for one account."""
+    """CUSIPs of holdings from the account's latest load (same as_of_date + in)."""
 
     def _query() -> set[str]:
         with psycopg.connect(database_url) as conn:
@@ -1079,11 +1201,17 @@ async def fetch_current_holding_cusips(
                       FROM portfolio.holding h
                       JOIN portfolio.security s
                         ON s.security_id = h.security_id
+                      JOIN (
+                        SELECT as_of_date, "in"
+                          FROM portfolio.account
+                         WHERE account_id = %s
+                         ORDER BY as_of_date DESC, version_number DESC
+                         LIMIT 1
+                      ) a ON h.as_of_date = a.as_of_date AND h."in" = a."in"
                      WHERE h.account_id = %s
-                       AND h."out" = %s::timestamptz
                        AND s."out" = %s::timestamptz
                     """,
-                    (account_id, CURRENT_OUT, CURRENT_OUT),
+                    (account_id, account_id, CURRENT_OUT),
                 )
                 return {str(row[0]) for row in cur.fetchall()}
 
@@ -1096,14 +1224,28 @@ async def fetch_holding_version(
     account_id: str,
     cusip: str,
 ) -> EntityVersion:
-    """Current/closed version counts for one account+CUSIP holding."""
+    """Current/closed version counts for one account+CUSIP holding (day-scoped).
+
+    Current = present on the account's latest load (matching as_of_date + in).
+    """
 
     def _query() -> EntityVersion:
         with psycopg.connect(database_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT h.version_number, (h."out" = %s::timestamptz) AS is_current
+                    SELECT as_of_date, "in"
+                      FROM portfolio.account
+                     WHERE account_id = %s
+                     ORDER BY as_of_date DESC, version_number DESC
+                     LIMIT 1
+                    """,
+                    (account_id,),
+                )
+                account_tip = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT h.as_of_date, h."in", h.version_number
                       FROM portfolio.holding h
                      WHERE h.account_id = %s
                        AND EXISTS (
@@ -1113,10 +1255,22 @@ async def fetch_holding_version(
                                 AND s.cusip = %s
                            )
                     """,
-                    (CURRENT_OUT, account_id, cusip),
+                    (account_id, cusip),
                 )
-                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
-                return _entity_version_from_rows(rows)
+                rows = cur.fetchall()
+                if not rows:
+                    return EntityVersion(0, 0)
+                if account_tip is None:
+                    return EntityVersion(0, len(rows))
+                tip_day, tip_in = account_tip[0], account_tip[1]
+                on_tip = [
+                    int(r[2])
+                    for r in rows
+                    if r[0] == tip_day and r[1] == tip_in
+                ]
+                if not on_tip:
+                    return EntityVersion(0, len(rows))
+                return EntityVersion(max(on_tip), len(rows) - 1)
 
     return await asyncio.to_thread(_query)
 
@@ -1136,7 +1290,7 @@ async def fetch_current_holding(
     account_id: str,
     cusip: str,
 ) -> CurrentHoldingRow | None:
-    """Current holding for account+CUSIP, or None if no open version."""
+    """Latest holding for account+CUSIP on the account's latest day, or None if absent."""
 
     def _query() -> CurrentHoldingRow | None:
         with psycopg.connect(database_url) as conn:
@@ -1147,22 +1301,24 @@ async def fetch_current_holding(
                       FROM portfolio.holding h
                       JOIN portfolio.security s
                         ON s.security_id = h.security_id
+                      JOIN (
+                        SELECT as_of_date, "in"
+                          FROM portfolio.account
+                         WHERE account_id = %s
+                         ORDER BY as_of_date DESC, version_number DESC
+                         LIMIT 1
+                      ) a ON h.as_of_date = a.as_of_date AND h."in" = a."in"
                      WHERE h.account_id = %s
                        AND s.cusip = %s
-                       AND h."out" = %s::timestamptz
                        AND s."out" = %s::timestamptz
+                     ORDER BY h.version_number DESC
+                     LIMIT 1
                     """,
-                    (account_id, cusip, CURRENT_OUT, CURRENT_OUT),
+                    (account_id, account_id, cusip, CURRENT_OUT),
                 )
-                rows = cur.fetchall()
-                if not rows:
+                row = cur.fetchone()
+                if row is None:
                     return None
-                if len(rows) > 1:
-                    raise AssertionError(
-                        f"Expected at most one current holding for "
-                        f"account_id={account_id} cusip={cusip}, got {len(rows)}"
-                    )
-                row = rows[0]
                 return CurrentHoldingRow(
                     account_id=str(row[0]),
                     cusip=str(row[1]),
@@ -1179,7 +1335,7 @@ async def fetch_duplicate_current_keys(
     *,
     client_id: str,
 ) -> list[str]:
-    """Business keys with more than one current row for this client (should be empty)."""
+    """Business keys with more than one current/latest row for this client (should be empty)."""
 
     def _query() -> list[str]:
         with psycopg.connect(database_url) as conn:
@@ -1198,32 +1354,45 @@ async def fetch_duplicate_current_keys(
                 for row in cur.fetchall():
                     dupes.append(f"client:{row[0]}={row[1]}")
 
+                # More than one tip row for the same account_id (should be impossible).
                 cur.execute(
                     """
-                    SELECT account_id, COUNT(*)
-                      FROM portfolio.account
-                     WHERE client_id = %s AND "out" = %s::timestamptz
-                     GROUP BY account_id
+                    SELECT a.account_id, COUNT(*)
+                      FROM portfolio.account a
+                     WHERE a.client_id = %s
+                       AND (a.as_of_date, a.version_number) = (
+                             SELECT a2.as_of_date, a2.version_number
+                               FROM portfolio.account a2
+                              WHERE a2.account_id = a.account_id
+                              ORDER BY a2.as_of_date DESC, a2.version_number DESC
+                              LIMIT 1
+                           )
+                     GROUP BY a.account_id
                     HAVING COUNT(*) > 1
                     """,
-                    (client_id, CURRENT_OUT),
+                    (client_id,),
                 )
                 for row in cur.fetchall():
                     dupes.append(f"account:{row[0]}={row[1]}")
 
+                # Holdings on each account's latest load (matching as_of_date + in).
                 cur.execute(
                     """
                     SELECT h.account_id, h.security_id, COUNT(*)
                       FROM portfolio.holding h
-                      JOIN portfolio.account a
+                      JOIN (
+                        SELECT DISTINCT ON (account_id) account_id, as_of_date, "in"
+                          FROM portfolio.account
+                         WHERE client_id = %s
+                         ORDER BY account_id, as_of_date DESC, version_number DESC
+                      ) a
                         ON a.account_id = h.account_id
-                       AND a.client_id = %s
-                       AND a."out" = %s::timestamptz
-                     WHERE h."out" = %s::timestamptz
+                       AND h.as_of_date = a.as_of_date
+                       AND h."in" = a."in"
                      GROUP BY h.account_id, h.security_id
                     HAVING COUNT(*) > 1
                     """,
-                    (client_id, CURRENT_OUT, CURRENT_OUT),
+                    (client_id,),
                 )
                 for row in cur.fetchall():
                     dupes.append(f"holding:{row[0]}/{row[1]}={row[2]}")

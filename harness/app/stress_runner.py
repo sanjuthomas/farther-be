@@ -174,7 +174,7 @@ class StressTestRunner:
             total_clients, base_s=120.0, per_client_s=0.25, cap_s=3600.0
         )
         await log(
-            "Polling farther_ops for stager claim/process on all zips "
+            "Polling farther ops schema for stager claim/process on all zips "
             f"(timeout={stager_timeout:.0f}s)..."
         )
         t0 = time.perf_counter()

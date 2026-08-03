@@ -1,17 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/server/app";
-import { sampleOverview, testConfig } from "../helpers";
+import { testConfig } from "../helpers";
 
 function emptyDeps(overrides: Record<string, unknown> = {}) {
   return {
     config: testConfig(),
     db: { query: vi.fn() } as never,
     portfolioDb: { query: vi.fn() } as never,
-    kafka: {
-      fetchPartitionEndOffsets: vi.fn(),
-      fetchConsumerGroupLags: vi.fn(),
-      disconnect: vi.fn(),
-    },
     ...overrides,
   };
 }
@@ -33,7 +28,6 @@ describe("createApp", () => {
   });
 
   it("exposes authenticated metric routes when auth disabled", async () => {
-    const overview = sampleOverview();
     const opsQuery = vi.fn(async (sql: string) => {
       if (sql.includes("GROUP BY status")) {
         return {
@@ -55,8 +49,8 @@ describe("createApp", () => {
       if (sql.includes("FROM ops.webhook_event")) {
         return { rows: [] };
       }
-      if (sql.includes("MAX(id)") && sql.includes("unpublished")) {
-        return { rows: [{ max_id: "12", total: "12", unpublished: "0" }] };
+      if (sql.includes("MAX(id)") && sql.includes("unprocessed")) {
+        return { rows: [{ max_id: "12", total: "12", unprocessed: "0", claimed: "0" }] };
       }
       if (sql.includes("MAX(id)")) {
         return { rows: [{ max_id: "12" }] };
@@ -104,18 +98,12 @@ describe("createApp", () => {
       }
       return { rows: [] };
     });
-    const kafka = {
-      fetchPartitionEndOffsets: vi.fn(async () => overview.kafka.partitionEndOffsets),
-      fetchConsumerGroupLags: vi.fn(async () => []),
-      disconnect: vi.fn(),
-    };
 
     const app = createApp(
       emptyDeps({
         config: testConfig({ authDisabled: true }),
         db: { query: opsQuery } as never,
         portfolioDb: { query: portfolioQuery } as never,
-        kafka,
       }),
     );
 
@@ -127,7 +115,7 @@ describe("createApp", () => {
       "/api/overview",
       "/api/arrival",
       "/api/staging",
-      "/api/kafka",
+      "/api/outbox",
       "/api/portfolio",
       "/api/dlq",
     ]) {
@@ -153,9 +141,6 @@ describe("createApp", () => {
       payload: '{"client_id":"CLT-1"}',
       error_code: "MALFORMED_JSON",
       detail: "bad",
-      kafka_topic: "portfolio",
-      kafka_partition: 0,
-      kafka_offset: 1,
       attempt_count: 1,
       resubmit_event_id: null,
       related_dlq_id: null,

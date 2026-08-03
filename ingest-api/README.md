@@ -1,13 +1,13 @@
 # ingest-api
 
-Spring Boot **4.1.0** webhook receiver. Confines `absolute_path` to the landing root, verifies the feed zip checksum, then persists an `ACCEPTED` row to **`farther_ops`**.
+Spring Boot **4.1.0** webhook receiver. Confines `absolute_path` to the landing root, verifies the feed zip checksum, then persists an `ACCEPTED` row to **`ops.webhook_event`** on **`farther`**.
 
 | | |
 |---|---|
 | Health | http://localhost:8080/actuator/health |
 | Auth | OAuth2 resource server (JWT); realm role `admin` |
 | UI | No |
-| DB | `farther_ops` |
+| DB | `farther` (`ops.*`) |
 
 ## Contract
 
@@ -23,12 +23,13 @@ Body includes `event_id`, `feed.absolute_path`, `feed.checksum`, `feed.checksum_
 |---|---|---|
 | Checksum match + persist | `202` | `status=accepted` |
 | Path outside landing root | `400` | rejected; no DB write |
+| Zip larger than `INGEST_MAX_ZIP_BYTES` (default 10 MiB) | `413` | rejected; no DB write |
 | Checksum mismatch | `422` | rejected; no DB write |
 | Missing / unreadable file | `400` | rejected |
 | Duplicate `absolute_path` | `400` | already registered |
 | Unsupported algorithm | `400` | lists accepted values |
 
-Landing dir: `INGEST_LANDING_DIR` (default `/farther-feed/landing`). Compose mounts landing **read-only**.
+Landing dir: `INGEST_LANDING_DIR` (default `/farther-feed/landing`). Max zip size: `INGEST_MAX_ZIP_BYTES` (default `10485760` / 10 MiB). Compose mounts landing **read-only**.
 
 DB writes use Resilience4j retry (same defaults as stager/etl). Integrity violations (duplicates) are not retried.
 

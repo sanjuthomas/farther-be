@@ -1,7 +1,6 @@
 package com.farther.etl.load;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -10,7 +9,6 @@ import static org.mockito.Mockito.when;
 
 import com.farther.etl.versioning.LiveAccount;
 import com.farther.etl.versioning.LiveClientAccount;
-import com.farther.etl.versioning.Versioning;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -20,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 
 class AccountRepositoryTest {
@@ -28,40 +27,47 @@ class AccountRepositoryTest {
     private final AccountRepository repository = new AccountRepository(jdbc);
 
     @Test
-    void findLiveAndClose() {
+    void findLatest() {
         LiveAccount current =
                 new LiveAccount(
-                        3, "CLT-1", "INDIVIDUAL", "Apex", LocalDate.of(2023, 3, 15), "ACTIVE");
+                        3,
+                        "CLT-1",
+                        "INDIVIDUAL",
+                        "Apex",
+                        LocalDate.of(2023, 3, 15),
+                        "ACTIVE",
+                        LocalDate.of(2026, 8, 1));
         when(jdbc.query(
-                        contains("FROM portfolio.account"),
+                        contains("DISTINCT ON (account_id)"),
                         ArgumentMatchers.<RowMapper<LiveAccount>>any(),
-                        any(),
-                        any()))
+                        eq("ACC-1")))
                 .thenReturn(List.of(current));
-        assertThat(repository.findLive("ACC-1")).contains(current);
-
-        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any()))
-                .thenReturn(1);
-        repository.closeCurrent("ACC-1", 3, Instant.parse("2026-08-02T12:00:00Z"));
-
-        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any()))
-                .thenReturn(0);
-        assertThatThrownBy(() -> repository.closeCurrent("ACC-1", 3, Instant.now()))
-                .isInstanceOf(ConcurrentVersionException.class);
+        assertThat(repository.findLatest("ACC-1")).contains(current);
     }
 
     @Test
-    void findLiveNonClosedByClientId() {
+    void findLatestNonClosedByClientId() {
         LiveClientAccount open = new LiveClientAccount("ACC-1", "ACTIVE");
+        LocalDate asOf = LocalDate.of(2026, 8, 1);
         when(jdbc.query(
-                        contains("status <> 'CLOSED'"),
-                        ArgumentMatchers
-                                .<org.springframework.jdbc.core.RowMapper<LiveClientAccount>>any(),
-                        any(),
-                        any()))
+                        contains("as_of_date <= ?"),
+                        ArgumentMatchers.<RowMapper<LiveClientAccount>>any(),
+                        eq("CLT-1"),
+                        eq(Date.valueOf(asOf))))
                 .thenReturn(List.of(open));
 
-        assertThat(repository.findLiveNonClosedByClientId("CLT-1")).containsExactly(open);
+        assertThat(repository.findLatestNonClosedByClientId("CLT-1", asOf)).containsExactly(open);
+    }
+
+    @Test
+    void findMaxVersionForDay() {
+        when(jdbc.query(
+                        contains("SELECT MAX(version_number)"),
+                        ArgumentMatchers.<ResultSetExtractor<Integer>>any(),
+                        eq("ACC-1"),
+                        eq(Date.valueOf(LocalDate.of(2026, 8, 1)))))
+                .thenReturn(2);
+        assertThat(repository.findMaxVersionForDay("ACC-1", LocalDate.of(2026, 8, 1))).contains(2);
     }
 
     @Test
@@ -70,7 +76,6 @@ class AccountRepositoryTest {
         Instant in = Instant.parse("2026-08-02T12:00:00Z");
         when(jdbc.update(
                         contains("INSERT INTO portfolio.account"),
-                        any(),
                         any(),
                         any(),
                         any(),
@@ -107,7 +112,6 @@ class AccountRepositoryTest {
                         eq("ACTIVE"),
                         eq(Date.valueOf(LocalDate.of(2025, 3, 2))),
                         eq(Timestamp.from(event)),
-                        eq(Timestamp.from(in)),
-                        eq(Timestamp.from(Versioning.CURRENT_OUT)));
+                        eq(Timestamp.from(in)));
     }
 }

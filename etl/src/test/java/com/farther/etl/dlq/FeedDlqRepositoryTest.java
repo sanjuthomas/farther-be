@@ -30,9 +30,6 @@ class FeedDlqRepositoryTest {
                         any(),
                         any(),
                         any(),
-                        any(),
-                        any(),
-                        any(),
                         any()))
                 .thenReturn(1);
 
@@ -46,9 +43,6 @@ class FeedDlqRepositoryTest {
                 "{\"client_id\":\"CLT-1\"}",
                 FeedErrorCode.MALFORMED_JSON,
                 "Unexpected end-of-input",
-                "portfolio",
-                2,
-                100L,
                 3);
 
         verify(jdbc)
@@ -63,9 +57,6 @@ class FeedDlqRepositoryTest {
                         eq("{\"client_id\":\"CLT-1\"}"),
                         eq("MALFORMED_JSON"),
                         eq("Unexpected end-of-input"),
-                        eq("portfolio"),
-                        eq(2),
-                        eq(100L),
                         eq(3),
                         any(Timestamp.class));
     }
