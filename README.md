@@ -55,7 +55,7 @@ flowchart LR
   end
 
   subgraph Connect["Kafka Connect :8084"]
-    JC[JDBC Source]
+    JC[Source Connector]
   end
 
   subgraph Bus["Kafka"]
@@ -71,10 +71,6 @@ flowchart LR
     V[["v_client_holding"]]
   end
 
-  subgraph IdP["Keycloak :8083"]
-    K[OIDC / JWT]
-  end
-
   subgraph OpsUI["Ops Console :8085"]
     O[Arrival · Staging · Lag]
   end
@@ -84,11 +80,7 @@ flowchart LR
   end
 
   H -->|write zip| Z
-  H -->|POST webhook + JWT| W
-  K -.->|JWT| W
-  K -.->|login| H
-  K -.->|login| O
-  K -.->|login| U
+  H -->|POST webhook| W
   W -->|ACCEPTED| WE
   WE -->|claim| S
   Z -->|read zip| S
@@ -97,7 +89,7 @@ flowchart LR
   S -->|PROCESSED / FAILED| WE
   FF -->|poll incrementing id| JC
   JC --> T
-  T -->|manual ack| E
+  T -->|consume| E
   ST -->|read JSON| E
   E --> P
   P --> V

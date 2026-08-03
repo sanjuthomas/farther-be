@@ -252,3 +252,84 @@ async def wait_for_webhook_failed(
             f"error={last.last_error!r} feed_files={last.feed_files})"
         )
     raise AssertionError(detail)
+
+
+@dataclass(frozen=True)
+class FeedDlqRow:
+    id: int
+    client_id: str | None
+    error_code: str
+    detail: str
+    absolute_path: str | None
+
+
+async def fetch_latest_feed_dlq(
+    database_url: str,
+    *,
+    client_id: str,
+    error_code: str | None = None,
+) -> FeedDlqRow | None:
+    def _query() -> FeedDlqRow | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, client_id, error_code, detail, absolute_path
+                      FROM ops.feed_dlq
+                     WHERE client_id = %s
+                       AND (%s::text IS NULL OR error_code = %s)
+                     ORDER BY id DESC
+                     LIMIT 1
+                    """,
+                    (client_id, error_code, error_code),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return FeedDlqRow(
+                    id=int(row[0]),
+                    client_id=None if row[1] is None else str(row[1]),
+                    error_code=str(row[2]),
+                    detail=str(row[3]),
+                    absolute_path=None if row[4] is None else str(row[4]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_feed_dlq(
+    database_url: str,
+    *,
+    client_id: str,
+    error_code: str,
+    timeout_s: float = 180.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> FeedDlqRow:
+    """Poll ops.feed_dlq until a row exists for client_id + error_code."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: FeedDlqRow | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_latest_feed_dlq(
+            database_url, client_id=client_id, error_code=error_code
+        )
+        if last is not None:
+            if log is not None:
+                await log(
+                    f"Feed DLQ ready: client_id={client_id} error_code={last.error_code} "
+                    f"id={last.id} detail={last.detail!r}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for feed DLQ (attempt {attempt}): "
+                f"client_id={client_id} error_code={error_code}"
+            )
+        await asyncio.sleep(poll_s)
+
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for feed DLQ "
+        f"client_id={client_id} error_code={error_code}"
+    )

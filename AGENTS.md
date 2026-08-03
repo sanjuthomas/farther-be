@@ -91,6 +91,8 @@ The harness hosts live integration evals:
 - `holding_snapshot` — one account: seed A,B → qty change A,B (close `out` + insert next version) → add C → soft-delete to A only → sell all → re-add A,B; assert current CUSIP set + holding versions each step
 - `holding_alternating` — day1 A,B → day2 A only → day3 B only (swap/re-open) → day4 A,B; assert closes + re-opens across days
 - `client_profile_change` — same `client_id` reloaded with new last name + email; current client row matches and `version_number` ≥ 2
+- `client_advisor_change` — same `client_id`, new `advisor_id`; current client points at new advisor; both advisors keep a current row
+- `malformed_json_no_partial_write` — truncated JSON → `ops.feed_dlq` (`MALFORMED_JSON`); seeded portfolio rows unchanged
 - `view_snapshot_matches_feed` — A,B,C load → `v_client_holding` exact CUSIP/qty rows for that `as_of_date`
 - `view_no_cross_feed_security_blowup` — many clients on shared CUSIPs then target A,B,C → still exactly 3 view rows (PIT join regression)
 - `view_as_of_date_isolation` — day1 AB / day2 A; each date’s view matches that day
@@ -99,24 +101,30 @@ The harness hosts live integration evals:
 - `view_empty_holdings_day` — full sell-off → 0 view rows that day; prior day unchanged
 - `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep A,B; CLOSED clears holdings
 - `account_status_aliases` — feed aliases (Under Review, Restricted, …) persist as canonical enum; Closed clears
+- `total_value_rejected` — mismatched total_value → `ops.feed_dlq`; no current portfolio rows
+- `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
+- `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
+- `account_balances_update` — new cash/total/as_of on same account; prior version closed
+- `security_cusip_identity` — CUSIP rebrand keeps `security_id`, bumps security version
+- `holding_cross_account_isolation` — sell CUSIP from ACC-0 only; ACC-1 unchanged
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. **Load test** posts one N-client zip; **Stress tests** generate N zips (M clients each) and post webhooks 100 ms apart (SSE `/stress/run`). E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
 ## Databases
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [postgres/README.md](postgres/README.md).
-- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Table `ops.webhook_event` records accepted webhooks after checksum verification (`owner`, `claimed_at` for stager claim).
-- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file; no DLQ). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace.
+- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Tables: `ops.webhook_event`, `ops.feed_file`, `ops.feed_dlq` (ETL poison / exhausted-unknown dead letters).
+- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace.
 - **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
-- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Per account, feed holdings are a **full snapshot**: after upserting present positions, any current holding whose security is **absent** from the feed is closed (`out = now`) with no replacement row (full sell-off / dropped from opening balance). Versioning: find current (`out = 9999-12-31T23:59:59Z`), close previous (`out = now`), insert next version (always a new version in v1, even if unchanged). Datasource is **`farther`**. Staging mount is read-only.
-- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQs deferred.
+- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Per account, feed holdings are a **full snapshot**: after upserting present positions, any current holding whose security is **absent** from the feed is closed (`out = now`) with no replacement row. **Poison** failures (bad JSON, missing fields, type mismatch, total_value, unknown status, `CLOSED`+holdings, …) insert `ops.feed_dlq` then ack — never skip without DLQ. Transient DB/version conflicts retry. Unknown errors retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` (default 3) then DLQ. Portfolio datasource is **`farther`**; DLQ datasource is **`farther_ops`**. Staging mount is read-only.
+- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQ console surface still TODO.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
-- Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` expects an empty book and closes all current holdings. Bad `CLOSED`+holdings / unknown status → DLQ later (see `harness/EVAL_TODO.md`).
+- Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` requires an empty book (non-empty → `ops.feed_dlq`).
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
 - CQRS read view: `portfolio.v_client_holding` (denormalized holdings for a client feed day). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
-- `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`**.
+- `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`** (plus ops DS for DLQ).
 
 ## Repo layout
 
@@ -163,4 +171,4 @@ HTML reports land in each module’s `target/pit-reports/`.
 
 ## Out of scope (later)
 
-Materialized read views, ETL change-detection skip, DLQ. Accounts absent from a client feed are not closed.
+Materialized read views, ETL change-detection skip, DLQ ops-console / repair. Accounts absent from a client feed are not closed.

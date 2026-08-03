@@ -198,8 +198,8 @@ async def test_wait_for_current_client_succeeds(
         del database_url
         calls["n"] += 1
         if calls["n"] < 2:
-            return CurrentClient("CLT-1", "Ada", "Lovelace", "old@example.com", 1)
-        return CurrentClient("CLT-1", "Ada", "King", "new@example.com", 2)
+            return CurrentClient("CLT-1", "Ada", "Lovelace", "old@example.com", 1, "ADV-1")
+        return CurrentClient("CLT-1", "Ada", "King", "new@example.com", 2, "ADV-1")
 
     async def capture(message: str) -> None:
         logs.append(message)

@@ -10,6 +10,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.farther.etl.dlq.FeedErrorCode;
+import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.entity.Account;
 import com.farther.etl.entity.Advisor;
 import com.farther.etl.entity.Client;
@@ -237,8 +239,10 @@ class PortfolioLoadServiceTest {
         portfolio.getAccounts().getFirst().setTotalValue(new BigDecimal("99999.00"));
 
         assertThatThrownBy(() -> service.loadPortfolio(portfolio))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("total_value mismatch");
+                .isInstanceOf(PoisonFeedException.class)
+                .hasMessageContaining("total_value mismatch")
+                .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
+                .isEqualTo(FeedErrorCode.TOTAL_VALUE);
         verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
     }
 
@@ -361,13 +365,26 @@ class PortfolioLoadServiceTest {
     }
 
     @Test
+    void rejectsClosedAccountWithHoldings() {
+        ClientPortfolio portfolio = samplePortfolio();
+        portfolio.getAccounts().getFirst().setStatus("CLOSED");
+
+        assertThatThrownBy(() -> service.loadPortfolio(portfolio))
+                .isInstanceOf(PoisonFeedException.class)
+                .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
+                .isEqualTo(FeedErrorCode.CLOSED_WITH_HOLDINGS);
+        verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
+    }
+
+    @Test
     void rejectsUnknownAccountStatus() {
         ClientPortfolio portfolio = samplePortfolio();
         portfolio.getAccounts().getFirst().setStatus("FROZEN");
 
         assertThatThrownBy(() -> service.loadPortfolio(portfolio))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Unknown account status");
+                .isInstanceOf(PoisonFeedException.class)
+                .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
+                .isEqualTo(FeedErrorCode.UNKNOWN_STATUS);
         verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
     }
 

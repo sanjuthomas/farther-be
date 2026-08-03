@@ -99,7 +99,7 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     done = next(event for event in events if event["type"] == "done")
     # Pipeline/stager/view cases skip when portfolio/ops DSN is unset; webhook cases still pass.
     assert done["payload"]["summary"]["passed"] == 6
-    assert done["payload"]["summary"]["skipped"] == 16
+    assert done["payload"]["summary"]["skipped"] == 24
     assert done["payload"]["summary"]["failed"] == 0
     assert any(
         event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
@@ -212,6 +212,8 @@ def test_golden_cases_include_expected_ids() -> None:
         "holding_snapshot",
         "holding_alternating",
         "client_profile_change",
+        "client_advisor_change",
+        "malformed_json_no_partial_write",
         "view_snapshot_matches_feed",
         "view_no_cross_feed_security_blowup",
         "view_as_of_date_isolation",
@@ -220,6 +222,12 @@ def test_golden_cases_include_expected_ids() -> None:
         "view_empty_holdings_day",
         "account_status_lifecycle",
         "account_status_aliases",
+        "total_value_rejected",
+        "closed_with_holdings_dlq",
+        "unknown_account_status_dlq",
+        "account_balances_update",
+        "security_cusip_identity",
+        "holding_cross_account_isolation",
     }
 
 
@@ -433,8 +441,10 @@ async def test_client_profile_change_passes(tmp_path: Path, monkeypatch) -> None
     recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
     profiles = iter(
         [
-            CurrentClient("CLT-x-1", "Ada", "Lovelace", "ada.lovelace.x@example.com", 1),
-            CurrentClient("CLT-x-1", "Ada", "King", "ada.king.x@example.com", 2),
+            CurrentClient(
+                "CLT-x-1", "Ada", "Lovelace", "ada.lovelace.x@example.com", 1, "ADV-x-1"
+            ),
+            CurrentClient("CLT-x-1", "Ada", "King", "ada.king.x@example.com", 2, "ADV-x-1"),
         ]
     )
 
@@ -469,6 +479,92 @@ async def test_client_profile_change_passes(tmp_path: Path, monkeypatch) -> None
         and "Client profile change ok:" in event["payload"]["message"]
         for event in events
     )
+
+
+@respx.mock
+async def test_client_advisor_and_malformed_json_cases_pass(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import FeedDlqRow, StagerSnapshot
+    from app.evals.portfolio_probe import CurrentClient, EntityVersion
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-adv", "status": "accepted", "message": None}
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    case_ids = {"client_advisor_change", "malformed_json_no_partial_write"}
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_client(*_args, **kwargs) -> CurrentClient:
+        advisor = kwargs.get("advisor_id") or "ADV-x-1"
+        version = (
+            int(kwargs["exact_version"])
+            if kwargs.get("exact_version") is not None
+            else int(kwargs.get("min_version") or 1)
+        )
+        return CurrentClient(
+            kwargs["client_id"],
+            kwargs.get("first_name") or "Casey",
+            kwargs.get("last_name") or "Client",
+            kwargs.get("email") or "casey@example.com",
+            version,
+            advisor,
+        )
+
+    async def immediate_advisor(*_args, **_kwargs) -> EntityVersion:
+        return EntityVersion(1, 0)
+
+    async def immediate_holdings(*_args, **kwargs):
+        return set(kwargs.get("expected_current_cusips") or set())
+
+    async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=9,
+            client_id=kwargs["client_id"],
+            error_code=kwargs["error_code"],
+            detail="Unexpected end-of-input",
+            absolute_path="/x",
+        )
+
+    async def account_versions(*_args, **_kwargs) -> EntityVersion:
+        return EntityVersion(1, 0)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_client", immediate_client)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_advisor", immediate_advisor)
+    monkeypatch.setattr("app.evals.cases.wait_for_account_holdings", immediate_holdings)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq", immediate_dlq)
+    monkeypatch.setattr("app.evals.cases.fetch_account_version", account_versions)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == len(case_ids)
+    logs = [e["payload"]["message"] for e in events if e["type"] == "log"]
+    assert any("Client advisor change ok:" in m for m in logs)
+    assert any("Malformed JSON no partial write ok:" in m for m in logs)
 
 
 @respx.mock
@@ -700,6 +796,9 @@ async def test_account_status_cases_pass(tmp_path: Path, monkeypatch) -> None:
             account_id=kwargs["account_id"],
             status=kwargs["status"],
             version_number=int(kwargs.get("min_version") or 1),
+            cash_balance=float(kwargs.get("cash_balance") or 1000.0),
+            total_value=float(kwargs.get("total_value") or 2000.0),
+            as_of_date=str(kwargs.get("as_of_date") or "2026-08-02"),
         )
 
     monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
@@ -722,6 +821,120 @@ async def test_account_status_cases_pass(tmp_path: Path, monkeypatch) -> None:
     ]
     assert any("Account status lifecycle ok:" in m for m in log_messages)
     assert any("Account status aliases ok:" in m for m in log_messages)
+
+
+@respx.mock
+async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.evals.ops_probe import FeedDlqRow, StagerSnapshot
+    from app.evals.portfolio_probe import (
+        CurrentAccount,
+        CurrentSecurityRow,
+        EntityVersion,
+    )
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-hi", "status": "accepted", "message": None}
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    case_ids = {
+        "total_value_rejected",
+        "closed_with_holdings_dlq",
+        "unknown_account_status_dlq",
+        "account_balances_update",
+        "security_cusip_identity",
+        "holding_cross_account_isolation",
+    }
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_holdings(*_args, **kwargs):
+        return set(kwargs.get("expected_current_cusips") or set())
+
+    async def immediate_account(*_args, **kwargs) -> CurrentAccount:
+        return CurrentAccount(
+            account_id=kwargs["account_id"],
+            status=kwargs.get("status") or "ACTIVE",
+            version_number=int(kwargs.get("min_version") or 1),
+            cash_balance=float(kwargs.get("cash_balance") or 1000.0),
+            total_value=float(kwargs.get("total_value") or 2000.0),
+            as_of_date=str(kwargs.get("as_of_date") or "2026-08-02"),
+        )
+
+    async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=1,
+            client_id=kwargs["client_id"],
+            error_code=kwargs["error_code"],
+            detail="total_value mismatch",
+            absolute_path="/x",
+        )
+
+    async def no_account(*_args, **_kwargs):
+        return None
+
+    async def immediate_security(*_args, **kwargs) -> CurrentSecurityRow:
+        return CurrentSecurityRow(
+            security_id=int(kwargs.get("security_id") or 7),
+            cusip=kwargs["cusip"],
+            ticker=kwargs.get("ticker") or "REBRAND",
+            description=kwargs.get("description") or "Rebranded",
+            version_number=int(kwargs.get("min_version") or 1),
+        )
+
+    async def account_versions(*_args, **_kwargs) -> EntityVersion:
+        return EntityVersion(2, 1)
+
+    async def security_versions(*_args, **_kwargs) -> EntityVersion:
+        return EntityVersion(2, 1)
+
+    async def holding_versions(*_args, **kwargs) -> EntityVersion:
+        account_id = kwargs.get("account_id") or ""
+        if str(account_id).endswith("-0"):
+            return EntityVersion(0, 1)
+        return EntityVersion(1, 0)
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_account_holdings", immediate_holdings)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_account", immediate_account)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq", immediate_dlq)
+    monkeypatch.setattr("app.evals.cases.fetch_current_account", no_account)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_security", immediate_security)
+    monkeypatch.setattr("app.evals.cases.fetch_account_version", account_versions)
+    monkeypatch.setattr("app.evals.cases.fetch_security_version_by_cusip", security_versions)
+    monkeypatch.setattr("app.evals.cases.fetch_holding_version", holding_versions)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == len(case_ids)
+    logs = [e["payload"]["message"] for e in events if e["type"] == "log"]
+    assert any("Total value rejected ok:" in m for m in logs)
+    assert any("CLOSED with holdings DLQ ok:" in m for m in logs)
+    assert any("Unknown account status DLQ ok:" in m for m in logs)
+    assert any("Account balances update ok:" in m for m in logs)
+    assert any("Security CUSIP identity ok:" in m for m in logs)
+    assert any("Holding cross-account isolation ok:" in m for m in logs)
 
 
 @respx.mock

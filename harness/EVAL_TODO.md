@@ -14,6 +14,8 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `holding_snapshot` — update, add, partial sell, full sell, re-add
 - [x] `holding_alternating` — AB → A → B → AB (swap + dual re-open)
 - [x] `client_profile_change` — last name + email change on same `client_id`
+- [x] `client_advisor_change` — same `client_id`, new `advisor_id`; both advisors stay current
+- [x] `malformed_json_no_partial_write` — truncated JSON → `MALFORMED_JSON` DLQ; seeded rows unchanged
 - [x] `view_snapshot_matches_feed` — feed A,B,C ↔ `v_client_holding` rows/qty
 - [x] `view_no_cross_feed_security_blowup` — shared CUSIP history must not inflate target rows
 - [x] `view_as_of_date_isolation` — day1 AB / day2 A stay isolated in the view
@@ -22,41 +24,41 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `view_empty_holdings_day` — sell-all day has 0 view rows; prior day intact
 - [x] `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep AB; CLOSED clears
 - [x] `account_status_aliases` — Under Review / Account Updated / Restricted / … → canonical enum
-
----
-
-## High priority (money / book correctness)
-
-- [ ] `total_value_rejected` — feed where `total_value ≠ cash + Σ holdings` (outside ±0.02); ETL fails; **no** new current account/holding versions for that load (atomic)
-- [ ] `account_balances_update` — same account, new `cash_balance` / `total_value` / `as_of_date`; current account row matches; prior version closed
-- [ ] `security_cusip_identity` — same CUSIP, changed ticker/description; one stable `security_id`, new security version; holdings still reference it
-- [ ] `holding_cross_account_isolation` — ACC-1 and ACC-2 both hold CUSIP X; sell from ACC-1 only; ACC-2 holding stays current
+- [x] `total_value_rejected` — bad total_value → `ops.feed_dlq` (`TOTAL_VALUE`); no current portfolio rows
+- [x] `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
+- [x] `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
+- [x] `account_balances_update` — new cash/total/as_of; current matches; prior version closed
+- [x] `security_cusip_identity` — same CUSIP, new ticker/description; stable `security_id`, version bump
+- [x] `holding_cross_account_isolation` — sell CUSIP X from ACC-0 only; ACC-1 stays current
 
 ---
 
 ## Medium (relationship / lifecycle)
 
-- [ ] `client_advisor_change` — same `client_id`, new `advisor_id`; current client points at new advisor; both advisors have a current row (deferred RI)
 - [ ] `multi_account_partial_feed` — day1 ACC-1+ACC-2; day2 only ACC-1 in feed. **Pin today’s behavior:** absent account is **not** closed (known product gap; see AGENTS out-of-scope). Prevents silent “fixes” later
 
 ---
 
 ## Negative / poison (pipeline integrity)
 
-- [ ] `malformed_json_no_partial_write` — incomplete/invalid client JSON; stager or ETL fails; no half-written current portfolio rows for that client
 - [ ] `duplicate_holding_cusip_in_account` — two holdings with the same CUSIP in one account; pin reject vs last-wins (whichever we choose) so ETL behavior is stable
 - [ ] `at_most_one_current_row` — after a multi-step reload, for client/account/holding business keys: `COUNT(*) … WHERE out = CURRENT_OUT` = 1
 
 ---
 
-## DLQ / bad-data handling (deferred)
+## DLQ / bad-data handling
 
-Today unknown status / validation failures fail the ETL load in-place (no DLQ). When DLQ lands, pin:
+ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only; no Kafka DLT). Offset is committed **only after** a successful DLQ insert.
 
-- [ ] `closed_with_holdings_dlq` — `CLOSED` + non-empty holdings (or total_value still includes positions): route to DLQ; **no** new current account/holding versions for that client load
-- [ ] `unknown_account_status_dlq` — status not in allowlist / unmapped alias → DLQ; no portfolio write
-- [ ] `total_value_rejected_dlq` — same as `total_value_rejected` but assert DLQ record + ops visibility (once DLQ exists)
-- [ ] DLQ ops surface — failed feed_file / payload visible in ops-console; replay or vendor re-send policy documented
+- [x] DDL `ops.feed_dlq` + ETL dual datasource (`farther` + `farther_ops`)
+- [x] Poison → DLQ + ack (malformed JSON, missing fields, type mismatch, total_value, unknown status, CLOSED+holdings, …)
+- [x] Transient (`ConcurrentVersionException` / DB) → retry, never silent skip
+- [x] Unknown → configurable Kafka retries (`ETL_UNKNOWN_RETRY_MAX_ATTEMPTS`, default 3) then DLQ via recoverer
+- [x] `total_value_rejected` harness eval (covers former `total_value_rejected_dlq`)
+- [x] `closed_with_holdings_dlq` harness eval
+- [x] `unknown_account_status_dlq` harness eval
+- [x] `malformed_json_no_partial_write` harness eval
+- [ ] DLQ ops-console surface + repair / replay
 
 ---
 
@@ -70,7 +72,7 @@ Today unknown status / validation failures fail the ETL load in-place (no DLQ). 
 
 ## Suggested next batch
 
-1. `total_value_rejected`
-2. `security_cusip_identity`
-3. `holding_cross_account_isolation`
-4. `client_advisor_change`
+1. `multi_account_partial_feed` (pin absent-account behavior)
+2. `duplicate_holding_cusip_in_account`
+3. DLQ ops-console surface
+4. `at_most_one_current_row`

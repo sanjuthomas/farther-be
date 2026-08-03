@@ -620,6 +620,7 @@ class CurrentClient:
     last_name: str
     email: str
     version_number: int
+    advisor_id: str
 
 
 @dataclass(frozen=True)
@@ -627,6 +628,9 @@ class CurrentAccount:
     account_id: str
     status: str
     version_number: int
+    cash_balance: float
+    total_value: float
+    as_of_date: str
 
 
 async def fetch_current_account(
@@ -634,14 +638,15 @@ async def fetch_current_account(
     *,
     account_id: str,
 ) -> CurrentAccount | None:
-    """Current account row (status + version), or None if no open version."""
+    """Current account row (status, balances, as_of, version), or None if no open version."""
 
     def _query() -> CurrentAccount | None:
         with psycopg.connect(database_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT account_id, status::text, version_number
+                    SELECT account_id, status::text, version_number,
+                           cash_balance, total_value, as_of_date
                       FROM portfolio.account
                      WHERE account_id = %s AND "out" = %s::timestamptz
                     """,
@@ -650,11 +655,39 @@ async def fetch_current_account(
                 row = cur.fetchone()
                 if row is None:
                     return None
+                as_of = row[5]
                 return CurrentAccount(
                     account_id=str(row[0]),
                     status=str(row[1]),
                     version_number=int(row[2]),
+                    cash_balance=_as_float(row[3]),
+                    total_value=_as_float(row[4]),
+                    as_of_date=as_of.isoformat() if hasattr(as_of, "isoformat") else str(as_of),
                 )
+
+    return await asyncio.to_thread(_query)
+
+
+async def fetch_account_version(
+    database_url: str,
+    *,
+    account_id: str,
+) -> EntityVersion:
+    """Current/closed version counts for one account_id."""
+
+    def _query() -> EntityVersion:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                      FROM portfolio.account
+                     WHERE account_id = %s
+                    """,
+                    (CURRENT_OUT, account_id),
+                )
+                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                return _entity_version_from_rows(rows)
 
     return await asyncio.to_thread(_query)
 
@@ -665,40 +698,169 @@ async def wait_for_current_account(
     account_id: str,
     status: str,
     min_version: int = 1,
+    cash_balance: float | None = None,
+    total_value: float | None = None,
+    as_of_date: str | None = None,
     timeout_s: float = 120.0,
     poll_s: float = 1.0,
     log: LogFn | None = None,
 ) -> CurrentAccount:
-    """Poll until the current account row matches status and min version."""
+    """Poll until the current account row matches status/version and optional balances."""
     deadline = asyncio.get_running_loop().time() + timeout_s
     attempt = 0
     last: CurrentAccount | None = None
     while asyncio.get_running_loop().time() < deadline:
         attempt += 1
         last = await fetch_current_account(database_url, account_id=account_id)
+        balances_ok = True
+        if last is not None:
+            if cash_balance is not None and abs(last.cash_balance - cash_balance) > 0.001:
+                balances_ok = False
+            if total_value is not None and abs(last.total_value - total_value) > 0.001:
+                balances_ok = False
+            if as_of_date is not None and last.as_of_date != as_of_date:
+                balances_ok = False
         if (
             last is not None
             and last.status == status
             and last.version_number >= min_version
+            and balances_ok
         ):
             if log is not None:
                 await log(
                     f"Account ready: account_id={account_id} "
-                    f"status={last.status} version={last.version_number}"
+                    f"status={last.status} version={last.version_number} "
+                    f"cash={last.cash_balance} total={last.total_value} "
+                    f"as_of={last.as_of_date}"
                 )
             return last
         if log is not None and (attempt == 1 or attempt % 5 == 0):
-            detail = "none" if last is None else f"{last.status} v{last.version_number}"
+            detail = "none" if last is None else (
+                f"{last.status} v{last.version_number} cash={last.cash_balance} "
+                f"total={last.total_value} as_of={last.as_of_date}"
+            )
             await log(
                 f"Waiting for account (attempt {attempt}): got={detail} "
                 f"want={status} v>={min_version}"
             )
         await asyncio.sleep(poll_s)
 
-    detail = "none" if last is None else f"{last.status} v{last.version_number}"
+    detail = "none" if last is None else (
+        f"{last.status} v{last.version_number} cash={last.cash_balance} "
+        f"total={last.total_value} as_of={last.as_of_date}"
+    )
     raise AssertionError(
         f"Timed out after {timeout_s:.0f}s waiting for account "
         f"account_id={account_id} got={detail} want={status} v>={min_version}"
+    )
+
+
+@dataclass(frozen=True)
+class CurrentSecurityRow:
+    security_id: int
+    cusip: str
+    ticker: str
+    description: str
+    version_number: int
+
+
+async def fetch_current_security_by_cusip(
+    database_url: str,
+    *,
+    cusip: str,
+) -> CurrentSecurityRow | None:
+    def _query() -> CurrentSecurityRow | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT security_id, cusip, ticker, description, version_number
+                      FROM portfolio.security
+                     WHERE cusip = %s AND "out" = %s::timestamptz
+                    """,
+                    (cusip, CURRENT_OUT),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return CurrentSecurityRow(
+                    security_id=int(row[0]),
+                    cusip=str(row[1]),
+                    ticker=str(row[2]),
+                    description=str(row[3]),
+                    version_number=int(row[4]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def fetch_security_version_by_cusip(
+    database_url: str,
+    *,
+    cusip: str,
+) -> EntityVersion:
+    def _query() -> EntityVersion:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                      FROM portfolio.security
+                     WHERE cusip = %s
+                    """,
+                    (CURRENT_OUT, cusip),
+                )
+                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                return _entity_version_from_rows(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_current_security(
+    database_url: str,
+    *,
+    cusip: str,
+    ticker: str | None = None,
+    description: str | None = None,
+    min_version: int = 1,
+    security_id: int | None = None,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> CurrentSecurityRow:
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: CurrentSecurityRow | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_current_security_by_cusip(database_url, cusip=cusip)
+        if (
+            last is not None
+            and last.version_number >= min_version
+            and (ticker is None or last.ticker == ticker)
+            and (description is None or last.description == description)
+            and (security_id is None or last.security_id == security_id)
+        ):
+            if log is not None:
+                await log(
+                    f"Security ready: cusip={cusip} security_id={last.security_id} "
+                    f"ticker={last.ticker} version={last.version_number}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            detail = "none" if last is None else (
+                f"id={last.security_id} ticker={last.ticker} v{last.version_number}"
+            )
+            await log(
+                f"Waiting for security (attempt {attempt}): cusip={cusip} got={detail}"
+            )
+        await asyncio.sleep(poll_s)
+
+    detail = "none" if last is None else (
+        f"id={last.security_id} ticker={last.ticker} v{last.version_number}"
+    )
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for security cusip={cusip} got={detail}"
     )
 
 
@@ -714,7 +876,7 @@ async def fetch_current_client(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT client_id, first_name, last_name, email, version_number
+                    SELECT client_id, first_name, last_name, email, version_number, advisor_id
                       FROM portfolio.client
                      WHERE client_id = %s AND "out" = %s::timestamptz
                     """,
@@ -729,6 +891,7 @@ async def fetch_current_client(
                     last_name=str(row[2]),
                     email=str(row[3]),
                     version_number=int(row[4]),
+                    advisor_id=str(row[5]),
                 )
 
     return await asyncio.to_thread(_query)
@@ -742,6 +905,8 @@ async def wait_for_current_client(
     last_name: str,
     email: str,
     min_version: int = 1,
+    advisor_id: str | None = None,
+    exact_version: int | None = None,
     timeout_s: float = 120.0,
     poll_s: float = 1.0,
     log: LogFn | None = None,
@@ -753,37 +918,117 @@ async def wait_for_current_client(
     while asyncio.get_running_loop().time() < deadline:
         attempt += 1
         last = await fetch_current_client(database_url, client_id=client_id)
+        version_ok = False
+        if last is not None:
+            if exact_version is not None:
+                version_ok = last.version_number == exact_version
+            else:
+                version_ok = last.version_number >= min_version
+        advisor_ok = advisor_id is None or (last is not None and last.advisor_id == advisor_id)
         if (
             last is not None
             and last.first_name == first_name
             and last.last_name == last_name
             and last.email == email
-            and last.version_number >= min_version
+            and version_ok
+            and advisor_ok
         ):
             if log is not None:
                 await log(
                     f"Client profile ready: client_id={client_id} "
                     f"name={last.first_name} {last.last_name} email={last.email} "
-                    f"version={last.version_number}"
+                    f"advisor_id={last.advisor_id} version={last.version_number}"
                 )
             return last
         if log is not None and (attempt == 1 or attempt % 5 == 0):
             detail = "none" if last is None else (
-                f"{last.first_name} {last.last_name} <{last.email}> v{last.version_number}"
+                f"{last.first_name} {last.last_name} <{last.email}> "
+                f"advisor={last.advisor_id} v{last.version_number}"
             )
+            want_v = (
+                f"v={exact_version}"
+                if exact_version is not None
+                else f"v>={min_version}"
+            )
+            want_adv = "" if advisor_id is None else f" advisor={advisor_id}"
             await log(
                 f"Waiting for client profile (attempt {attempt}): got={detail} "
-                f"want={first_name} {last_name} <{email}> v>={min_version}"
+                f"want={first_name} {last_name} <{email}>{want_adv} {want_v}"
             )
         await asyncio.sleep(poll_s)
 
     detail = "none" if last is None else (
-        f"{last.first_name} {last.last_name} <{last.email}> v{last.version_number}"
+        f"{last.first_name} {last.last_name} <{last.email}> "
+        f"advisor={last.advisor_id} v{last.version_number}"
     )
+    want_v = f"v={exact_version}" if exact_version is not None else f"v>={min_version}"
+    want_adv = "" if advisor_id is None else f" advisor={advisor_id}"
     raise AssertionError(
         f"Timed out after {timeout_s:.0f}s waiting for client profile "
         f"client_id={client_id} got={detail} "
-        f"want={first_name} {last_name} <{email}> v>={min_version}"
+        f"want={first_name} {last_name} <{email}>{want_adv} {want_v}"
+    )
+
+
+async def fetch_advisor_version(
+    database_url: str,
+    *,
+    advisor_id: str,
+) -> EntityVersion:
+    """Current/closed version counts for one advisor_id."""
+
+    def _query() -> EntityVersion:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
+                      FROM portfolio.advisor
+                     WHERE advisor_id = %s
+                    """,
+                    (CURRENT_OUT, advisor_id),
+                )
+                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
+                return _entity_version_from_rows(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_current_advisor(
+    database_url: str,
+    *,
+    advisor_id: str,
+    min_version: int = 1,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> EntityVersion:
+    """Poll until the advisor has a current row at or above min_version."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last = EntityVersion(0, 0)
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_advisor_version(database_url, advisor_id=advisor_id)
+        if last.ready(min_version=min_version):
+            if log is not None:
+                await log(
+                    f"Advisor ready: advisor_id={advisor_id} "
+                    f"current_v={last.current_version} closed={last.closed_versions}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for advisor (attempt {attempt}): advisor_id={advisor_id} "
+                f"current_v={last.current_version} closed={last.closed_versions} "
+                f"want_v>={min_version}"
+            )
+        await asyncio.sleep(poll_s)
+
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for advisor "
+        f"advisor_id={advisor_id} current_v={last.current_version} "
+        f"closed={last.closed_versions} want_v>={min_version}"
     )
 
 

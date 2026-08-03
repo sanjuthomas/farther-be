@@ -146,3 +146,20 @@ def test_write_payload_zip_uses_label(tmp_path: Path) -> None:
     )
     assert "seed_ab" in generated.zip_path.name
     assert generated.payloads[0]["client_id"] == payload["client_id"]
+
+
+def test_write_raw_client_zip_allows_invalid_json(tmp_path: Path) -> None:
+    from app.feed_generator import write_raw_client_zip
+
+    generated = write_raw_client_zip(
+        client_id="CLT-bad-1",
+        body='{"client_id":"CLT-bad-1","accounts":[',
+        output_dir=tmp_path,
+        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc),
+        run_id="bad0000001",
+        label="malformed",
+    )
+    assert "malformed" in generated.zip_path.name
+    with zipfile.ZipFile(generated.zip_path) as archive:
+        assert archive.namelist() == ["CLT-bad-1.json"]
+        assert archive.read("CLT-bad-1.json").decode("utf-8").endswith("[")

@@ -208,9 +208,13 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
+      ETL_OPS_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
+      ETL_OPS_DATASOURCE_USERNAME: farther
+      ETL_OPS_DATASOURCE_PASSWORD: farther
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SPRING_KAFKA_CONSUMER_GROUP_ID: farther-etl
       ETL_TOPIC: portfolio
+      ETL_UNKNOWN_RETRY_MAX_ATTEMPTS: "3"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:

@@ -1,5 +1,7 @@
 package com.farther.etl.load;
 
+import com.farther.etl.dlq.FeedErrorCode;
+import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.entity.Account;
 import com.farther.etl.entity.AccountStatus;
 import com.farther.etl.entity.Advisor;
@@ -12,6 +14,8 @@ import com.farther.etl.feed.TotalValueValidator;
 import com.farther.etl.kafka.FeedFileMessage;
 import com.farther.etl.versioning.CurrentSecurity;
 import com.farther.etl.versioning.CurrentVersion;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -44,7 +48,23 @@ public class PortfolioLoadService {
     @Transactional
     public void loadFeedFile(FeedFileMessage message) throws Exception {
         Path path = Path.of(message.getAbsolutePath());
+        if (!Files.isRegularFile(path)) {
+            throw new PoisonFeedException(
+                    FeedErrorCode.STAGING_FILE_MISSING,
+                    "Staging file missing or not a regular file: " + path,
+                    new NoSuchFileException(path.toString()));
+        }
         ClientPortfolio portfolio = feedParser.parseFile(path);
+        if (message.getClientId() != null
+                && !message.getClientId().isBlank()
+                && !message.getClientId().equals(portfolio.getClient().getClientId())) {
+            throw new PoisonFeedException(
+                    FeedErrorCode.CLIENT_ID_MISMATCH,
+                    "Kafka client_id="
+                            + message.getClientId()
+                            + " does not match JSON client_id="
+                            + portfolio.getClient().getClientId());
+        }
         loadPortfolio(portfolio);
         log.info(
                 "Loaded portfolio file clientId={} path={} accounts={}",
@@ -61,13 +81,31 @@ public class PortfolioLoadService {
         Client client = portfolio.getClient();
 
         for (Account account : portfolio.getAccounts()) {
-            AccountStatus status = AccountStatus.fromFeed(account.getStatus());
-            account.setStatus(status.name());
-            // CLOSED: custodian should send an empty book (CLOSED+holdings → DLQ later).
-            if (status.isClosed()) {
-                account.setHoldings(List.of());
+            AccountStatus status;
+            try {
+                status = AccountStatus.fromFeed(account.getStatus());
+            } catch (IllegalArgumentException ex) {
+                throw new PoisonFeedException(FeedErrorCode.UNKNOWN_STATUS, ex.getMessage(), ex);
             }
-            totalValueValidator.validate(account);
+            account.setStatus(status.name());
+            List<Holding> holdings =
+                    account.getHoldings() == null ? List.of() : account.getHoldings();
+            if (status.isClosed() && !holdings.isEmpty()) {
+                throw new PoisonFeedException(
+                        FeedErrorCode.CLOSED_WITH_HOLDINGS,
+                        "CLOSED account "
+                                + account.getAccountId()
+                                + " must have empty holdings, got "
+                                + holdings.size());
+            }
+            try {
+                totalValueValidator.validate(account);
+            } catch (IllegalArgumentException ex) {
+                FeedErrorCode code = ex.getMessage() != null && ex.getMessage().contains("total_value")
+                        ? FeedErrorCode.TOTAL_VALUE
+                        : FeedErrorCode.MISSING_FIELD;
+                throw new PoisonFeedException(code, ex.getMessage(), ex);
+            }
         }
 
         upsertAdvisor(portfolio.getAdvisor(), eventTs, now);
@@ -87,7 +125,6 @@ public class PortfolioLoadService {
             AccountStatus status = AccountStatus.valueOf(account.getStatus());
             upsertAccount(account, client.getClientId(), asOfDate, eventTs, now);
             if (status.isClosed()) {
-                // End-of-life: close every current holding; do not insert from feed.
                 closeAbsentHoldings(account.getAccountId(), Set.of(), now);
                 continue;
             }

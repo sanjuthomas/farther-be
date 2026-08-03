@@ -272,6 +272,36 @@ def write_payload_zip(
     )
 
 
+def write_raw_client_zip(
+    *,
+    client_id: str,
+    body: str,
+    output_dir: Path,
+    now: datetime | None = None,
+    run_id: str | None = None,
+    label: str | None = None,
+) -> GeneratedFeed:
+    """Write a zip with one client JSON entry using raw body bytes (may be invalid JSON)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = utc_timestamp(now)
+    parts = ["client-portfolio", stamp]
+    if run_id:
+        parts.append(run_id)
+    if label:
+        parts.append(label)
+    zip_path = output_dir / f"{'-'.join(parts)}.zip"
+
+    with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"{client_id}.json", body)
+
+    return GeneratedFeed(
+        zip_path=zip_path,
+        client_count=1,
+        payloads=({"client_id": client_id},),
+        run_id=run_id,
+    )
+
+
 def generate_zip(
     client_count: int,
     output_dir: Path,
