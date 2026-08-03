@@ -24,6 +24,8 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     )
 
     seen_paths: set[str] = set()
+    # event_id → absolute_path for at-least-once idempotent re-POST
+    accepted_by_event_id: dict[str, str] = {}
 
     def webhook_response(request: httpx.Request) -> httpx.Response:
         import json
@@ -68,6 +70,23 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
                     "message": "Checksum mismatch: expected=... computed=...",
                 },
             )
+        registered = accepted_by_event_id.get(event_id)
+        if registered is not None:
+            if registered == path:
+                return httpx.Response(
+                    202,
+                    json={"event_id": event_id, "status": "accepted", "message": None},
+                )
+            return httpx.Response(
+                400,
+                json={
+                    "event_id": event_id,
+                    "status": "rejected",
+                    "message": (
+                        "event_id already registered with a different absolute_path: " + path
+                    ),
+                },
+            )
         if path in seen_paths:
             return httpx.Response(
                 400,
@@ -78,6 +97,7 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
                 },
             )
         seen_paths.add(path)
+        accepted_by_event_id[event_id] = path
         return httpx.Response(
             202,
             json={"event_id": event_id, "status": "accepted", "message": None},
@@ -99,8 +119,9 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     assert "done" in types
     done = next(event for event in events if event["type"] == "done")
     # Pipeline/stager/view cases skip when portfolio/ops DSN is unset; webhook cases still pass.
-    assert done["payload"]["summary"]["passed"] == 6
-    assert done["payload"]["summary"]["skipped"] == len(GOLDEN_CASES) - 6
+    webhook_only_passes = 7
+    assert done["payload"]["summary"]["passed"] == webhook_only_passes
+    assert done["payload"]["summary"]["skipped"] == len(GOLDEN_CASES) - webhook_only_passes
     assert done["payload"]["summary"]["failed"] == 0
     assert any(
         event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
