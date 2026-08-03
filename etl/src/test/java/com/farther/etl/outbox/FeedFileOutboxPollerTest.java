@@ -163,8 +163,7 @@ class FeedFileOutboxPollerTest {
         verify(outboxRepository).releaseClaim(9L, "etl-1");
         verify(outboxRepository, never()).markProcessed(anyLong(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
-        verify(feedDlqService, never())
-                .record(any(), any(), any(), any(), anyInt());
+        verify(feedDlqService, never()).record(any(), any(), any(), any(), anyInt());
     }
 
     @Test
@@ -179,12 +178,7 @@ class FeedFileOutboxPollerTest {
         poller.drainOutbox();
 
         verify(feedDlqService)
-                .record(
-                        any(),
-                        eq(null),
-                        eq(FeedErrorCode.TRANSIENT_EXHAUSTED),
-                        any(),
-                        eq(3));
+                .record(any(), eq(null), eq(FeedErrorCode.TRANSIENT_EXHAUSTED), any(), eq(3));
         verify(outboxRepository).markProcessed(9L, "etl-1");
         verify(outboxRepository, never()).releaseClaim(anyLong(), any());
     }
@@ -192,9 +186,7 @@ class FeedFileOutboxPollerTest {
     @Test
     void uniqueViolationReleasesClaimWithoutDlq() throws Exception {
         when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
-        doThrow(
-                        new DuplicateKeyException(
-                                "duplicate", new SQLException("duplicate key", "23505")))
+        doThrow(new DuplicateKeyException("duplicate", new SQLException("duplicate key", "23505")))
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
 

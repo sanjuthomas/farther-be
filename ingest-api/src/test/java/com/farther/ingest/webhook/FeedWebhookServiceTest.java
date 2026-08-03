@@ -149,8 +149,7 @@ class FeedWebhookServiceTest {
         Files.writeString(zip, "twelve-bytes"); // exactly 12
         String checksum = sha256(Files.readAllBytes(zip));
 
-        FeedArrivedResponse response =
-                service.accept(request(zip.toString(), checksum, "SHA-256"));
+        FeedArrivedResponse response = service.accept(request(zip.toString(), checksum, "SHA-256"));
 
         assertThat(response.status()).isEqualTo("accepted");
         verify(webhookEventRepository).saveAccepted(any());

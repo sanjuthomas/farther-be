@@ -1207,11 +1207,7 @@ async def fetch_holding_version(
                 if account_tip is None:
                     return EntityVersion(0, len(rows))
                 tip_day, tip_in = account_tip[0], account_tip[1]
-                on_tip = [
-                    int(r[2])
-                    for r in rows
-                    if r[0] == tip_day and r[1] == tip_in
-                ]
+                on_tip = [int(r[2]) for r in rows if r[0] == tip_day and r[1] == tip_in]
                 if not on_tip:
                     return EntityVersion(0, len(rows))
                 return EntityVersion(max(on_tip), len(rows) - 1)

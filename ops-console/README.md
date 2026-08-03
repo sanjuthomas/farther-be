@@ -24,10 +24,10 @@ Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claim
 
 ### DLQ page (`#/dlq`)
 
-| Action | When | Behavior |
-| --- | --- | --- |
-| **Repair** | Live row `NEW` / `ERRORED` | Edit payload → save closes live row and inserts next DLQ version as `REPAIRED` |
-| **Resubmit** | Select `REPAIRED` rows | Write zip under landing, POST ingest webhook (user JWT), mark `RESUBMITTED`; monitor → `PROCESSED` or `ERRORED(related)` |
+| Action             | When                                    | Behavior                                                                                                                       |
+| ------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **Repair**         | Live row `NEW` / `ERRORED`              | Edit payload → save closes live row and inserts next DLQ version as `REPAIRED`                                                 |
+| **Resubmit**       | Select `REPAIRED` rows                  | Write zip under landing, POST ingest webhook (user JWT), mark `RESUBMITTED`; monitor → `PROCESSED` or `ERRORED(related)`       |
 | **Requeue outbox** | `TRANSIENT_EXHAUSTED` + `NEW`/`ERRORED` | `POST /api/dlq/:dlqId/requeue` clears related `feed_file.processed_at` / `attempt_count` so ETL retries; marks DLQ `PROCESSED` |
 
 ```bash

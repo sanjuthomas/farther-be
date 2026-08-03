@@ -381,9 +381,7 @@ async def wait_for_feed_file_processed(
     last: FeedFileProcessedSnapshot | None = None
     while asyncio.get_running_loop().time() < deadline:
         attempt += 1
-        last = await fetch_feed_file_processed(
-            database_url, event_id=event_id, client_id=client_id
-        )
+        last = await fetch_feed_file_processed(database_url, event_id=event_id, client_id=client_id)
         if last is not None and last.processed_at is not None:
             if log is not None:
                 await log(

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DlqDetailSnapshot, DlqEntry, DlqListSnapshot, DlqStatus } from "../../shared/types";
-import { fetchDlqDetail, fetchDlqList, requeueDlqOutbox, resubmitDlqs, saveDlqPayload } from "../api";
+import {
+  fetchDlqDetail,
+  fetchDlqList,
+  requeueDlqOutbox,
+  resubmitDlqs,
+  saveDlqPayload,
+} from "../api";
 import type { PublicConfig, Tokens } from "../auth";
 import { ensureFreshTokens } from "../auth";
 import { shortPath } from "../format";
@@ -534,9 +540,8 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
             (entry.status === "NEW" || entry.status === "ERRORED") && (
               <p className="hint">
                 Transient ETL failures exhausted the attempt budget. Use{" "}
-                <strong>Requeue outbox</strong> to clear{" "}
-                <span className="mono">processed_at</span> / attempt_count so ETL can claim the same
-                staging file again (no new zip).
+                <strong>Requeue outbox</strong> to clear <span className="mono">processed_at</span>{" "}
+                / attempt_count so ETL can claim the same staging file again (no new zip).
               </p>
             )}
 

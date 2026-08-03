@@ -29,11 +29,7 @@ class AccountRepositoryTest {
     @Test
     void findLatest() {
         LiveAccount current =
-                new LiveAccount(
-                        "CLT-1",
-                        "INDIVIDUAL",
-                        "Apex",
-                        LocalDate.of(2023, 3, 15));
+                new LiveAccount("CLT-1", "INDIVIDUAL", "Apex", LocalDate.of(2023, 3, 15));
         when(jdbc.query(
                         contains("DISTINCT ON (account_id)"),
                         ArgumentMatchers.<RowMapper<LiveAccount>>any(),

@@ -125,15 +125,13 @@ public class FeedWebhookService {
     }
 
     /**
-     * At-least-once re-POST of the same event_id: return 202 when the stored path matches.
-     * Reusing an event_id with a different absolute_path is rejected.
+     * At-least-once re-POST of the same event_id: return 202 when the stored path matches. Reusing
+     * an event_id with a different absolute_path is rejected.
      */
     private FeedArrivedResponse acceptDuplicateEventId(
             FeedArrivedRequest request, Path absolutePath, String providedChecksum) {
         String registeredPath =
-                webhookEventRepository
-                        .findAbsolutePathByEventId(request.eventId())
-                        .orElse(null);
+                webhookEventRepository.findAbsolutePathByEventId(request.eventId()).orElse(null);
         String requestedPath = request.feed().absolutePath();
         if (registeredPath != null && registeredPath.equals(requestedPath)) {
             log.info(

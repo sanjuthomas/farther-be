@@ -19,10 +19,7 @@ import { fetchOverview } from "./metrics/overview.js";
 import { fetchPortfolioSnapshot } from "./metrics/portfolio.js";
 import { fetchStagingSnapshot } from "./metrics/staging.js";
 import { ResubmitIngestError, ResubmitValidationError, resubmitRepairedDlqs } from "./resubmit.js";
-import {
-  OutboxRequeueError,
-  requeueOutboxFromTransientDlq,
-} from "./metrics/outboxRequeue.js";
+import { OutboxRequeueError, requeueOutboxFromTransientDlq } from "./metrics/outboxRequeue.js";
 
 export type AppDeps = {
   config: AppConfig;

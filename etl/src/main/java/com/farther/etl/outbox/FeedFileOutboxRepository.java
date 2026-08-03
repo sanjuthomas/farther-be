@@ -129,14 +129,8 @@ public class FeedFileOutboxRepository {
         try {
             Integer count =
                     jdbcTemplate.queryForObject(
-                            INCREMENT_ATTEMPT,
-                            Integer.class,
-                            truncate(lastError, 4000),
-                            id,
-                            owner);
-            return count == null
-                    ? java.util.OptionalInt.empty()
-                    : java.util.OptionalInt.of(count);
+                            INCREMENT_ATTEMPT, Integer.class, truncate(lastError, 4000), id, owner);
+            return count == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(count);
         } catch (EmptyResultDataAccessException ex) {
             return java.util.OptionalInt.empty();
         }

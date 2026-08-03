@@ -96,11 +96,9 @@ public class FeedFileOutboxPoller {
      * @return true when the row was marked processed (loaded or DLQ'd)
      */
     private boolean processClaimed(FeedFileOutboxRow row, String owner) {
-        Boolean stillOwned =
-                tx.execute(status -> outboxRepository.heartbeat(row.id(), owner));
+        Boolean stillOwned = tx.execute(status -> outboxRepository.heartbeat(row.id(), owner));
         if (!Boolean.TRUE.equals(stillOwned)) {
-            log.info(
-                    "Skipping feed_file id={} — claim lost or already processed", row.id());
+            log.info("Skipping feed_file id={} — claim lost or already processed", row.id());
             return false;
         }
 
@@ -132,8 +130,7 @@ public class FeedFileOutboxPoller {
                         "Duplicate payload for feed_file id={} checksum={}; marking processed",
                         row.id(),
                         ex.getChecksum());
-                tx.executeWithoutResult(
-                        status -> outboxRepository.markProcessed(row.id(), owner));
+                tx.executeWithoutResult(status -> outboxRepository.markProcessed(row.id(), owner));
                 return true;
             } catch (ConcurrentVersionException ex) {
                 return handleTransient(row, owner, message, ex);

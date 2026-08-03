@@ -18,10 +18,7 @@ export class OutboxRequeueError extends Error {
  * Reset a processed feed_file row back to the unprocessed outbox (clear claim + attempt budget).
  * Used after TRANSIENT_EXHAUSTED so ops can retry once infra recovers.
  */
-export async function requeueFeedFileByAbsolutePath(
-  db: Db,
-  absolutePath: string,
-): Promise<number> {
+export async function requeueFeedFileByAbsolutePath(db: Db, absolutePath: string): Promise<number> {
   const result = await db.query<{ id: string | number }>(
     `
     UPDATE ops.feed_file
@@ -38,9 +35,7 @@ export async function requeueFeedFileByAbsolutePath(
   );
   const row = result.rows[0];
   if (!row) {
-    throw new OutboxRequeueError(
-      `No processed feed_file found for absolute_path=${absolutePath}`,
-    );
+    throw new OutboxRequeueError(`No processed feed_file found for absolute_path=${absolutePath}`);
   }
   return Number(row.id);
 }
@@ -64,11 +59,7 @@ export async function requeueOutboxFromTransientDlq(
     );
   }
   if (live.status !== "NEW" && live.status !== "ERRORED") {
-    throw new DlqInvalidStateError(
-      dlqId,
-      live.status,
-      "requeue expects NEW or ERRORED",
-    );
+    throw new DlqInvalidStateError(dlqId, live.status, "requeue expects NEW or ERRORED");
   }
   if (!live.absolutePath?.trim()) {
     throw new OutboxRequeueError(`DLQ ${dlqId} has no absolute_path to requeue`);

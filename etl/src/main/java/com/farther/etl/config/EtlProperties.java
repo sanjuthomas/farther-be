@@ -17,6 +17,7 @@ public class EtlProperties {
 
     private DbRetry dbRetry = new DbRetry();
     private UnknownRetry unknownRetry = new UnknownRetry();
+
     /** Across-poll budget for classified transient failures before TRANSIENT_EXHAUSTED DLQ. */
     private TransientRetry transientRetry = new TransientRetry();
 
