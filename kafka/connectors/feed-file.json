@@ -1,4 +1,5 @@
 {
+  "_comment": "RETIRED. Stager publishes unpublished ops.feed_file rows to topic portfolio (claimed outbox). Kept for historical reference only — register-feed-file-connector.sh deletes this connector and does not recreate it.",
   "name": "feed-file-connector",
   "config": {
     "connector.class": "io.confluent.connect.jdbc.JdbcSourceConnector",
@@ -12,15 +13,6 @@
     "topic.prefix": "portfolio",
     "poll.interval.ms": "1000",
     "batch.max.rows": "2000",
-    "validate.non.null": "false",
-    "transforms": "createKey,extractKey",
-    "transforms.createKey.type": "org.apache.kafka.connect.transforms.ValueToKey",
-    "transforms.createKey.fields": "client_id",
-    "transforms.extractKey.type": "org.apache.kafka.connect.transforms.ExtractField$Key",
-    "transforms.extractKey.field": "client_id",
-    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
-    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
-    "key.converter.schemas.enable": "false",
-    "value.converter.schemas.enable": "false"
+    "validate.non.null": "false"
   }
 }

@@ -100,7 +100,10 @@ export async function writeLandingZip(
   files: { name: string; data: Buffer }[],
 ): Promise<LandedZip> {
   await mkdir(landingDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
   const zipFileName = `dlq-resubmit-${stamp}-${randomUUID().slice(0, 8)}.zip`;
   const absolutePath = path.posix.join(
     landingDir.replace(/\\/g, "/").replace(/\/$/, ""),

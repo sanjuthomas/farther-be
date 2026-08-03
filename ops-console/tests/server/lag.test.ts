@@ -1,41 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   ageSeconds,
-  computeOffsetPublishLag,
   computePartitionLag,
   computePublishLag,
   sumTopicMessages,
 } from "../../src/server/metrics/lag";
 
-describe("computeOffsetPublishLag", () => {
-  it("is zero when table is empty", () => {
-    expect(computeOffsetPublishLag(0, null)).toBe(0);
-    expect(computeOffsetPublishLag(0, 0)).toBe(0);
-  });
-
-  it("treats missing JDBC offset as full backlog", () => {
-    expect(computeOffsetPublishLag(12, null)).toBe(12);
-  });
-
-  it("subtracts incrementing offset from max id", () => {
-    expect(computeOffsetPublishLag(24, 20)).toBe(4);
-    expect(computeOffsetPublishLag(20, 20)).toBe(0);
-    expect(computeOffsetPublishLag(19, 20)).toBe(0);
-  });
-});
-
 describe("computePublishLag", () => {
-  it("uses offset lag when topic has not caught up", () => {
-    expect(computePublishLag(24, 20, 24, 20)).toBe(4);
+  it("is zero when outbox is empty", () => {
+    expect(computePublishLag(0)).toBe(0);
   });
 
-  it("does not stay elevated when JDBC offset lags behind already-published messages", () => {
-    // Stress burst already on the topic; Connect offset store still 3000 behind.
-    expect(computePublishLag(9140, 6140, 9137, 9137)).toBe(0);
-  });
-
-  it("reports backlog when both offset and topic are behind", () => {
-    expect(computePublishLag(100, 90, 100, 95)).toBe(5);
+  it("reports unpublished count", () => {
+    expect(computePublishLag(4)).toBe(4);
+    expect(computePublishLag(-1)).toBe(0);
   });
 });
 

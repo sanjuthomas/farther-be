@@ -1,6 +1,6 @@
 # farther-be
 
-Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager → Kafka JDBC → ETL into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
+Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (stage + claimed Kafka outbox) → ETL into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
 Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
 
@@ -27,14 +27,11 @@ flowchart LR
 
   subgraph StagerSvc["stager ×2 :8090–8091"]
     S[Claim · unzip · record]
+    Pout[Outbox publish]
   end
 
   subgraph Staging["Staging volume"]
     ST["/farther-feed/staging/{zip}/"]
-  end
-
-  subgraph Connect["Kafka Connect :8084"]
-    JC[Source Connector]
   end
 
   subgraph Bus["Kafka"]
@@ -66,21 +63,20 @@ flowchart LR
   S -->|extract| ST
   S -->|coordinates| FF
   S -->|PROCESSED / FAILED| WE
-  FF -->|poll incrementing id| JC
-  JC --> T
+  FF -->|SKIP LOCKED| Pout
+  Pout --> T
   T -->|consume| E
   ST -->|read JSON| E
   E --> P
   P --> V
   O -.->|metrics| WE
   O -.->|metrics| FF
-  O -.->|lag| JC
   O -.->|lag| T
   O -.->|counts| P
   U -->|query| V
 ```
 
-**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 and inserts `ACCEPTED` → stager claims, unzips, writes `feed_file` rows, marks `PROCESSED` → Kafka source connector publishes coordinates to portfolio Kafka topic named `portfolio` → etl loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed) and acks the offset → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date.
+**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 (path must be under landing root) and inserts `ACCEPTED` → stager claims, re-verifies checksum, unzips, writes unpublished `feed_file` rows, marks `PROCESSED` → stager outbox publishes coordinates to topic `portfolio` → etl loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed) and acks the offset → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date.
 
 ## Quick start
 
@@ -99,7 +95,7 @@ docker compose up --build
 | http://localhost:8080/actuator/health | ingest-api | No |
 | http://localhost:8090–8091/actuator/health | stager (×2) | No |
 | http://localhost:8086–8089/actuator/health | etl (×4) | No |
-| http://localhost:8084 | Kafka Connect REST | No |
+| http://localhost:8084 | Kafka Connect REST (optional; JDBC source retired) | No |
 | `localhost:9092` | Kafka (KRaft) | No |
 | `localhost:5433` | Postgres (`farther` + `farther_ops`) | No — CLI: `farther` / `farther` |
 
@@ -110,7 +106,7 @@ Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracte
 | Area | Stack | Docs |
 |---|---|---|
 | Postgres (portfolio + ops schemas) | PostgreSQL 16 | [postgres/README.md](postgres/README.md) |
-| Kafka + JDBC Source | Kafka 3.8 KRaft, Connect JDBC | [kafka/README.md](kafka/README.md) |
+| Kafka + stager outbox | Kafka 3.8 KRaft | [kafka/README.md](kafka/README.md) |
 | Keycloak | OIDC / JWT | [keycloak/README.md](keycloak/README.md) |
 | Harness | Python FastAPI | [harness/README.md](harness/README.md) |
 | Ops Console | Hono + React | [ops-console/README.md](ops-console/README.md) |

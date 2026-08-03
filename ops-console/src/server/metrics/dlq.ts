@@ -192,10 +192,7 @@ export async function fetchLiveResubmitted(db: Db): Promise<DlqEntry[]> {
   return result.rows.map(mapEntry);
 }
 
-export async function fetchDlqVersionHistory(
-  db: Db,
-  dlqId: number,
-): Promise<DlqVersionSummary[]> {
+export async function fetchDlqVersionHistory(db: Db, dlqId: number): Promise<DlqVersionSummary[]> {
   const result = await db.query<{
     version_number: number;
     status: DlqStatus;
@@ -411,10 +408,7 @@ export async function findNewDlqForResubmit(
   return row ? Number(row.dlq_id) : null;
 }
 
-export async function fetchWebhookStatus(
-  db: Db,
-  eventId: string,
-): Promise<string | null> {
+export async function fetchWebhookStatus(db: Db, eventId: string): Promise<string | null> {
   const result = await db.query<{ status: string }>(
     `
     SELECT status::text AS status

@@ -38,7 +38,13 @@ class WebhookEventClaimRepositoryTest {
     void claimNextAcceptedReturnsMappedRow() {
         ClaimedWebhookEvent claimed =
                 new ClaimedWebhookEvent(
-                        1L, "evt-1", Path.of("/farther-feed/landing/a.zip"), "stager-1", 1);
+                        1L,
+                        "evt-1",
+                        Path.of("/farther-feed/landing/a.zip"),
+                        "abc",
+                        "SHA-256",
+                        "stager-1",
+                        1);
         when(jdbcTemplate.queryForObject(
                         contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
                 .thenReturn(claimed);

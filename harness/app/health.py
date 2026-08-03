@@ -248,8 +248,8 @@ async def check_kafka_connect(
     settings: Settings, client: httpx.AsyncClient | None = None
 ) -> ServiceHealth:
     base = settings.kafka_connect_url.rstrip("/")
-    connector = settings.kafka_connector_name
-    url = f"{base}/connectors/{connector}/status"
+    # Worker REST only — JDBC source connector retired; stager outbox publishes.
+    url = f"{base}/connectors"
     checked_at = _utc_now()
     try:
         if client is None:
@@ -275,30 +275,10 @@ async def check_kafka_connect(
             url=url,
         )
 
-    body = _safe_json(response)
-    connector_state = str((body.get("connector") or {}).get("state", "")).upper()
-    task_state = ""
-    tasks = body.get("tasks")
-    if isinstance(tasks, list) and tasks:
-        task_state = str((tasks[0] or {}).get("state", "")).upper()
-
-    if connector_state == "RUNNING" and (not task_state or task_state == "RUNNING"):
-        detail = f"connector {connector_state}"
-        if task_state:
-            detail = f"connector {connector_state} · task {task_state}"
-        return ServiceHealth(
-            name="kafka-connect",
-            status="up",
-            detail=detail,
-            checked_at=checked_at,
-            url=url,
-        )
-
     return ServiceHealth(
         name="kafka-connect",
-        status="down",
-        detail=f"connector {connector_state or 'UNKNOWN'}"
-        + (f" · task {task_state}" if task_state else ""),
+        status="up",
+        detail="worker up (JDBC connector retired; stager publishes)",
         checked_at=checked_at,
         url=url,
     )

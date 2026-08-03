@@ -29,7 +29,8 @@ public class WebhookEventClaimRepository {
                 LIMIT 1
             ) AS candidate
             WHERE target.id = candidate.id
-            RETURNING target.id, target.event_id, target.absolute_path, target.owner, target.attempt_count
+            RETURNING target.id, target.event_id, target.absolute_path, target.checksum,
+                      target.checksum_algorithm, target.owner, target.attempt_count
             """;
 
     private static final String MARK_PROCESSED =
@@ -124,6 +125,8 @@ public class WebhookEventClaimRepository {
                                             rs.getLong("id"),
                                             rs.getString("event_id"),
                                             Path.of(rs.getString("absolute_path")),
+                                            rs.getString("checksum"),
+                                            rs.getString("checksum_algorithm"),
                                             rs.getString("owner"),
                                             rs.getInt("attempt_count")),
                             owner));

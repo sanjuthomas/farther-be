@@ -41,7 +41,7 @@ Each init script starts with `DROP SCHEMA IF EXISTS … CASCADE` then recreates 
 ## Ops schema (`farther_ops`)
 
 - **`ops.webhook_event`** — persisted only after checksum verification succeeds. Status enum: `ACCEPTED` → `PROCESSING` → `PROCESSED`, or terminal `FAILED` after unzip exhaustion. Columns include `owner`, `claimed_at`, `attempt_count`, `last_error`.
-- **`ops.feed_file`** — one row per extracted client JSON (coordinates for Kafka JDBC). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry).
+- **`ops.feed_file`** — one row per extracted client JSON (coordinates for Kafka). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `published_at` NULL until stager produces to Kafka.
 - **`ops.feed_dlq`** — ETL dead letters (poison or exhausted unknown). Stores client JSON payload when readable, `error_code`, and detail. Kafka offset advances only after a successful insert.
 
 `ingest-api` and `stager` use **`farther_ops`**. `etl` uses **`farther`**.

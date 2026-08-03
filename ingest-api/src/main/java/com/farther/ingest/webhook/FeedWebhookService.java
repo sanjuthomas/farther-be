@@ -1,7 +1,9 @@
 package com.farther.ingest.webhook;
 
+import com.farther.ingest.config.IngestProperties;
 import com.farther.ingest.ops.WebhookEventRepository;
 import io.github.resilience4j.retry.Retry;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.slf4j.Logger;
@@ -16,16 +18,37 @@ public class FeedWebhookService {
     private static final Logger log = LoggerFactory.getLogger(FeedWebhookService.class);
 
     private final WebhookEventRepository webhookEventRepository;
+    private final IngestProperties properties;
     private final Retry dbRetry;
 
     public FeedWebhookService(
-            WebhookEventRepository webhookEventRepository, @Qualifier("dbRetry") Retry dbRetry) {
+            WebhookEventRepository webhookEventRepository,
+            IngestProperties properties,
+            @Qualifier("dbRetry") Retry dbRetry) {
         this.webhookEventRepository = webhookEventRepository;
+        this.properties = properties;
         this.dbRetry = dbRetry;
     }
 
     public FeedArrivedResponse accept(FeedArrivedRequest request) {
-        Path absolutePath = Path.of(request.feed().absolutePath()).normalize();
+        Path absolutePath;
+        try {
+            absolutePath =
+                    LandingPathJail.resolveInside(
+                            properties.landingDir(),
+                            Path.of(request.feed().absolutePath()).normalize());
+        } catch (IOException ex) {
+            log.warn(
+                    "Rejected feed webhook eventId={} reason=path_outside_landing absolutePath={} landingDir={}",
+                    request.eventId(),
+                    request.feed().absolutePath(),
+                    properties.landingDir());
+            throw new FeedPathNotAllowedException(
+                    request.eventId(),
+                    Path.of(request.feed().absolutePath()),
+                    properties.landingDir());
+        }
+
         if (!Files.isRegularFile(absolutePath)) {
             log.warn(
                     "Rejected feed webhook eventId={} reason=file_missing absolutePath={}",

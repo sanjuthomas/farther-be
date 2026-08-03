@@ -148,11 +148,12 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
+      INGEST_LANDING_DIR: /farther-feed/landing
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8083/realms/farther
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
     volumes:
-      # Same landing mount as harness so webhook absolute_path is readable here.
-      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
+      # Same landing mount as harness so webhook absolute_path is readable here (:ro — checksum only).
+      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:
@@ -171,9 +172,12 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      # Unique per replica via container hostname (override with STAGER_INSTANCE_ID if needed).
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      STAGER_LANDING_DIR: /farther-feed/landing
       STAGER_STAGING_DIR: /farther-feed/staging
+      STAGER_KAFKA_TOPIC: portfolio
       STAGER_FIXED_DELAY_MS: "2500"
+      STAGER_PUBLISH_FIXED_DELAY_MS: "1000"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
@@ -181,6 +185,8 @@ services:
       - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
     depends_on:
       postgres:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8082/actuator/health >/dev/null"]
@@ -252,8 +258,6 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_TOPIC: portfolio
       KAFKA_CONSUMER_GROUPS: farther-etl
-      CONNECT_URL: http://kafka-connect:8083
-      CONNECTOR_NAME: feed-file-connector
       KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
       KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
       STATIC_DIR: /app/dist/client
@@ -268,8 +272,6 @@ services:
       postgres:
         condition: service_healthy
       kafka:
-        condition: service_healthy
-      kafka-connect:
         condition: service_healthy
       keycloak:
         condition: service_healthy

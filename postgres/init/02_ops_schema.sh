@@ -75,7 +75,7 @@ COMMENT ON COLUMN ops.webhook_event.failed_at IS
 COMMENT ON COLUMN ops.webhook_event.recorded_at IS
   'When ingest-api persisted this row (after checksum match).';
 
--- Coordinates of files staged from an accepted zip (Kafka JDBC source / etl).
+-- Coordinates of files staged from an accepted zip (stager outbox → Kafka → etl).
 CREATE TABLE ops.feed_file (
     id                BIGSERIAL PRIMARY KEY,
     webhook_event_id  BIGINT      NOT NULL,
@@ -85,6 +85,8 @@ CREATE TABLE ops.feed_file (
     client_id         TEXT        NOT NULL,
     absolute_path     TEXT        NOT NULL,
     recorded_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- NULL until stager produces to Kafka (claimed outbox; safe under concurrent BIGSERIAL).
+    published_at      TIMESTAMPTZ,
     CONSTRAINT feed_file_zip_and_name_uq UNIQUE (zip_file_name, file_name),
     CONSTRAINT feed_file_absolute_path_uq UNIQUE (absolute_path)
 );
@@ -92,9 +94,11 @@ CREATE TABLE ops.feed_file (
 CREATE INDEX feed_file_event_id_idx ON ops.feed_file (event_id);
 CREATE INDEX feed_file_client_id_idx ON ops.feed_file (client_id);
 CREATE INDEX feed_file_webhook_event_id_idx ON ops.feed_file (webhook_event_id);
+CREATE INDEX feed_file_unpublished_idx ON ops.feed_file (id) WHERE published_at IS NULL;
 
 COMMENT ON TABLE ops.feed_file IS
-  'One row per unzipped feed file. Distinct on (zip_file_name, file_name) for idempotent retries.';
+  'One row per unzipped feed file. Distinct on (zip_file_name, file_name) for idempotent retries. '
+  'Stager publishes unpublished rows to Kafka (SKIP LOCKED outbox); published_at set after produce.';
 COMMENT ON COLUMN ops.feed_file.zip_file_name IS
   'Zip file name only (e.g. client-portfolio-….zip), not the full landing path.';
 COMMENT ON COLUMN ops.feed_file.file_name IS
@@ -103,6 +107,8 @@ COMMENT ON COLUMN ops.feed_file.client_id IS
   'Derived from the entry base name without extension (e.g. CLT-10001.json → CLT-10001).';
 COMMENT ON COLUMN ops.feed_file.absolute_path IS
   'Absolute path under /farther-feed/staging/{zip_file_name}/…';
+COMMENT ON COLUMN ops.feed_file.published_at IS
+  'When stager produced this row to Kafka; NULL means still in the unpublished outbox.';
 
 -- Poison client JSON / load failures (ETL). Offset is committed only after a successful insert.
 -- Versioned like portfolio entities: repair closes the live row and inserts the next version.

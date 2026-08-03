@@ -26,8 +26,6 @@ export type AppConfig = {
   kafkaTopic: string;
   /** Consumer groups to include in lag (comma-separated env). */
   kafkaConsumerGroups: string[];
-  connectUrl: string;
-  connectorName: string;
   keycloakIssuer: string;
   keycloakJwksUri: string;
   staticDir: string | null;
@@ -55,8 +53,6 @@ export function loadConfig(): AppConfig {
     kafkaBootstrapServers: env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
     kafkaTopic: env("KAFKA_TOPIC", "portfolio"),
     kafkaConsumerGroups: envCsv("KAFKA_CONSUMER_GROUPS", "farther-etl"),
-    connectUrl: env("CONNECT_URL", "http://localhost:8084"),
-    connectorName: env("CONNECTOR_NAME", "feed-file-connector"),
     keycloakIssuer: env("KEYCLOAK_ISSUER", "http://localhost:8083/realms/farther"),
     keycloakJwksUri: env(
       "KEYCLOAK_JWKS_URI",

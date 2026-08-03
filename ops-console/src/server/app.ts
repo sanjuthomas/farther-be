@@ -3,7 +3,6 @@ import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { AppConfig } from "./config.js";
 import { createAuthMiddleware } from "./auth.js";
-import type { ConnectClient } from "./connect.js";
 import type { Db } from "./db.js";
 import type { KafkaMetricsClient } from "./kafka.js";
 import { fetchArrivalSnapshot } from "./metrics/arrival.js";
@@ -20,17 +19,12 @@ import { fetchKafkaSnapshot } from "./metrics/kafka.js";
 import { fetchOverview } from "./metrics/overview.js";
 import { fetchPortfolioSnapshot } from "./metrics/portfolio.js";
 import { fetchStagingSnapshot } from "./metrics/staging.js";
-import {
-  ResubmitIngestError,
-  ResubmitValidationError,
-  resubmitRepairedDlqs,
-} from "./resubmit.js";
+import { ResubmitIngestError, ResubmitValidationError, resubmitRepairedDlqs } from "./resubmit.js";
 
 export type AppDeps = {
   config: AppConfig;
   db: Db;
   portfolioDb: Db;
-  connect: ConnectClient;
   kafka: KafkaMetricsClient;
 };
 
@@ -90,13 +84,7 @@ export function createApp(deps: AppDeps): Hono {
   api.get("/me", (c) => c.json({ user: c.get("user") }));
 
   api.get("/overview", async (c) => {
-    const snap = await fetchOverview(
-      deps.db,
-      deps.portfolioDb,
-      deps.connect,
-      deps.kafka,
-      deps.config,
-    );
+    const snap = await fetchOverview(deps.db, deps.portfolioDb, deps.kafka, deps.config);
     return c.json(snap);
   });
 
@@ -105,15 +93,7 @@ export function createApp(deps: AppDeps): Hono {
   api.get("/staging", async (c) => c.json(await fetchStagingSnapshot(deps.db)));
 
   api.get("/kafka", async (c) =>
-    c.json(
-      await fetchKafkaSnapshot(
-        deps.db,
-        deps.connect,
-        deps.kafka,
-        deps.config.kafkaTopic,
-        deps.config.connectorName,
-      ),
-    ),
+    c.json(await fetchKafkaSnapshot(deps.db, deps.kafka, deps.config.kafkaTopic)),
   );
 
   api.get("/portfolio", async (c) => c.json(await fetchPortfolioSnapshot(deps.portfolioDb)));
@@ -134,14 +114,18 @@ export function createApp(deps: AppDeps): Hono {
     for (const raw of body.dlqIds) {
       const n = typeof raw === "number" ? raw : Number(raw);
       if (!Number.isInteger(n) || n < 1) {
-        return c.json({ error: "invalid_dlq_ids", message: "each dlqId must be a positive integer" }, 400);
+        return c.json(
+          { error: "invalid_dlq_ids", message: "each dlqId must be a positive integer" },
+          400,
+        );
       }
       dlqIds.push(n);
     }
 
     const authHeader = c.req.header("Authorization");
-    const accessToken =
-      authHeader?.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : null;
+    const accessToken = authHeader?.startsWith("Bearer ")
+      ? authHeader.slice("Bearer ".length).trim()
+      : null;
     if (!deps.config.authDisabled && !accessToken) {
       return c.json({ error: "missing_bearer_token" }, 401);
     }

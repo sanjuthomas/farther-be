@@ -163,8 +163,8 @@ describe("fetchStagingSnapshot", () => {
 describe("fetchKafkaSnapshot / overview", () => {
   it("computes publish and consumer lag", async () => {
     const db = dbFromSql((sql) => {
-      if (sql.includes("MAX(id)") && sql.includes("COUNT(*)")) {
-        return { rows: [{ max_id: "20", total: "20" }] };
+      if (sql.includes("unpublished") || (sql.includes("MAX(id)") && sql.includes("COUNT(*)"))) {
+        return { rows: [{ max_id: "20", total: "20", unpublished: "2" }] };
       }
       if (sql.includes("MAX(id)")) {
         return { rows: [{ max_id: "20" }] };
@@ -191,13 +191,6 @@ describe("fetchKafkaSnapshot / overview", () => {
       }
       return { rows: [] };
     });
-    const connect = {
-      fetchStatus: vi.fn(async () => ({
-        connectorState: "RUNNING",
-        taskState: "RUNNING",
-      })),
-      fetchIncrementingOffset: vi.fn(async () => 18),
-    };
     const kafka = {
       fetchPartitionEndOffsets: vi.fn(async () => [
         { partition: 0, endOffset: "5" },
@@ -226,14 +219,9 @@ describe("fetchKafkaSnapshot / overview", () => {
       disconnect: vi.fn(async () => undefined),
     };
 
-    const snap = await fetchKafkaSnapshot(
-      db,
-      connect,
-      kafka,
-      "portfolio",
-      "feed-file-connector",
-    );
+    const snap = await fetchKafkaSnapshot(db, kafka, "portfolio");
     expect(snap.publishLag).toBe(2);
+    expect(snap.unpublishedCount).toBe(2);
     expect(snap.topicMessages).toBe(12);
     expect(snap.consumerLagTotal).toBe(3);
 
@@ -258,19 +246,20 @@ describe("fetchKafkaSnapshot / overview", () => {
       }),
     };
 
-    const overview = await fetchOverview(db, portfolioDb as never, connect, kafka, {
+    const overview = await fetchOverview(db, portfolioDb as never, kafka, {
       port: 8085,
       databaseUrl: "x",
       portfolioDatabaseUrl: "y",
       kafkaBootstrapServers: "kafka:29092",
       kafkaTopic: "portfolio",
       kafkaConsumerGroups: ["farther-etl"],
-      connectUrl: "http://c",
-      connectorName: "feed-file-connector",
       keycloakIssuer: "http://i",
       keycloakJwksUri: "http://j",
       staticDir: null,
       authDisabled: true,
+      feedLandingDir: "/tmp/landing",
+      ingestApiBaseUrl: "http://ingest",
+      resubmitMonitorIntervalMs: 5000,
     });
     expect(overview.kafka.publishLag).toBe(2);
     expect(overview.portfolio.currentClients).toBe(2);

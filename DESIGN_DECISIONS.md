@@ -9,9 +9,9 @@ Companion docs: [AGENTS.md](AGENTS.md) (agent/contributor guide), [assumptions.m
 ## Pipeline at a glance
 
 ```
-landing zip → ingest-api (checksum) → ops.webhook_event
-  → stager ×N (claim / unzip) → staging files + ops.feed_file
-  → Kafka Connect JDBC → topic portfolio (coordinates only)
+landing zip → ingest-api (checksum + landing path jail) → ops.webhook_event
+  → stager ×N (re-verify checksum / unzip) → staging files + ops.feed_file (unpublished)
+  → stager outbox (SKIP LOCKED → Kafka) → topic portfolio (coordinates only)
   → etl ×N → farther.portfolio.* (one client file = one TX)
   → portfolio.v_client_holding → portfolio-ui
 ```
@@ -49,7 +49,7 @@ Ops state lives in **`farther_ops`**. Portfolio user data lives in **`farther`**
 
 1. **Ingest:** persist `ACCEPTED` **before** returning `202`. Caller retries on network failure; unique `absolute_path` / `event_id` make re-POST safe.
 2. **Stager:** claim → unzip to disk → one DB TX (`feed_file` inserts + `PROCESSED`). If DB completion fails after unzip, release back to `ACCEPTED` so another claim can redo (staging dir is replaceable).
-3. **Connect:** JDBC source polls new `feed_file` rows; Kafka is the buffer, not a participant in portfolio TX.
+3. **Publish:** stager claimed outbox (`published_at IS NULL` + `FOR UPDATE SKIP LOCKED`) produces to Kafka; Kafka is the buffer, not a participant in portfolio TX.
 4. **ETL:** load file in one local Postgres TX; on poison, insert `ops.feed_dlq` **then** ack the Kafka offset. Transient failures retry; offset does not advance until success or DLQ.
 
 **Why.** XA across file system + Kafka + two databases is operationally fragile. Explicit stage state machines are easier to reason about, observe, and recover.
@@ -79,9 +79,9 @@ Ops state lives in **`farther_ops`**. Portfolio user data lives in **`farther`**
 **Observable.**
 
 - `ops.webhook_event.status`: `ACCEPTED` → `PROCESSING` → `PROCESSED` | `FAILED` (plus `attempt_count`, `owner`, `claimed_at`, `processed_at`).
-- `ops.feed_file`: one row per staged client JSON (Connect’s incrementing source).
+- `ops.feed_file`: one row per staged client JSON; `published_at` NULL until stager produces to Kafka (claimed outbox).
 - `ops.feed_dlq`: poison / exhausted-unknown with error code, detail, path, Kafka offsets; lifecycle `NEW` → `REPAIRED` → `RESUBMITTED` → `PROCESSED` | `ERRORED` (related new `dlq_id` when resubmit fails again).
-- **Ops console:** arrival, staging, Kafka/JDBC lag, consumer lag for `farther-etl`, and a **DLQ page** (`#/dlq`) for live poison cases (inspect / repair / select / resubmit via landing zip + webhook; monitor advances status).
+- **Ops console:** arrival, staging, Kafka publish/consumer lag, and a **DLQ page** (`#/dlq`) for live poison cases (inspect / repair / select / resubmit via landing zip + webhook; monitor advances status).
 - Harness eval SSE logs for integration/DLQ runs.
 
 **Retryable.**
@@ -253,11 +253,11 @@ Ops state lives in **`farther_ops`**. Portfolio user data lives in **`farther`**
 ### Cash is a holding, not account columns
 Cash is modeled as `ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`. It participates in `total_value` checks and the holding snapshot/versioning rules, and appears in `v_client_holding`. Avoids a second balance channel that can drift from the book.
 
-### Integrity before accept
-Checksum (and file readability) are verified **before** any `ops.webhook_event` insert. Garbage never enters the pipeline as `ACCEPTED`.
+### Integrity before accept (and again before stage)
+Checksum and landing-path jail are verified **before** any `ops.webhook_event` insert. Stager re-jails the path and re-verifies the stored SHA-256 before unzip (closes TOCTOU on a RW landing mount). Garbage never enters the pipeline as `ACCEPTED`; tampered zips fail staging attempts.
 
 ### Coordinates on the bus, payload on disk
-Kafka messages carry **file coordinates** (`absolute_path`, `client_id`, …), not the full portfolio JSON. Connect stays thin; ETL reads staging (mount **read-only** for etl). Large payloads do not bloat the topic.
+Kafka messages carry **file coordinates** (`absolute_path`, `client_id`, …), not the full portfolio JSON. Stager’s claimed outbox publishes them; ETL reads staging (mount **read-only** for etl). Large payloads do not bloat the topic.
 
 ### Auth split by concern
 UIs: Authorization Code + PKCE. `ingest-api`: JWT resource server + realm role `admin`. Same IdP (Keycloak), different client shapes—least privilege for automation vs browsers.

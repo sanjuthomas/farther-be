@@ -19,7 +19,8 @@ public class FeedWebhookExceptionHandler {
     @ExceptionHandler({
         FeedFileNotFoundException.class,
         FeedFileReadException.class,
-        DuplicateFeedPathException.class
+        DuplicateFeedPathException.class,
+        FeedPathNotAllowedException.class
     })
     ResponseEntity<FeedArrivedResponse> handleInvalidInput(FeedVerificationException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)

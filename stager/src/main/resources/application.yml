@@ -8,17 +8,29 @@ spring:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/farther_ops}
     username: ${SPRING_DATASOURCE_USERNAME:farther}
     password: ${SPRING_DATASOURCE_PASSWORD:farther}
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
   task:
     scheduling:
       pool:
-        # Poller + stale-claim sweeper must not share a single thread (hung unzip would block reclaim).
-        size: 2
+        # Poller + publisher + stale-claim sweeper must not share a single thread.
+        size: 3
 
 stager:
   # Prefer explicit STAGER_INSTANCE_ID; otherwise Docker hostname (unique per replica).
   instance-id: ${STAGER_INSTANCE_ID:${HOSTNAME:stager-1}}
+  landing-dir: ${STAGER_LANDING_DIR:/farther-feed/landing}
   staging-dir: ${STAGER_STAGING_DIR:/farther-feed/staging}
+  kafka-topic: ${STAGER_KAFKA_TOPIC:portfolio}
   fixed-delay-ms: ${STAGER_FIXED_DELAY_MS:2500}
+  publish-fixed-delay-ms: ${STAGER_PUBLISH_FIXED_DELAY_MS:1000}
+  publish-batch-size: ${STAGER_PUBLISH_BATCH_SIZE:100}
   max-unzip-attempts: ${STAGER_MAX_UNZIP_ATTEMPTS:3}
   # PROCESSING claims older than this are returned to ACCEPTED (no attempt_count bump).
   claim-lease-ms: ${STAGER_CLAIM_LEASE_MS:300000}

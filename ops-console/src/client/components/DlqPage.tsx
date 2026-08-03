@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  DlqDetailSnapshot,
-  DlqEntry,
-  DlqListSnapshot,
-  DlqStatus,
-} from "../../shared/types";
+import type { DlqDetailSnapshot, DlqEntry, DlqListSnapshot, DlqStatus } from "../../shared/types";
 import { fetchDlqDetail, fetchDlqList, resubmitDlqs, saveDlqPayload } from "../api";
 import type { PublicConfig, Tokens } from "../auth";
 import { ensureFreshTokens } from "../auth";
@@ -151,9 +146,7 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
   // Drop selections that are no longer live REPAIRED (status change, gone from list).
   useEffect(() => {
     const liveRepaired = new Set(
-      (snap?.entries ?? [])
-        .filter((e) => e.status === "REPAIRED")
-        .map((e) => e.dlqId),
+      (snap?.entries ?? []).filter((e) => e.status === "REPAIRED").map((e) => e.dlqId),
     );
     setSelected((prev) => {
       let changed = false;
@@ -185,8 +178,7 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
     [entries],
   );
 
-  const allRepairedSelected =
-    repairedIds.length > 0 && repairedIds.every((id) => selected.has(id));
+  const allRepairedSelected = repairedIds.length > 0 && repairedIds.every((id) => selected.has(id));
   const someRepairedSelected = repairedIds.some((id) => selected.has(id));
 
   const toggleOne = useCallback((dlqId: number, checked: boolean) => {
@@ -269,7 +261,11 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
         <>
           <div className="stats">
             <Stat label="Live cases" value={snap.total} tone={snap.total > 0 ? "bad" : "ok"} />
-            <Stat label="NEW" value={snap.byStatus.NEW} tone={snap.byStatus.NEW > 0 ? "bad" : "ok"} />
+            <Stat
+              label="NEW"
+              value={snap.byStatus.NEW}
+              tone={snap.byStatus.NEW > 0 ? "bad" : "ok"}
+            />
             <Stat
               label="REPAIRED"
               value={snap.byStatus.REPAIRED}
@@ -296,11 +292,7 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
               </span>
               {selected.size > 0 && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => void onResubmit()}
-                    disabled={resubmitting}
-                  >
+                  <button type="button" onClick={() => void onResubmit()} disabled={resubmitting}>
                     {resubmitting ? "Resubmitting…" : "Resubmit selected"}
                   </button>
                   <button type="button" className="ghost" onClick={() => setSelected(new Set())}>
@@ -350,10 +342,7 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
                   entries.map((row) => {
                     const selectable = row.status === "REPAIRED";
                     return (
-                      <tr
-                        key={row.dlqId}
-                        className={selectable ? "dlq-row-repaired" : undefined}
-                      >
+                      <tr key={row.dlqId} className={selectable ? "dlq-row-repaired" : undefined}>
                         <td className="dlq-check-col">
                           {selectable ? (
                             <input
@@ -478,8 +467,8 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
                 relatedDlqId={entry.relatedDlqId}
                 onOpenRelated={onOpenEntry}
               />{" "}
-              · {entry.errorCode} · live v{entry.versionNumber} · {entry.clientId ?? "no client_id"} ·{" "}
-              {entry.fileName ?? "—"}
+              · {entry.errorCode} · live v{entry.versionNumber} · {entry.clientId ?? "no client_id"}{" "}
+              · {entry.fileName ?? "—"}
             </p>
           )}
         </div>

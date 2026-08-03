@@ -12,6 +12,7 @@ spring:
           issuer-uri: http://localhost:8083/realms/farther
 
 ingest:
+  landing-dir: ${INGEST_LANDING_DIR:/tmp}
   db-retry:
     max-attempts: 3
     initial-interval-ms: 1

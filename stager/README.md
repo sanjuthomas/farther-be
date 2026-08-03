@@ -1,6 +1,6 @@
 # stager
 
-Spring Boot **4.1.0** worker that claims `ACCEPTED` webhooks, unzips feeds, and records `ops.feed_file` coordinates.
+Spring Boot **4.1.0** worker that claims `ACCEPTED` webhooks, unzips feeds, records `ops.feed_file` coordinates, and **publishes** unpublished rows to Kafka.
 
 | | |
 |---|---|
@@ -13,13 +13,15 @@ Spring Boot **4.1.0** worker that claims `ACCEPTED` webhooks, unzips feeds, and 
 
 1. Poll `ops.webhook_event` where `status = ACCEPTED`
 2. Claim one row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`)
-3. Unzip to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir)
-4. In one TX: insert `ops.feed_file` rows + mark `PROCESSED`
-5. Unzip failures: increment `attempt_count`; after **3** → terminal `FAILED`
-6. DB completion failures: Resilience4j retry; on exhaustion release to `ACCEPTED` (does not burn unzip attempts)
-7. Stale-claim sweeper (every **5 min**): `PROCESSING` rows with `claimed_at` older than **5 min** → `ACCEPTED` (clears owner; does not bump `attempt_count`)
+3. Jail `absolute_path` under landing root; re-verify stored SHA-256
+4. Unzip to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir)
+5. In one TX: insert `ops.feed_file` rows (`published_at` NULL) + mark `PROCESSED`
+6. Publisher (separate tick): lock unpublished `feed_file` (`SKIP LOCKED`) → produce to `portfolio` → set `published_at`
+7. Unzip/checksum failures: increment `attempt_count`; after **3** → terminal `FAILED`
+8. DB completion failures: Resilience4j retry; on exhaustion release to `ACCEPTED` (does not burn unzip attempts)
+9. Stale-claim sweeper (every **5 min**): `PROCESSING` rows with `claimed_at` older than **5 min** → `ACCEPTED`
 
-Instance id: `STAGER_INSTANCE_ID` or container hostname. Bind mounts: landing (ro) + staging (rw). Scheduling pool size **2** so the sweeper is not blocked by a hung poll tick.
+Instance id: `STAGER_INSTANCE_ID` or container hostname. Bind mounts: landing (ro) + staging (rw). Scheduling pool size **3** (poller + publisher + sweeper).
 
 ## Local tests
 
@@ -28,5 +30,3 @@ cd stager
 mvn verify
 mvn org.pitest:pitest-maven:mutationCoverage
 ```
-
-CI: [`.github/workflows/stager.yml`](../.github/workflows/stager.yml).

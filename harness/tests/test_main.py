@@ -123,11 +123,8 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
     respx.get("http://localhost:8095/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
-    respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
-        return_value=httpx.Response(
-            200,
-            json={"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]},
-        )
+    respx.get("http://kafka-connect:8083/connectors").mock(
+        return_value=httpx.Response(200, json=[])
     )
     response = client.get("/api/dependencies/health")
     assert response.status_code == 200

@@ -7,10 +7,6 @@ function emptyDeps(overrides: Record<string, unknown> = {}) {
     config: testConfig(),
     db: { query: vi.fn() } as never,
     portfolioDb: { query: vi.fn() } as never,
-    connect: {
-      fetchStatus: vi.fn(),
-      fetchIncrementingOffset: vi.fn(),
-    },
     kafka: {
       fetchPartitionEndOffsets: vi.fn(),
       fetchConsumerGroupLags: vi.fn(),
@@ -59,6 +55,9 @@ describe("createApp", () => {
       if (sql.includes("FROM ops.webhook_event")) {
         return { rows: [] };
       }
+      if (sql.includes("MAX(id)") && sql.includes("unpublished")) {
+        return { rows: [{ max_id: "12", total: "12", unpublished: "0" }] };
+      }
       if (sql.includes("MAX(id)")) {
         return { rows: [{ max_id: "12" }] };
       }
@@ -105,13 +104,6 @@ describe("createApp", () => {
       }
       return { rows: [] };
     });
-    const connect = {
-      fetchStatus: vi.fn(async () => ({
-        connectorState: "RUNNING",
-        taskState: "RUNNING",
-      })),
-      fetchIncrementingOffset: vi.fn(async () => 12),
-    };
     const kafka = {
       fetchPartitionEndOffsets: vi.fn(async () => overview.kafka.partitionEndOffsets),
       fetchConsumerGroupLags: vi.fn(async () => []),
@@ -123,7 +115,6 @@ describe("createApp", () => {
         config: testConfig({ authDisabled: true }),
         db: { query: opsQuery } as never,
         portfolioDb: { query: portfolioQuery } as never,
-        connect,
         kafka,
       }),
     );

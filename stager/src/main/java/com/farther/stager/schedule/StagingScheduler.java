@@ -1,12 +1,15 @@
 package com.farther.stager.schedule;
 
+import com.farther.stager.checksum.ZipChecksumVerifier;
 import com.farther.stager.claim.ClaimedWebhookEvent;
 import com.farther.stager.claim.WebhookEventClaimRepository;
 import com.farther.stager.config.StagerProperties;
+import com.farther.stager.path.LandingPathJail;
 import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.ZipUnpacker;
 import io.github.resilience4j.retry.Retry;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +26,7 @@ public class StagingScheduler {
     private final WebhookEventClaimRepository claimRepository;
     private final StagingCompletionService completionService;
     private final ZipUnpacker zipUnpacker;
+    private final ZipChecksumVerifier checksumVerifier;
     private final StagerProperties properties;
     private final Retry dbRetry;
 
@@ -30,11 +34,13 @@ public class StagingScheduler {
             WebhookEventClaimRepository claimRepository,
             StagingCompletionService completionService,
             ZipUnpacker zipUnpacker,
+            ZipChecksumVerifier checksumVerifier,
             StagerProperties properties,
             @Qualifier("dbRetry") Retry dbRetry) {
         this.claimRepository = claimRepository;
         this.completionService = completionService;
         this.zipUnpacker = zipUnpacker;
+        this.checksumVerifier = checksumVerifier;
         this.properties = properties;
         this.dbRetry = dbRetry;
     }
@@ -58,9 +64,20 @@ public class StagingScheduler {
                     event.absolutePath(),
                     event.attemptCount());
 
+            Path zipPath;
+            try {
+                zipPath =
+                        LandingPathJail.resolveInside(
+                                properties.landingDir(), event.absolutePath());
+                checksumVerifier.verify(zipPath, event.checksum(), event.checksumAlgorithm());
+            } catch (IOException ex) {
+                handleUnzipFailure(event, ex);
+                return;
+            }
+
             StagingResult result;
             try {
-                result = zipUnpacker.unpack(event.absolutePath(), properties.stagingDir());
+                result = zipUnpacker.unpack(zipPath, properties.stagingDir());
             } catch (IOException ex) {
                 handleUnzipFailure(event, ex);
                 return;

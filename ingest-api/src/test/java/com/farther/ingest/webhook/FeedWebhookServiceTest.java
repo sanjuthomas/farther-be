@@ -44,14 +44,21 @@ class FeedWebhookServiceTest {
                                     DataIntegrityViolationException.class,
                                     EmptyResultDataAccessException.class)
                             .build());
-    private final FeedWebhookService service =
-            new FeedWebhookService(webhookEventRepository, dbRetry);
+    private FeedWebhookService service;
 
     @TempDir Path tempDir;
 
     @BeforeEach
     void resetMocks() {
         Mockito.reset(webhookEventRepository);
+        service =
+                new FeedWebhookService(
+                        webhookEventRepository,
+                        new com.farther.ingest.config.IngestProperties(
+                                tempDir,
+                                new com.farther.ingest.config.IngestProperties.DbRetry(
+                                        3, 1L, 2.0, 0.0)),
+                        dbRetry);
     }
 
     @Test
@@ -67,6 +74,24 @@ class FeedWebhookServiceTest {
         assertThat(response.status()).isEqualTo("accepted");
         assertThat(response.message()).isNull();
         verify(webhookEventRepository).saveAccepted(request);
+    }
+
+    @Test
+    void acceptDoesNotPersistWhenPathOutsideLanding() throws Exception {
+        Path outside = Files.createTempFile("outside-landing-", ".zip");
+        try {
+            Files.writeString(outside, "portfolio-bytes");
+            String checksum = sha256(Files.readAllBytes(outside));
+
+            assertThatThrownBy(
+                            () -> service.accept(request(outside.toString(), checksum, "SHA-256")))
+                    .isInstanceOf(FeedPathNotAllowedException.class)
+                    .hasMessageContaining("landing root");
+
+            verifyNoInteractions(webhookEventRepository);
+        } finally {
+            Files.deleteIfExists(outside);
+        }
     }
 
     @Test

@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
-# Registers the JDBC Source connector for ops.feed_file → topic portfolio.
-# Deletes and recreates if the connector already exists so config updates apply.
+# Retires the JDBC Source connector. Stager publishes ops.feed_file → topic portfolio
+# via a claimed outbox (published_at + SKIP LOCKED). Keeping Connect around is optional
+# for local tooling; this init job only ensures the old connector is gone.
 set -eu
 
 CONNECT_URL="${CONNECT_URL:-http://kafka-connect:8083}"
-CONNECTOR_FILE="${CONNECTOR_FILE:-/connectors/feed-file.json}"
 CONNECTOR_NAME="feed-file-connector"
 
 echo "Waiting for Kafka Connect at ${CONNECT_URL} ..."
@@ -19,19 +19,12 @@ until curl -sf "${CONNECT_URL}/connectors" >/dev/null; do
 done
 
 if curl -sf "${CONNECT_URL}/connectors/${CONNECTOR_NAME}" >/dev/null; then
-  echo "Deleting existing connector ${CONNECTOR_NAME} ..."
+  echo "Deleting retired connector ${CONNECTOR_NAME} (stager outbox is the publisher) ..."
   curl -sf -X DELETE "${CONNECT_URL}/connectors/${CONNECTOR_NAME}" >/dev/null
-  sleep 2
+  sleep 1
+  echo "Deleted."
+else
+  echo "Connector ${CONNECTOR_NAME} not present (ok — stager outbox publishes)."
 fi
 
-echo "Creating connector ${CONNECTOR_NAME} ..."
-curl -sf -X POST \
-  -H "Content-Type: application/json" \
-  --data @"${CONNECTOR_FILE}" \
-  "${CONNECT_URL}/connectors"
-echo
-
-echo "Connector status:"
-curl -s "${CONNECT_URL}/connectors/${CONNECTOR_NAME}/status" || true
-echo
 echo "Done."

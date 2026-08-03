@@ -69,11 +69,9 @@ async function tick(opsDb: Db, portfolioDb: Db): Promise<void> {
   }
 }
 
-export function startResubmitMonitor(opts: {
-  opsDb: Db;
-  portfolioDb: Db;
-  intervalMs: number;
-}): { stop: () => void } {
+export function startResubmitMonitor(opts: { opsDb: Db; portfolioDb: Db; intervalMs: number }): {
+  stop: () => void;
+} {
   let stopped = false;
   const run = async () => {
     if (stopped) return;

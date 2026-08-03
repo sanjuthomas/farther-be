@@ -18,10 +18,7 @@ import { StagingPanel } from "./components/StagingPanel";
 
 const REFRESH_MS = 2000;
 
-type Route =
-  | { page: "overview" }
-  | { page: "dlq" }
-  | { page: "dlq-detail"; dlqId: number };
+type Route = { page: "overview" } | { page: "dlq" } | { page: "dlq-detail"; dlqId: number };
 
 function parseHash(): Route {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -155,7 +152,9 @@ export function App() {
           <p className="meta">
             {onOverview
               ? `Arrival · Staging · Kafka · Portfolio${
-                  overview ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}` : ""
+                  overview
+                    ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}`
+                    : ""
                 }`
               : "Dead-letter queue · repair payload versions"}
           </p>

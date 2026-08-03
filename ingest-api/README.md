@@ -1,6 +1,6 @@
 # ingest-api
 
-Spring Boot **4.1.0** webhook receiver. Verifies the feed zip checksum, then persists an `ACCEPTED` row to **`farther_ops`**.
+Spring Boot **4.1.0** webhook receiver. Confines `absolute_path` to the landing root, verifies the feed zip checksum, then persists an `ACCEPTED` row to **`farther_ops`**.
 
 | | |
 |---|---|
@@ -22,10 +22,13 @@ Body includes `event_id`, `feed.absolute_path`, `feed.checksum`, `feed.checksum_
 | Outcome | HTTP | Notes |
 |---|---|---|
 | Checksum match + persist | `202` | `status=accepted` |
+| Path outside landing root | `400` | rejected; no DB write |
 | Checksum mismatch | `422` | rejected; no DB write |
 | Missing / unreadable file | `400` | rejected |
 | Duplicate `absolute_path` | `400` | already registered |
 | Unsupported algorithm | `400` | lists accepted values |
+
+Landing dir: `INGEST_LANDING_DIR` (default `/farther-feed/landing`). Compose mounts landing **read-only**.
 
 DB writes use Resilience4j retry (same defaults as stager/etl). Integrity violations (duplicates) are not retried.
 

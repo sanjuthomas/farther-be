@@ -5,7 +5,6 @@ import { Stat } from "./Stat";
 type Props = { data: KafkaSnapshot };
 
 export function KafkaPanel({ data }: Props) {
-  const connectorOk = data.connectorState === "RUNNING" && data.taskState === "RUNNING";
   const publishTone = toneForLag(data.publishLag);
 
   return (
@@ -19,12 +18,8 @@ export function KafkaPanel({ data }: Props) {
           tone={toneForLag(data.consumerLagTotal)}
         />
         <Stat label="Topic messages" value={data.topicMessages} />
-        <Stat
-          label="Connector"
-          value={data.connectorState ?? "—"}
-          tone={connectorOk ? "ok" : "bad"}
-        />
-        <Stat label="JDBC offset" value={data.jdbcIncrementingOffset ?? "—"} />
+        <Stat label="Unpublished" value={data.unpublishedCount} tone={publishTone} />
+        <Stat label="feed_file rows" value={data.feedFileTotal} />
         <Stat label="Max feed_file id" value={data.maxFeedFileId} />
       </div>
       <div className="table-wrap">
@@ -64,9 +59,10 @@ export function KafkaPanel({ data }: Props) {
         )}
       </div>
       <p className="meta">
-        Publish lag ≈ unpublished feed_file rows (min of JDBC offset lag and feed_file − topic
-        messages — Connect commits offsets after produce). Consumer lag appears when an ETL group
-        commits on <span className="mono">{data.topic}</span>.
+        Publish lag = unpublished <span className="mono">ops.feed_file</span> rows (
+        <span className="mono">published_at IS NULL</span>). Stager replicas claim them with{" "}
+        <span className="mono">SKIP LOCKED</span> and produce to{" "}
+        <span className="mono">{data.topic}</span>. Consumer lag appears when an ETL group commits.
       </p>
     </section>
   );

@@ -167,25 +167,19 @@ def test_first_kafka_broker() -> None:
 
 @respx.mock
 async def test_check_kafka_connect_up() -> None:
-    respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
-        return_value=httpx.Response(
-            200,
-            json={"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]},
-        )
+    respx.get("http://kafka-connect:8083/connectors").mock(
+        return_value=httpx.Response(200, json=[])
     )
     result = await check_kafka_connect(_settings())
     assert result.status == "up"
     assert result.name == "kafka-connect"
-    assert "RUNNING" in result.detail
+    assert "worker up" in result.detail
 
 
 @respx.mock
 async def test_check_kafka_connect_down_when_failed() -> None:
-    respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
-        return_value=httpx.Response(
-            200,
-            json={"connector": {"state": "FAILED"}, "tasks": [{"state": "FAILED"}]},
-        )
+    respx.get("http://kafka-connect:8083/connectors").mock(
+        return_value=httpx.Response(503, text="unavailable")
     )
     result = await check_kafka_connect(_settings())
     assert result.status == "down"
@@ -262,11 +256,8 @@ async def test_check_dependencies_degraded(monkeypatch) -> None:
     respx.get("http://localhost:8095/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
-    respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
-        return_value=httpx.Response(
-            200,
-            json={"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]},
-        )
+    respx.get("http://kafka-connect:8083/connectors").mock(
+        return_value=httpx.Response(200, json=[])
     )
     payload = await check_dependencies(_settings())
     assert payload["status"] == "degraded"

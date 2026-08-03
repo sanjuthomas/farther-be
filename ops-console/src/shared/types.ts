@@ -71,12 +71,11 @@ export type ConsumerGroupLag = {
 
 export type KafkaSnapshot = {
   topic: string;
-  connectorName: string;
-  connectorState: string | null;
-  taskState: string | null;
   maxFeedFileId: number;
-  jdbcIncrementingOffset: number | null;
-  /** Approx unpublished feed_file rows (see computePublishLag). */
+  feedFileTotal: number;
+  /** Rows in ops.feed_file with published_at IS NULL. */
+  unpublishedCount: number;
+  /** Same as unpublishedCount — honest outbox backlog. */
   publishLag: number;
   partitionEndOffsets: PartitionOffset[];
   topicMessages: number;

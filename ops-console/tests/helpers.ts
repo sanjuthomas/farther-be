@@ -9,8 +9,6 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     kafkaBootstrapServers: "kafka:29092",
     kafkaTopic: "portfolio",
     kafkaConsumerGroups: ["farther-etl"],
-    connectUrl: "http://kafka-connect:8083",
-    connectorName: "feed-file-connector",
     keycloakIssuer: "http://localhost:8083/realms/farther",
     keycloakJwksUri: "http://localhost:8083/realms/farther/protocol/openid-connect/certs",
     staticDir: null,
@@ -68,11 +66,9 @@ export function sampleOverview(): OverviewSnapshot {
     },
     kafka: {
       topic: "portfolio",
-      connectorName: "feed-file-connector",
-      connectorState: "RUNNING",
-      taskState: "RUNNING",
       maxFeedFileId: 12,
-      jdbcIncrementingOffset: 12,
+      feedFileTotal: 12,
+      unpublishedCount: 0,
       publishLag: 0,
       partitionEndOffsets: [
         { partition: 0, endOffset: "4" },

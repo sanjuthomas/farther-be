@@ -2788,7 +2788,6 @@ def cases_for_section(section: str) -> list[EvalCase]:
     return [case for case in GOLDEN_CASES if case.section == section]
 
 
-
 def all_labels(*, section: str | None = None) -> list[str]:
     """Stable sorted unique labels across golden cases (optionally one section)."""
     cases = GOLDEN_CASES if section is None else cases_for_section(section)
@@ -2804,35 +2803,51 @@ GOLDEN_CASES: list[EvalCase] = [
         name="Checksum match accepts feed",
         description="Valid zip + matching SHA-256 must return 202 accepted.",
         run=_checksum_match,
-        labels=("ingest", "checksum",),
+        labels=(
+            "ingest",
+            "checksum",
+        ),
     ),
     EvalCase(
         case_id="checksum_mismatch",
         name="Checksum mismatch rejects feed",
         description="Valid zip + incorrect SHA-256 must return 422 rejected.",
         run=_checksum_mismatch,
-        labels=("ingest", "checksum",),
+        labels=(
+            "ingest",
+            "checksum",
+        ),
     ),
     EvalCase(
         case_id="file_missing",
         name="Missing file rejects feed",
         description="Webhook for a non-existent absolute_path must return 400 rejected.",
         run=_file_missing,
-        labels=("ingest", "validation",),
+        labels=(
+            "ingest",
+            "validation",
+        ),
     ),
     EvalCase(
         case_id="unsupported_checksum_algorithm",
         name="Unsupported checksum algorithm rejects feed",
         description="Unknown checksum_algorithm (e.g. MD5) must return 400 with accepted values.",
         run=_unsupported_checksum_algorithm,
-        labels=("ingest", "checksum", "validation",),
+        labels=(
+            "ingest",
+            "checksum",
+            "validation",
+        ),
     ),
     EvalCase(
         case_id="blank_event_id",
         name="Blank event_id rejects feed",
         description="Webhook with empty event_id must return 400 rejected.",
         run=_blank_event_id,
-        labels=("ingest", "validation",),
+        labels=(
+            "ingest",
+            "validation",
+        ),
     ),
     EvalCase(
         case_id="duplicate_absolute_path",
@@ -2842,7 +2857,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "400 rejected (unique constraint mapped to invalid input)."
         ),
         run=_duplicate_absolute_path,
-        labels=("ingest", "idempotency",),
+        labels=(
+            "ingest",
+            "idempotency",
+        ),
     ),
     EvalCase(
         case_id="poison_pill_zip",
@@ -2852,7 +2870,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "unzip 3 times and marks the webhook FAILED (no feed_file rows, no DLQ)."
         ),
         run=_poison_pill_zip,
-        labels=("stager", "security",),
+        labels=(
+            "stager",
+            "security",
+        ),
     ),
     EvalCase(
         case_id="stager_e2e",
@@ -2862,7 +2883,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "the webhook is PROCESSED and feed_file rows exist."
         ),
         run=_stager_e2e,
-        labels=("stager", "pipeline",),
+        labels=(
+            "stager",
+            "pipeline",
+        ),
     ),
     EvalCase(
         case_id="pipeline_e2e",
@@ -2874,7 +2898,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "and total E2E duration."
         ),
         run=_pipeline_e2e,
-        labels=("pipeline", "portfolio", "e2e",),
+        labels=(
+            "pipeline",
+            "portfolio",
+            "e2e",
+        ),
     ),
     EvalCase(
         case_id="multi_client_pipeline",
@@ -2884,7 +2912,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "feed_file rows for all entries, then poll portfolio.* for the run."
         ),
         run=_multi_client_pipeline,
-        labels=("pipeline", "portfolio", "multi-client",),
+        labels=(
+            "pipeline",
+            "portfolio",
+            "multi-client",
+        ),
     ),
     EvalCase(
         case_id="entity_version_bump",
@@ -2895,7 +2927,12 @@ GOLDEN_CASES: list[EvalCase] = [
             "prior, while unchanged advisor/client/security stay at version 1."
         ),
         run=_entity_version_bump,
-        labels=("versioning", "portfolio", "accounts", "holdings",),
+        labels=(
+            "versioning",
+            "portfolio",
+            "accounts",
+            "holdings",
+        ),
     ),
     EvalCase(
         case_id="holding_snapshot",
@@ -2906,7 +2943,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "re-add A,B. Assert current CUSIP set and holding versions each step."
         ),
         run=_holding_snapshot,
-        labels=("holdings", "versioning", "snapshot",),
+        labels=(
+            "holdings",
+            "versioning",
+            "snapshot",
+        ),
     ),
     EvalCase(
         case_id="holding_alternating",
@@ -2916,7 +2957,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "re-opened) → day4 A,B (A re-opened). Covers swap + dual re-add."
         ),
         run=_holding_alternating,
-        labels=("holdings", "versioning", "snapshot",),
+        labels=(
+            "holdings",
+            "versioning",
+            "snapshot",
+        ),
     ),
     EvalCase(
         case_id="client_profile_change",
@@ -2927,7 +2972,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "version_number is at least 2."
         ),
         run=_client_profile_change,
-        labels=("clients", "versioning",),
+        labels=(
+            "clients",
+            "versioning",
+        ),
     ),
     EvalCase(
         case_id="client_advisor_change",
@@ -2937,7 +2985,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "new advisor and both advisors keep a current row (deferred RI)."
         ),
         run=_client_advisor_change,
-        labels=("clients", "advisors", "versioning",),
+        labels=(
+            "clients",
+            "advisors",
+            "versioning",
+        ),
     ),
     EvalCase(
         case_id="view_snapshot_matches_feed",
@@ -2947,7 +2999,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "three rows with matching CUSIPs and quantities for that as_of_date."
         ),
         run=_view_snapshot_matches_feed,
-        labels=("view", "holdings", "snapshot",),
+        labels=(
+            "view",
+            "holdings",
+            "snapshot",
+        ),
     ),
     EvalCase(
         case_id="view_no_cross_feed_security_blowup",
@@ -2958,7 +3014,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "(regression for overlap-join cartesian blowup)."
         ),
         run=_view_no_cross_feed_security_blowup,
-        labels=("view", "securities", "isolation",),
+        labels=(
+            "view",
+            "securities",
+            "isolation",
+        ),
     ),
     EvalCase(
         case_id="view_as_of_date_isolation",
@@ -2968,7 +3028,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "and day1 stays AB after day2 loads."
         ),
         run=_view_as_of_date_isolation,
-        labels=("view", "holdings", "as-of",),
+        labels=(
+            "view",
+            "holdings",
+            "as-of",
+        ),
     ),
     EvalCase(
         case_id="view_multi_account_grouping",
@@ -2978,7 +3042,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "account_id with matching per-account cash holding (asset_class=CASH)."
         ),
         run=_view_multi_account_grouping,
-        labels=("view", "accounts", "multi-account",),
+        labels=(
+            "view",
+            "accounts",
+            "multi-account",
+        ),
     ),
     EvalCase(
         case_id="view_after_sell_and_readd",
@@ -2988,7 +3056,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "prior days remain stable."
         ),
         run=_view_after_sell_and_readd,
-        labels=("view", "holdings", "as-of",),
+        labels=(
+            "view",
+            "holdings",
+            "as-of",
+        ),
     ),
     EvalCase(
         case_id="view_empty_holdings_day",
@@ -2998,7 +3070,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "cash-only view rows while the prior day still shows A,B + cash."
         ),
         run=_view_empty_holdings_day,
-        labels=("view", "holdings", "cash",),
+        labels=(
+            "view",
+            "holdings",
+            "cash",
+        ),
     ),
     EvalCase(
         case_id="account_status_lifecycle",
@@ -3008,7 +3084,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "CLOSED with empty book clears current holdings. DB enum enforced."
         ),
         run=_account_status_lifecycle,
-        labels=("accounts", "status", "holdings",),
+        labels=(
+            "accounts",
+            "status",
+            "holdings",
+        ),
     ),
     EvalCase(
         case_id="account_status_aliases",
@@ -3018,7 +3098,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "as canonical enum values; soft aliases keep holdings; Closed clears."
         ),
         run=_account_status_aliases,
-        labels=("accounts", "status", "normalization",),
+        labels=(
+            "accounts",
+            "status",
+            "normalization",
+        ),
     ),
     EvalCase(
         case_id="account_balances_update",
@@ -3028,7 +3112,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "current row matches and a closed prior version exists."
         ),
         run=_account_balances_update,
-        labels=("accounts", "balances", "versioning",),
+        labels=(
+            "accounts",
+            "balances",
+            "versioning",
+        ),
     ),
     EvalCase(
         case_id="security_cusip_identity",
@@ -3038,7 +3126,11 @@ GOLDEN_CASES: list[EvalCase] = [
             "closes and a new holding opens on the new security."
         ),
         run=_security_cusip_ticker_identity,
-        labels=("securities", "holdings", "identity",),
+        labels=(
+            "securities",
+            "holdings",
+            "identity",
+        ),
     ),
     EvalCase(
         case_id="holding_cross_account_isolation",
@@ -3047,7 +3139,12 @@ GOLDEN_CASES: list[EvalCase] = [
             "ACC-0 and ACC-1 both hold CUSIP X; sell from ACC-0 only; ACC-1 holding stays current."
         ),
         run=_holding_cross_account_isolation,
-        labels=("holdings", "accounts", "isolation", "multi-account",),
+        labels=(
+            "holdings",
+            "accounts",
+            "isolation",
+            "multi-account",
+        ),
     ),
     EvalCase(
         case_id="duplicate_holding_cusip_in_account",
@@ -3057,7 +3154,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "via same-feed collapse (single insert, no version bump)."
         ),
         run=_duplicate_holding_cusip_in_account,
-        labels=("holdings", "dedup",),
+        labels=(
+            "holdings",
+            "dedup",
+        ),
     ),
     EvalCase(
         case_id="at_most_one_current_row",
@@ -3067,7 +3167,10 @@ GOLDEN_CASES: list[EvalCase] = [
             "each business key still has exactly one current row."
         ),
         run=_at_most_one_current_row,
-        labels=("versioning", "integrity",),
+        labels=(
+            "versioning",
+            "integrity",
+        ),
     ),
     # --- DLQ section (expect ops.feed_dlq; no successful portfolio write for poison payload) ---
     EvalCase(
@@ -3079,7 +3182,12 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_partial_account_feed_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "snapshot", "integrity",),
+        labels=(
+            "dlq",
+            "accounts",
+            "snapshot",
+            "integrity",
+        ),
     ),
     EvalCase(
         case_id="malformed_json_no_partial_write",
@@ -3090,7 +3198,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_malformed_json_no_partial_write,
         section="dlq",
-        labels=("dlq", "validation", "integrity",),
+        labels=(
+            "dlq",
+            "validation",
+            "integrity",
+        ),
     ),
     EvalCase(
         case_id="total_value_rejected",
@@ -3101,7 +3213,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_total_value_rejected,
         section="dlq",
-        labels=("dlq", "validation", "balances",),
+        labels=(
+            "dlq",
+            "validation",
+            "balances",
+        ),
     ),
     EvalCase(
         case_id="closed_with_holdings_dlq",
@@ -3112,7 +3228,12 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_closed_with_holdings_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "status", "holdings",),
+        labels=(
+            "dlq",
+            "accounts",
+            "status",
+            "holdings",
+        ),
     ),
     EvalCase(
         case_id="unknown_account_status_dlq",
@@ -3123,7 +3244,12 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_unknown_account_status_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "status", "validation",),
+        labels=(
+            "dlq",
+            "accounts",
+            "status",
+            "validation",
+        ),
     ),
     EvalCase(
         case_id="account_opened_date_immutable_dlq",
@@ -3134,7 +3260,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_account_opened_date_immutable_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "immutable",),
+        labels=(
+            "dlq",
+            "accounts",
+            "immutable",
+        ),
     ),
     EvalCase(
         case_id="account_type_immutable_dlq",
@@ -3145,7 +3275,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_account_type_immutable_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "immutable",),
+        labels=(
+            "dlq",
+            "accounts",
+            "immutable",
+        ),
     ),
     EvalCase(
         case_id="account_custodian_immutable_dlq",
@@ -3156,7 +3290,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_account_custodian_immutable_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "immutable",),
+        labels=(
+            "dlq",
+            "accounts",
+            "immutable",
+        ),
     ),
     EvalCase(
         case_id="account_client_id_immutable_dlq",
@@ -3167,7 +3305,12 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_account_client_id_immutable_dlq,
         section="dlq",
-        labels=("dlq", "accounts", "immutable", "clients",),
+        labels=(
+            "dlq",
+            "accounts",
+            "immutable",
+            "clients",
+        ),
     ),
     EvalCase(
         case_id="missing_field_dlq",
@@ -3178,7 +3321,10 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_missing_field_dlq,
         section="dlq",
-        labels=("dlq", "validation",),
+        labels=(
+            "dlq",
+            "validation",
+        ),
     ),
     EvalCase(
         case_id="type_mismatch_dlq",
@@ -3189,7 +3335,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_type_mismatch_dlq,
         section="dlq",
-        labels=("dlq", "validation", "holdings",),
+        labels=(
+            "dlq",
+            "validation",
+            "holdings",
+        ),
     ),
     EvalCase(
         case_id="client_id_mismatch_dlq",
@@ -3200,6 +3350,11 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
         run=_client_id_mismatch_dlq,
         section="dlq",
-        labels=("dlq", "clients", "validation", "integrity",),
+        labels=(
+            "dlq",
+            "clients",
+            "validation",
+            "integrity",
+        ),
     ),
 ]

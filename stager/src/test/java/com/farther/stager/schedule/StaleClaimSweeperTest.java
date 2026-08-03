@@ -29,8 +29,12 @@ class StaleClaimSweeperTest {
     private final StagerProperties properties =
             new StagerProperties(
                     "stager-1",
+                    Path.of("/farther-feed/landing"),
                     Path.of("/farther-feed/staging"),
+                    "portfolio",
                     2500L,
+                    1000L,
+                    100,
                     3,
                     300_000L,
                     300_000L,

@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
-import { createConnectClient } from "./connect.js";
 import { createDb, createPortfolioDb } from "./db.js";
 import { createKafkaMetricsClient } from "./kafka.js";
 import { startResubmitMonitor } from "./resubmitMonitor.js";
@@ -11,7 +10,6 @@ import { startResubmitMonitor } from "./resubmitMonitor.js";
 const config = loadConfig();
 const db = createDb(config);
 const portfolioDb = createPortfolioDb(config);
-const connect = createConnectClient(config);
 const kafka = createKafkaMetricsClient(config);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +18,7 @@ if (!config.staticDir && process.env.NODE_ENV === "production") {
   config.staticDir = defaultStatic;
 }
 
-const app = createApp({ config, db, portfolioDb, connect, kafka });
+const app = createApp({ config, db, portfolioDb, kafka });
 const monitor = startResubmitMonitor({
   opsDb: db,
   portfolioDb,
