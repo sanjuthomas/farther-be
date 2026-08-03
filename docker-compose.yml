@@ -257,6 +257,11 @@ services:
       KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
       KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
       STATIC_DIR: /app/dist/client
+      FEED_LANDING_DIR: /farther-feed/landing
+      INGEST_API_BASE_URL: http://ingest-api:8080
+      RESUBMIT_MONITOR_INTERVAL_MS: "5000"
+    volumes:
+      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:
@@ -268,6 +273,8 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_healthy
+      ingest-api:
+        condition: service_started
 
   portfolio-ui:
     build: ./portfolio-ui

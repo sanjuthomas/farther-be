@@ -15,6 +15,9 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     keycloakJwksUri: "http://localhost:8083/realms/farther/protocol/openid-connect/certs",
     staticDir: null,
     authDisabled: true,
+    feedLandingDir: "/tmp/farther-landing",
+    ingestApiBaseUrl: "http://ingest-api:8080",
+    resubmitMonitorIntervalMs: 5000,
     ...overrides,
   };
 }

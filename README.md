@@ -2,6 +2,8 @@
 
 Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager → Kafka JDBC → ETL into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
+Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
+
 ## End-to-end data flow
 
 ```mermaid

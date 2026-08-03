@@ -6,6 +6,7 @@ import { loadConfig } from "./config.js";
 import { createConnectClient } from "./connect.js";
 import { createDb, createPortfolioDb } from "./db.js";
 import { createKafkaMetricsClient } from "./kafka.js";
+import { startResubmitMonitor } from "./resubmitMonitor.js";
 
 const config = loadConfig();
 const db = createDb(config);
@@ -20,6 +21,11 @@ if (!config.staticDir && process.env.NODE_ENV === "production") {
 }
 
 const app = createApp({ config, db, portfolioDb, connect, kafka });
+const monitor = startResubmitMonitor({
+  opsDb: db,
+  portfolioDb,
+  intervalMs: config.resubmitMonitorIntervalMs,
+});
 
 const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
   console.log(`ops-console listening on http://localhost:${info.port}`);
@@ -27,6 +33,7 @@ const server = serve({ fetch: app.fetch, port: config.port }, (info) => {
 
 async function shutdown() {
   console.log("shutting down…");
+  monitor.stop();
   await kafka.disconnect();
   await Promise.all([db.end(), portfolioDb.end()]);
   server.close();

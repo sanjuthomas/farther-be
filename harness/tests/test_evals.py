@@ -196,6 +196,25 @@ async def test_runner_marks_skipped_case(tmp_path: Path) -> None:
     )
 
 
+def test_golden_cases_have_labels() -> None:
+    from app.evals.cases import all_labels
+
+    assert all(case.labels for case in GOLDEN_CASES)
+    # Shared labels across cases (many cases per label).
+    by_label: dict[str, int] = {}
+    for case in GOLDEN_CASES:
+        assert len(case.labels) == len(set(case.labels))
+        for lab in case.labels:
+            by_label[lab] = by_label.get(lab, 0) + 1
+    assert by_label["dlq"] >= 2
+    assert by_label["view"] >= 2
+    assert by_label["accounts"] >= 2
+    assert "immutable" in by_label
+    assert all_labels(section="dlq") == sorted(
+        {lab for case in GOLDEN_CASES if case.section == "dlq" for lab in case.labels}
+    )
+
+
 def test_golden_cases_include_expected_ids() -> None:
     ids = {case.case_id for case in GOLDEN_CASES}
     assert ids == {
@@ -965,9 +984,6 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
     async def account_versions(*_args, **_kwargs) -> EntityVersion:
         return EntityVersion(2, 1)
 
-    async def security_versions(*_args, **_kwargs) -> EntityVersion:
-        return EntityVersion(2, 1)
-
     async def holding_versions(*_args, **kwargs) -> EntityVersion:
         account_id = kwargs.get("account_id") or ""
         if str(account_id).endswith("-0"):
@@ -994,7 +1010,6 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr("app.evals.cases.fetch_current_account", no_account)
     monkeypatch.setattr("app.evals.cases.wait_for_current_security", immediate_security)
     monkeypatch.setattr("app.evals.cases.fetch_account_version", account_versions)
-    monkeypatch.setattr("app.evals.cases.fetch_security_version_by_cusip", security_versions)
     monkeypatch.setattr("app.evals.cases.fetch_holding_version", holding_versions)
     monkeypatch.setattr("app.evals.cases.fetch_current_holding", current_holding)
 

@@ -21,7 +21,7 @@ from app.auth import (
 from app.checksum import CHECKSUM_ALGORITHM, sha256_file
 from app.config import Settings, load_settings
 from app.evals import GOLDEN_CASES, EvalRunner
-from app.evals.cases import cases_for_section
+from app.evals.cases import all_labels, cases_for_section
 from app.feed_generator import generate_zip
 from app.health import check_dependencies
 from app.load_runner import LoadTestRunner
@@ -75,9 +75,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "name": case.name,
                         "description": case.description,
                         "section": case.section,
+                        "labels": list(case.labels),
                     }
                     for case in GOLDEN_CASES
                 ],
+                "integration_labels": all_labels(section="integration"),
+                "dlq_labels": all_labels(section="dlq"),
             },
         )
 
@@ -200,9 +203,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "name": case.name,
                         "description": case.description,
                         "section": case.section,
+                        "labels": list(case.labels),
                     }
                     for case in GOLDEN_CASES
                 ],
+                "integration_labels": all_labels(section="integration"),
+                "dlq_labels": all_labels(section="dlq"),
             },
             status_code=400 if error and result is None else 200,
         )

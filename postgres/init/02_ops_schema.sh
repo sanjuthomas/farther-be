@@ -105,8 +105,22 @@ COMMENT ON COLUMN ops.feed_file.absolute_path IS
   'Absolute path under /farther-feed/staging/{zip_file_name}/…';
 
 -- Poison client JSON / load failures (ETL). Offset is committed only after a successful insert.
+-- Versioned like portfolio entities: repair closes the live row and inserts the next version.
+CREATE SEQUENCE IF NOT EXISTS ops.feed_dlq_dlq_id_seq;
+
+CREATE TYPE ops.feed_dlq_status AS ENUM (
+    'NEW',
+    'REPAIRED',
+    'RESUBMITTED',
+    'PROCESSED',
+    'ERRORED'
+);
+
 CREATE TABLE ops.feed_dlq (
     id                 BIGSERIAL PRIMARY KEY,
+    dlq_id             BIGINT      NOT NULL DEFAULT nextval('ops.feed_dlq_dlq_id_seq'),
+    version_number     INTEGER     NOT NULL,
+    status             ops.feed_dlq_status NOT NULL DEFAULT 'NEW',
     recorded_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     client_id          TEXT,
     event_id           TEXT,
@@ -120,20 +134,46 @@ CREATE TABLE ops.feed_dlq (
     kafka_topic        TEXT,
     kafka_partition    INT,
     kafka_offset       BIGINT,
-    attempt_count      INT         NOT NULL DEFAULT 1
+    attempt_count      INT         NOT NULL DEFAULT 1,
+    resubmit_event_id  TEXT,
+    related_dlq_id     BIGINT,
+    "in"               TIMESTAMPTZ NOT NULL,
+    "out"              TIMESTAMPTZ NOT NULL,
+    CONSTRAINT feed_dlq_version_positive CHECK (version_number >= 1),
+    CONSTRAINT feed_dlq_in_before_out CHECK ("in" < "out"),
+    CONSTRAINT feed_dlq_business_version_uq UNIQUE (dlq_id, version_number),
+    CONSTRAINT feed_dlq_business_out_uq UNIQUE (dlq_id, "out")
 );
 
+CREATE INDEX feed_dlq_out_idx ON ops.feed_dlq ("out");
 CREATE INDEX feed_dlq_recorded_at_idx ON ops.feed_dlq (recorded_at DESC);
 CREATE INDEX feed_dlq_client_id_idx ON ops.feed_dlq (client_id);
 CREATE INDEX feed_dlq_error_code_idx ON ops.feed_dlq (error_code);
 CREATE INDEX feed_dlq_event_id_idx ON ops.feed_dlq (event_id);
+CREATE INDEX feed_dlq_status_idx ON ops.feed_dlq (status);
+CREATE INDEX feed_dlq_resubmit_event_id_idx ON ops.feed_dlq (resubmit_event_id)
+    WHERE resubmit_event_id IS NOT NULL;
+CREATE INDEX feed_dlq_live_recorded_idx ON ops.feed_dlq (recorded_at DESC)
+    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
 
 COMMENT ON TABLE ops.feed_dlq IS
-  'Dead-letter for poison or exhausted unknown ETL failures. One row per failed client file; portfolio write did not commit.';
+  'Dead-letter for poison or exhausted unknown ETL failures. Append-only versions per dlq_id; live row has out=9999-12-31.';
+COMMENT ON COLUMN ops.feed_dlq.dlq_id IS
+  'Stable business key across payload repair versions (allocated on first poison insert).';
+COMMENT ON COLUMN ops.feed_dlq.version_number IS
+  'Monotonic version per dlq_id; repair closes the live row and inserts version_number+1.';
+COMMENT ON COLUMN ops.feed_dlq.status IS
+  'Lifecycle: NEW → REPAIRED → RESUBMITTED → PROCESSED | ERRORED. Carried on each version row.';
 COMMENT ON COLUMN ops.feed_dlq.payload IS
-  'Client JSON text when readable; otherwise null (e.g. missing staging file).';
+  'Client JSON text when readable; otherwise null (e.g. missing staging file). Ops may repair and version.';
 COMMENT ON COLUMN ops.feed_dlq.error_code IS
   'Stable machine code: MALFORMED_JSON, MISSING_FIELD, TYPE_MISMATCH, TOTAL_VALUE, CLOSED_WITH_HOLDINGS, UNKNOWN_STATUS, …';
 COMMENT ON COLUMN ops.feed_dlq.detail IS
   'Human-readable failure description (exception message / validation detail).';
+COMMENT ON COLUMN ops.feed_dlq.resubmit_event_id IS
+  'Webhook event_id used when this case was resubmitted from ops-console.';
+COMMENT ON COLUMN ops.feed_dlq.related_dlq_id IS
+  'When status=ERRORED after resubmit, the new poison dlq_id that resulted.';
+COMMENT ON COLUMN ops.feed_dlq."in" IS 'Version validity start (inclusive).';
+COMMENT ON COLUMN ops.feed_dlq."out" IS 'Version validity end; live = 9999-12-31 23:59:59+00.';
 EOSQL

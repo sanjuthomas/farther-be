@@ -113,3 +113,62 @@ export type OverviewSnapshot = {
   kafka: KafkaSnapshot;
   portfolio: PortfolioSnapshot;
 };
+
+/** Live (open) DLQ case — one row per dlq_id with out = CURRENT_OUT. */
+export type DlqStatus = "NEW" | "REPAIRED" | "RESUBMITTED" | "PROCESSED" | "ERRORED";
+
+export type DlqEntry = {
+  id: number;
+  dlqId: number;
+  versionNumber: number;
+  status: DlqStatus;
+  recordedAt: string;
+  clientId: string | null;
+  eventId: string | null;
+  webhookEventId: number | null;
+  zipFileName: string | null;
+  fileName: string | null;
+  absolutePath: string | null;
+  payload: string | null;
+  errorCode: string;
+  detail: string;
+  kafkaTopic: string | null;
+  kafkaPartition: number | null;
+  kafkaOffset: number | null;
+  attemptCount: number;
+  resubmitEventId: string | null;
+  relatedDlqId: number | null;
+  inAt: string;
+  outAt: string;
+};
+
+export type DlqVersionSummary = {
+  versionNumber: number;
+  status: DlqStatus;
+  inAt: string;
+  outAt: string;
+  errorCode: string;
+  relatedDlqId: number | null;
+  live: boolean;
+};
+
+export type DlqListSnapshot = {
+  total: number;
+  last1h: number;
+  last24h: number;
+  byStatus: Record<DlqStatus, number>;
+  byErrorCode: Record<string, number>;
+  entries: DlqEntry[];
+};
+
+export type DlqDetailSnapshot = {
+  entry: DlqEntry;
+  versions: DlqVersionSummary[];
+};
+
+export type DlqResubmitResult = {
+  eventId: string;
+  zipFileName: string;
+  absolutePath: string;
+  entries: DlqEntry[];
+};

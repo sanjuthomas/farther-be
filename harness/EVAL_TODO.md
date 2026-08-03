@@ -1,7 +1,7 @@
 # Harness eval TODO — data integrity
 
 Golden evals to add (or pin) for portfolio write-model integrity.  
-Existing coverage lives in `app/evals/cases.py` and is listed in [AGENTS.md](../AGENTS.md).
+Existing coverage lives in `app/evals/cases.py` (`EvalCase.labels` for UI classification) and is listed in [AGENTS.md](../AGENTS.md).
 
 Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 
@@ -56,7 +56,8 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] `ACCOUNT_IMMUTABLE` harness evals (opened_date / account_type / custodian / client_id)
 - [x] `MISSING_FIELD` / `TYPE_MISMATCH` / `CLIENT_ID_MISMATCH` harness evals
 - [x] `partial_account_feed_dlq` — omit open account → `PARTIAL_ACCOUNT_FEED`
-- [ ] DLQ ops-console surface + repair / replay
+- [x] Ops-console DLQ page — repair → select REPAIRED → resubmit (zip+webhook) → monitor PROCESSED / ERRORED(related)
+- [ ] DLQ resubmit / replay after repair
 
 ---
 

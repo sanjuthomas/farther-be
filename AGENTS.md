@@ -9,6 +9,8 @@ Client portfolio feed ingest path for a wealth-management platform.
 - Postgres: `farther` (portfolio user data) and `farther_ops` (ops / webhook tracking).
 - Kafka topic `portfolio` carries feed-file coordinates; `etl` loads versioned rows into `portfolio.*`.
 
+Architecture and design rationale: **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
+
 ## Services
 
 | Service | Stack | Port | Role |
@@ -75,7 +77,7 @@ JSON entries inside zip: `{client_id}.json`.
 
 ## Golden evals (harness)
 
-The harness hosts live integration evals:
+The harness hosts live integration evals. Each case has one or more **labels** (e.g. `ingest`, `view`, `immutable`, `dlq`) shown as chips in the UI; click a label to filter the list (OR across selected labels). `section` still partitions **Integration** vs **DLQ** run suites.
 
 - `checksum_match` — valid zip + matching SHA-256 → expect `202 accepted`
 - `checksum_mismatch` — valid zip + wrong SHA-256 → expect `422 rejected`
@@ -124,13 +126,13 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 
   **Versioning policy (demo):**
   - **Advisor** — insert if missing; never version (only `advisor_id`).
-  - **Client** — insert if missing; new version iff `first_name` / `last_name` / `email` / `advisor_id` change.
+  - **Client** — insert if missing; new version if `first_name` / `last_name` / `email` / `advisor_id` change.
   - **Account** — **always** new version each feed (drives `as_of_date` + PIT for `v_client_holding`). Immutable fields `client_id`, `account_type`, `custodian`, `opened_date` must match current or → `ops.feed_dlq` (`ACCOUNT_IMMUTABLE`). `status` and `as_of_date` may change.
   - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id`. Ticker (or CUSIP) change ⇒ new security; old holding closes, new holding opens. Description/`asset_class` do not version via the portfolio feed. Corporate actions / CUSIP-ticker corrections are out of scope for this demo (ops/backend only).
   - **Holding** — **always** close+insert a new version when present in the feed (even if qty/price unchanged), so portfolio value history is comparable across feeds. Absent from feed → close only (full snapshot). Duplicate `(cusip, ticker)` lines → last-wins after `total_value` validation.
 
   Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts:** omitting any current non-`CLOSED` account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **Poison** failures insert `ops.feed_dlq` then ack. Transient DB/version conflicts retry. Portfolio DS = **`farther`**; DLQ DS = **`farther_ops`**. Staging mount is read-only.
-- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQ console surface still TODO.
+- **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. **DLQ page** (`#/dlq`): list/repair/select REPAIRED rows → **Resubmit** writes a zip under `FEED_LANDING_DIR`, POSTs ingest webhook (user JWT), marks `RESUBMITTED`. Background monitor: portfolio load → `PROCESSED`; new poison for same `event_id`/`client_id` (or webhook `FAILED`) → `ERRORED` with `related_dlq_id` shown as `ERRORED (id)`.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
 - Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` requires an empty book (non-empty → `ops.feed_dlq`).
@@ -143,6 +145,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 ```
 farther-be/
   AGENTS.md
+  DESIGN_DECISIONS.md       # why/how: dual-write ban, DLQ, versioning, fan-out, CQRS, …
   README.md                 # overview + dataflow; links to service READMEs
   docker-compose.yml
   build-tools/              # shared Checkstyle config for Java modules

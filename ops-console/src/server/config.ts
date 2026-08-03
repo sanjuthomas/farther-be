@@ -32,6 +32,9 @@ export type AppConfig = {
   keycloakJwksUri: string;
   staticDir: string | null;
   authDisabled: boolean;
+  feedLandingDir: string;
+  ingestApiBaseUrl: string;
+  resubmitMonitorIntervalMs: number;
 };
 
 function envCsv(name: string, fallback: string): string[] {
@@ -61,5 +64,8 @@ export function loadConfig(): AppConfig {
     ),
     staticDir: process.env.STATIC_DIR ?? null,
     authDisabled: process.env.OPS_CONSOLE_AUTH_DISABLED === "true",
+    feedLandingDir: env("FEED_LANDING_DIR", "/farther-feed/landing"),
+    ingestApiBaseUrl: env("INGEST_API_BASE_URL", "http://localhost:8080"),
+    resubmitMonitorIntervalMs: envInt("RESUBMIT_MONITOR_INTERVAL_MS", 5000),
   };
 }

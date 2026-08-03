@@ -142,6 +142,51 @@
     .badge.failed { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
     .badge.skipped { color: var(--skip); border-color: #e2d3a4; background: #f8f1dc; }
     .badge.running { color: var(--accent); border-color: #a9d4cb; background: #e8f5f1; }
+    .case-labels {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.4rem;
+    }
+    .label-chip {
+      display: inline-block;
+      font-family: "Source Code Pro", Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      letter-spacing: 0.02em;
+      padding: 0.12rem 0.4rem;
+      border: 1px solid var(--line);
+      background: #f3f0e8;
+      color: #405064;
+      white-space: nowrap;
+    }
+    .label-filter {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin: 0 0 0.85rem;
+      align-items: center;
+    }
+    .label-filter .filter-caption {
+      font-size: 0.85rem;
+      color: #405064;
+      margin-right: 0.25rem;
+    }
+    .label-filter button {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      padding: 0.25rem 0.55rem;
+      font-family: "Source Code Pro", Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+    }
+    .label-filter button.active {
+      background: #e8f5f1;
+      border-color: #a9d4cb;
+      color: var(--accent);
+    }
+    .cases li.label-hidden {
+      display: none;
+    }
     #eval-log,
     #dlq-log,
     #load-log,
@@ -324,12 +369,27 @@
         <div class="stat"><div class="label">Total</div><div class="value" id="stat-total">{{ eval_cases|selectattr('section', 'ne', 'dlq')|list|length }}</div></div>
       </div>
 
+      <div class="label-filter" id="eval-label-filter" data-cases="eval-cases" aria-label="Filter integration cases by label">
+        <span class="filter-caption">Labels:</span>
+        <button type="button" class="active" data-label="">all</button>
+        {% for lab in integration_labels %}
+          <button type="button" data-label="{{ lab }}">{{ lab }}</button>
+        {% endfor %}
+      </div>
+
       <ul class="cases" id="eval-cases">
         {% for case in eval_cases if case.section != 'dlq' %}
-          <li data-case-id="{{ case.case_id }}">
+          <li data-case-id="{{ case.case_id }}" data-labels="{{ case.labels|join(' ') }}">
             <div>
               <div><strong>{{ case.name }}</strong></div>
               <div class="meta">{{ case.description }}</div>
+              {% if case.labels %}
+                <div class="case-labels">
+                  {% for lab in case.labels %}
+                    <span class="label-chip">{{ lab }}</span>
+                  {% endfor %}
+                </div>
+              {% endif %}
               <div class="mono meta" data-role="detail"></div>
             </div>
             <span class="badge pending" data-role="status">pending</span>
@@ -358,12 +418,27 @@
         <div class="stat"><div class="label">Total</div><div class="value" id="dlq-stat-total">{{ eval_cases|selectattr('section', 'equalto', 'dlq')|list|length }}</div></div>
       </div>
 
+      <div class="label-filter" id="dlq-label-filter" data-cases="dlq-cases" aria-label="Filter DLQ cases by label">
+        <span class="filter-caption">Labels:</span>
+        <button type="button" class="active" data-label="">all</button>
+        {% for lab in dlq_labels %}
+          <button type="button" data-label="{{ lab }}">{{ lab }}</button>
+        {% endfor %}
+      </div>
+
       <ul class="cases" id="dlq-cases">
         {% for case in eval_cases if case.section == 'dlq' %}
-          <li data-case-id="{{ case.case_id }}">
+          <li data-case-id="{{ case.case_id }}" data-labels="{{ case.labels|join(' ') }}">
             <div>
               <div><strong>{{ case.name }}</strong></div>
               <div class="meta">{{ case.description }}</div>
+              {% if case.labels %}
+                <div class="case-labels">
+                  {% for lab in case.labels %}
+                    <span class="label-chip">{{ lab }}</span>
+                  {% endfor %}
+                </div>
+              {% endif %}
               <div class="mono meta" data-role="detail"></div>
             </div>
             <span class="badge pending" data-role="status">pending</span>
@@ -643,6 +718,54 @@
           total: "dlq-stat-total",
         },
       });
+
+      function wireLabelFilter(filterId) {
+        const root = document.getElementById(filterId);
+        if (!root) return;
+        const list = document.getElementById(root.dataset.cases);
+        if (!list) return;
+        const buttons = [...root.querySelectorAll("button[data-label]")];
+        const selected = new Set();
+
+        function apply() {
+          list.querySelectorAll("li[data-case-id]").forEach((li) => {
+            if (selected.size === 0) {
+              li.classList.remove("label-hidden");
+              return;
+            }
+            const labels = (li.dataset.labels || "").split(/\s+/).filter(Boolean);
+            li.classList.toggle(
+              "label-hidden",
+              !labels.some((lab) => selected.has(lab)),
+            );
+          });
+          buttons.forEach((btn) => {
+            const lab = btn.dataset.label;
+            btn.classList.toggle(
+              "active",
+              lab === "" ? selected.size === 0 : selected.has(lab),
+            );
+          });
+        }
+
+        buttons.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const lab = btn.dataset.label;
+            if (lab === "") {
+              selected.clear();
+            } else if (selected.has(lab)) {
+              selected.delete(lab);
+            } else {
+              selected.add(lab);
+            }
+            apply();
+          });
+        });
+        apply();
+      }
+
+      wireLabelFilter("eval-label-filter");
+      wireLabelFilter("dlq-label-filter");
 
       function appendLoadLog(line) {
         const stamp = new Date().toISOString();

@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.sql.Timestamp;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,9 +17,10 @@ class FeedDlqRepositoryTest {
     private final FeedDlqRepository repository = new FeedDlqRepository(jdbc);
 
     @Test
-    void insertWritesOpsFeedDlqRow() {
+    void insertWritesVersionedOpsFeedDlqRow() {
         when(jdbc.update(
                         contains("INSERT INTO ops.feed_dlq"),
+                        any(),
                         any(),
                         any(),
                         any(),
@@ -64,6 +66,7 @@ class FeedDlqRepositoryTest {
                         eq("portfolio"),
                         eq(2),
                         eq(100L),
-                        eq(3));
+                        eq(3),
+                        any(Timestamp.class));
     }
 }
