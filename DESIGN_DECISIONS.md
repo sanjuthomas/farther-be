@@ -255,13 +255,19 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 Cash is modeled as `ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`. It participates in `total_value` checks and the holding snapshot/versioning rules, and appears in `v_client_holding`. Avoids a second balance channel that can drift from the book.
 
 ### Integrity before accept (and again before stage)
-Checksum and landing-path jail are verified **before** any `ops.webhook_event` insert. Stager re-jails the path and re-verifies the stored SHA-256 before unzip (closes TOCTOU on a RW landing mount). Garbage never enters the pipeline as `ACCEPTED`; tampered zips fail staging attempts. **Zip-slip** is blocked at unpack. **Decompression ratio / aggregate expand caps** in `ZipUnpacker` are **not** implemented — accepted risk for this solution; mitigated by configurable ingest zip byte cap (`INGEST_MAX_ZIP_BYTES`, default 10 MiB).
+Checksum and landing-path jail are verified **before** any `ops.webhook_event` insert. Stager re-jails the path and re-verifies the stored SHA-256 before unzip (closes TOCTOU on a RW landing mount). Garbage never enters the pipeline as `ACCEPTED`; tampered zips fail staging attempts. **Zip-slip** is blocked at unpack. **Decompression ratio / aggregate expand caps** in `ZipUnpacker` are **not** implemented — accepted risk for this solution; mitigated by configurable ingest zip byte cap (`INGEST_MAX_ZIP_BYTES`, default 10 MiB). Likewise, ETL loads staging JSON with `Files.readAllBytes` (no separate staging size guard) — accepted for this demo under the same ingest cap + 1 GiB replica memory envelope.
 
 ### Coordinates in the outbox, payload on disk
 `ops.feed_file` rows carry **file coordinates** (`absolute_path`, `client_id`, …), not the full portfolio JSON. ETL claims those rows and reads staging (mount **read-only** for etl). Large payloads stay on disk.
 
 ### Auth split by concern
-UIs: Authorization Code + PKCE. `ingest-api`: JWT resource server + realm role `admin`. Same IdP (Keycloak), different client shapes—least privilege for automation vs browsers.
+UIs: Authorization Code + PKCE. `ingest-api`: JWT resource server + realm role `admin`. Same IdP (Keycloak), different client shapes—least privilege for automation vs browsers. **Audience / `azp` checks are not enforced** (issuer + role only) — accepted for this single-realm demo.
+
+### CREATE-only DDL (no migration trail)
+`postgres/init` scripts drop and recreate `portfolio` + `ops`. Demo workflow is volume wipe → init scripts. Schema evolution = edit the CREATE scripts; do not introduce ALTER migrations for this exercise.
+
+### Unknown feed JSON fields are dropped
+`FeedParser` uses the default ObjectMapper (no fail-on-unknown-properties). Extra keys from the custodian are ignored so additive feed changes do not break loads. Missing/invalid **required** fields still fail the parse/load and go to DLQ. This is intentional forward-compatibility, not a gap.
 
 ### Account lifecycle vs book
 Soft statuses keep holdings; `CLOSED` requires an empty book (`CLOSED_WITH_HOLDINGS` → DLQ). Prevents “closed but still holding” data lies.
