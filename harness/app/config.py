@@ -27,6 +27,7 @@ class Settings:
     # Empty → fall back to stager_base_url / etl_base_url (single probe).
     stager_health_urls: str = ""
     etl_health_urls: str = ""
+    portfolio_ui_base_url: str = "http://localhost:8095"
 
     @property
     def oidc_authorize_url(self) -> str:
@@ -95,4 +96,5 @@ def load_settings() -> Settings:
         port=int(os.getenv("HARNESS_PORT", "8081")),
         stager_health_urls=os.getenv("STAGER_HEALTH_URLS", ""),
         etl_health_urls=os.getenv("ETL_HEALTH_URLS", ""),
+        portfolio_ui_base_url=os.getenv("PORTFOLIO_UI_BASE_URL", "http://localhost:8095"),
     )

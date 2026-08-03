@@ -12,8 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class ChecksumCalculatorTest {
 
-    @TempDir
-    Path tempDir;
+    @TempDir Path tempDir;
 
     @Test
     void computesSha256Hex() throws Exception {
@@ -21,7 +20,8 @@ class ChecksumCalculatorTest {
         byte[] content = "farther-feed".getBytes();
         Files.write(file, content);
 
-        String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        String expected =
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
         assertThat(ChecksumCalculator.compute(file, "SHA-256")).isEqualTo(expected);
         assertThat(ChecksumCalculator.compute(file, "sha-256")).isEqualTo(expected);
     }

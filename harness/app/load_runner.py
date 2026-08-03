@@ -43,9 +43,7 @@ class LoadTestRunner:
         self._ingest_api_base_url = ingest_api_base_url
         self._output_dir = output_dir
         self._portfolio_database_url = portfolio_database_url
-        self._ops_database_url = ops_database_url or derive_ops_database_url(
-            portfolio_database_url
-        )
+        self._ops_database_url = ops_database_url or derive_ops_database_url(portfolio_database_url)
         self._client_count = client_count
 
     async def run(self) -> AsyncIterator[EvalEvent]:
@@ -61,9 +59,7 @@ class LoadTestRunner:
             event_queue: asyncio.Queue[EvalEvent | None] = asyncio.Queue()
 
             async def log(message: str) -> None:
-                await event_queue.put(
-                    EvalEvent(type="log", payload={"message": message})
-                )
+                await event_queue.put(EvalEvent(type="log", payload={"message": message}))
 
             task = asyncio.create_task(self._execute(log, event_queue))
             while True:
@@ -82,11 +78,9 @@ class LoadTestRunner:
             async with httpx.AsyncClient(timeout=60.0) as http_client:
                 await self._run_pipeline(http_client, log)
             await event_queue.put(EvalEvent(type="done", payload={"ok": True}))
-        except Exception as exc:  # noqa: BLE001 - surface to SSE UI
+        except Exception as exc:
             await log(f"LOAD FAILED: {exc}")
-            await event_queue.put(
-                EvalEvent(type="done", payload={"ok": False, "error": str(exc)})
-            )
+            await event_queue.put(EvalEvent(type="done", payload={"ok": False, "error": str(exc)}))
         finally:
             await event_queue.put(None)
 
@@ -159,9 +153,7 @@ class LoadTestRunner:
             f"feed_files={stager_snap.feed_files}"
         )
 
-        portfolio_timeout = _scaled_timeout_s(
-            n, base_s=180.0, per_client_s=0.75, cap_s=3600.0
-        )
+        portfolio_timeout = _scaled_timeout_s(n, base_s=180.0, per_client_s=0.75, cap_s=3600.0)
         await log(
             "Polling farther.portfolio.* for all clients in this run "
             f"(run_id={run_id}, N={n}, timeout={portfolio_timeout:.0f}s)..."

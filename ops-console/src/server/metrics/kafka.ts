@@ -33,12 +33,7 @@ export async function fetchKafkaSnapshot(
     taskState: status.taskState,
     maxFeedFileId,
     jdbcIncrementingOffset: jdbcOffset,
-    publishLag: computePublishLag(
-      maxFeedFileId,
-      jdbcOffset,
-      feedFileTotal,
-      topicMessages,
-    ),
+    publishLag: computePublishLag(maxFeedFileId, jdbcOffset, feedFileTotal, topicMessages),
     partitionEndOffsets,
     topicMessages,
     consumerGroups,

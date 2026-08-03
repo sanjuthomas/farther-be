@@ -31,7 +31,8 @@ public class DataSourceConfig {
         return hikari(url, username, password, "ops");
     }
 
-    private static DataSource hikari(String url, String username, String password, String poolName) {
+    private static DataSource hikari(
+            String url, String username, String password, String poolName) {
         HikariDataSource ds = new HikariDataSource();
         ds.setJdbcUrl(url);
         ds.setUsername(username);

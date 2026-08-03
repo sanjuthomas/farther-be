@@ -40,7 +40,8 @@ public class ZipUnpacker {
             while ((entry = zipIn.getNextEntry()) != null) {
                 Path outPath = extractDir.resolve(entry.getName()).normalize();
                 if (!outPath.startsWith(extractDir)) {
-                    throw new IOException("Zip entry escapes extract directory: " + entry.getName());
+                    throw new IOException(
+                            "Zip entry escapes extract directory: " + entry.getName());
                 }
                 if (entry.isDirectory()) {
                     Files.createDirectories(outPath);
@@ -52,11 +53,12 @@ public class ZipUnpacker {
                         zipIn.transferTo(out);
                     }
                     String fileName = entry.getName();
-                    files.add(new StagedFile(
-                            zipFileName,
-                            fileName,
-                            clientIdFromFileName(fileName),
-                            outPath));
+                    files.add(
+                            new StagedFile(
+                                    zipFileName,
+                                    fileName,
+                                    clientIdFromFileName(fileName),
+                                    outPath));
                 }
                 zipIn.closeEntry();
             }
@@ -72,22 +74,26 @@ public class ZipUnpacker {
     }
 
     static void deleteRecursively(Path root) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                Files.delete(file);
-                return FileVisitResult.CONTINUE;
-            }
+        Files.walkFileTree(
+                root,
+                new SimpleFileVisitor<>() {
+                    @Override
+                    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                            throws IOException {
+                        Files.delete(file);
+                        return FileVisitResult.CONTINUE;
+                    }
 
-            @Override
-            public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-                if (exc != null) {
-                    throw exc;
-                }
-                Files.delete(dir);
-                return FileVisitResult.CONTINUE;
-            }
-        });
+                    @Override
+                    public FileVisitResult postVisitDirectory(Path dir, IOException exc)
+                            throws IOException {
+                        if (exc != null) {
+                            throw exc;
+                        }
+                        Files.delete(dir);
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
     }
 
     static String clientIdFromFileName(String fileName) {

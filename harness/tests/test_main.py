@@ -120,6 +120,9 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
     respx.get("http://ops-console:8085/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
+    respx.get("http://localhost:8095/health").mock(
+        return_value=httpx.Response(200, json={"status": "ok"})
+    )
     respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
         return_value=httpx.Response(
             200,
@@ -137,6 +140,7 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
         "stager",
         "etl",
         "ops-console",
+        "portfolio-ui",
         "postgres",
         "kafka",
         "kafka-connect",
@@ -244,6 +248,58 @@ def test_evals_stream_for_admin(tmp_path: Path) -> None:
     assert "checksum_mismatch" in body
     assert "file_missing" in body
     assert "unsupported_checksum_algorithm" in body
+    assert "malformed_json_no_partial_write" not in body
+
+
+@respx.mock
+def test_dlq_evals_stream_runs_only_dlq_section(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202,
+            json={"event_id": "evt-dlq", "status": "accepted", "message": None},
+        )
+    )
+
+    with client.stream("GET", "/evals/run?section=dlq") as response:
+        assert response.status_code == 200
+        body = "".join(response.iter_text())
+    assert "event: suite_started" in body
+    assert "event: done" in body
+    assert "malformed_json_no_partial_write" in body
+    assert "partial_account_feed_dlq" in body
+    assert "total_value_rejected" in body
+    assert "closed_with_holdings_dlq" in body
+    assert "unknown_account_status_dlq" in body
+    assert "account_opened_date_immutable_dlq" in body
+    assert "missing_field_dlq" in body
+    assert "type_mismatch_dlq" in body
+    assert "client_id_mismatch_dlq" in body
+    assert "checksum_match" not in body
+
+
+@respx.mock
+def test_home_shows_dlq_suite_controls(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "Start DLQ tests" in home.text
+    assert 'id="dlq-log"' in home.text
+    assert 'id="run-dlq-evals"' in home.text
 
 
 @respx.mock
@@ -272,9 +328,11 @@ def test_evals_stream_reports_auth_error(tmp_path: Path) -> None:
         "realm_access": {"roles": ["admin"]},
         "exp": int(time.time()) - 10,
     }
-    expired_body = base64.urlsafe_b64encode(json.dumps(expired_payload).encode("utf-8")).decode(
-        "ascii"
-    ).rstrip("=")
+    expired_body = (
+        base64.urlsafe_b64encode(json.dumps(expired_payload).encode("utf-8"))
+        .decode("ascii")
+        .rstrip("=")
+    )
     expired_token = f"hdr.{expired_body}.sig"
 
     login = client.get("/login", follow_redirects=False)

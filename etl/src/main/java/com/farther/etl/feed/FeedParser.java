@@ -20,16 +20,19 @@ public class FeedParser {
     private final ObjectMapper mapper;
 
     public FeedParser(ObjectMapper objectMapper) {
-        this.mapper = objectMapper.rebuild()
-                .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
-                .build();
+        this.mapper =
+                objectMapper
+                        .rebuild()
+                        .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                        .build();
     }
 
     /** Test / standalone helper with Jackson defaults + snake_case. */
     public FeedParser() {
-        this.mapper = JsonMapper.builder()
-                .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
-                .build();
+        this.mapper =
+                JsonMapper.builder()
+                        .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+                        .build();
     }
 
     public ClientPortfolio parseFile(Path path) throws IOException {

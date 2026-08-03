@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   test:
-    name: Unit tests + coverage ≥ 80%
+    name: Ruff + unit tests + coverage ≥ 80%
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -35,6 +35,12 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Ruff lint
+        run: ruff check app tests
+
+      - name: Ruff format check
+        run: ruff format --check app tests
 
       - name: Test and enforce coverage gate
         run: pytest

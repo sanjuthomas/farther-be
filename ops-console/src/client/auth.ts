@@ -123,3 +123,76 @@ export async function logout(config: PublicConfig): Promise<void> {
   });
   window.location.href = `${config.keycloakIssuer}/protocol/openid-connect/logout?${params}`;
 }
+
+/** Refresh when within this many ms of expiry (matches harness skew). */
+export const TOKEN_REFRESH_SKEW_MS = 30_000;
+
+export function accessTokenExpired(
+  tokens: Tokens,
+  skewMs: number = TOKEN_REFRESH_SKEW_MS,
+  nowMs: number = Date.now(),
+): boolean {
+  return tokens.expiresAt <= nowMs + skewMs;
+}
+
+let refreshInFlight: Promise<Tokens> | null = null;
+
+async function refreshAccessToken(config: PublicConfig, refreshToken: string): Promise<Tokens> {
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    client_id: config.keycloakClientId,
+    refresh_token: refreshToken,
+  });
+  const res = await fetch(`${config.keycloakIssuer}/protocol/openid-connect/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (!res.ok) {
+    clearTokens();
+    throw new Error("unauthorized");
+  }
+  const json = (await res.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_in: number;
+  };
+  if (!json.access_token || typeof json.expires_in !== "number") {
+    clearTokens();
+    throw new Error("unauthorized");
+  }
+  const tokens: Tokens = {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token ?? refreshToken,
+    expiresAt: Date.now() + json.expires_in * 1000,
+  };
+  saveTokens(tokens);
+  return tokens;
+}
+
+/**
+ * Return a valid access token, refreshing via Keycloak when near/past expiry.
+ * Concurrent callers share one in-flight refresh (safe for 2s polling).
+ */
+export async function ensureFreshTokens(
+  config: PublicConfig,
+  skewMs: number = TOKEN_REFRESH_SKEW_MS,
+): Promise<Tokens> {
+  const current = loadTokens();
+  if (!current?.accessToken) {
+    throw new Error("not_authenticated");
+  }
+  if (!accessTokenExpired(current, skewMs)) {
+    return current;
+  }
+  if (!current.refreshToken) {
+    clearTokens();
+    throw new Error("unauthorized");
+  }
+  if (!refreshInFlight) {
+    refreshInFlight = refreshAccessToken(config, current.refreshToken).finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}

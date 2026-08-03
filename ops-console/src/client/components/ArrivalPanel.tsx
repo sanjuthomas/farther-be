@@ -28,7 +28,11 @@ export function ArrivalPanel({ data }: Props) {
         <Stat label="Processed" value={data.byStatus.PROCESSED} />
         <Stat label="Failed zips" value={data.byStatus.FAILED} tone={failedTone} />
         <Stat label="Last 1h" value={data.last1h} />
-        <Stat label="Oldest accepted" value={formatAge(data.oldestAcceptedAgeSeconds)} tone={queueTone} />
+        <Stat
+          label="Oldest accepted"
+          value={formatAge(data.oldestAcceptedAgeSeconds)}
+          tone={queueTone}
+        />
         <Stat
           label="Oldest processing"
           value={formatAge(data.oldestProcessingAgeSeconds)}
@@ -88,11 +92,7 @@ export function ArrivalPanel({ data }: Props) {
                     </td>
                     <td>{row.attemptCount}</td>
                     <td title={row.lastError ?? undefined}>{row.lastError ?? "—"}</td>
-                    <td>
-                      {row.failedAt
-                        ? new Date(row.failedAt).toLocaleTimeString()
-                        : "—"}
-                    </td>
+                    <td>{row.failedAt ? new Date(row.failedAt).toLocaleTimeString() : "—"}</td>
                   </tr>
                 ))}
               </tbody>

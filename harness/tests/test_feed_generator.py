@@ -1,11 +1,12 @@
 import json
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from app.feed_generator import (
+    CASH_CUSIP,
     build_client_payload,
     build_holding_snapshot_payload,
     generate_zip,
@@ -16,12 +17,12 @@ from app.feed_generator import (
 
 
 def test_utc_timestamp_format() -> None:
-    stamp = utc_timestamp(datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc))
+    stamp = utc_timestamp(datetime(2026, 8, 1, 17, 40, 0, tzinfo=UTC))
     assert stamp == "20260801T174000Z"
 
 
 def test_build_client_payload_shape() -> None:
-    payload = build_client_payload(1, now=datetime(2026, 8, 1, tzinfo=timezone.utc))
+    payload = build_client_payload(1, now=datetime(2026, 8, 1, tzinfo=UTC))
     assert payload["client_id"] == "CLT-10001"
     assert payload["accounts"]
     assert payload["accounts"][0]["holdings"]
@@ -30,19 +31,17 @@ def test_build_client_payload_shape() -> None:
 
 def test_build_client_payload_unique_run_ids() -> None:
     run_id = "abc123def0"
-    payload = build_client_payload(
-        1, now=datetime(2026, 8, 1, tzinfo=timezone.utc), run_id=run_id
-    )
+    payload = build_client_payload(1, now=datetime(2026, 8, 1, tzinfo=UTC), run_id=run_id)
     assert payload["client_id"] == "CLT-abc123def0-1"
     assert payload["advisor_id"] == "ADV-abc123def0-1"
     assert payload["accounts"][0]["account_id"] == "ACC-abc123def0-1-0"
-    cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"]}
+    cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP}
     assert cusips
     assert "922908769" not in cusips
-    other = build_client_payload(
-        1, now=datetime(2026, 8, 1, tzinfo=timezone.utc), run_id="zzz999zzz9"
-    )
-    other_cusips = {h["cusip"] for h in other["accounts"][0]["holdings"]}
+    other = build_client_payload(1, now=datetime(2026, 8, 1, tzinfo=UTC), run_id="zzz999zzz9")
+    other_cusips = {
+        h["cusip"] for h in other["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP
+    }
     assert cusips.isdisjoint(other_cusips)
 
 
@@ -50,7 +49,7 @@ def test_generate_zip_writes_named_json_entries(tmp_path: Path) -> None:
     generated = generate_zip(
         2,
         tmp_path,
-        now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=UTC),
     )
     assert generated.zip_path.name == "client-portfolio-20260801T174000Z.zip"
     assert [p["client_id"] for p in generated.payloads] == ["CLT-10001", "CLT-10002"]
@@ -66,7 +65,7 @@ def test_generate_zip_with_run_id(tmp_path: Path) -> None:
     generated = generate_zip(
         1,
         tmp_path,
-        now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 1, 17, 40, 0, tzinfo=UTC),
         run_id=run_id,
     )
     assert generated.run_id == run_id
@@ -77,7 +76,7 @@ def test_generate_zip_with_run_id(tmp_path: Path) -> None:
 
 
 def test_generate_zip_run_ids_do_not_collide_in_same_second(tmp_path: Path) -> None:
-    now = datetime(2026, 8, 1, 17, 40, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 1, 17, 40, 0, tzinfo=UTC)
     first = generate_zip(1, tmp_path / "a", now=now, run_id="aaaaaaaaaa")
     second = generate_zip(1, tmp_path / "b", now=now, run_id="bbbbbbbbbb")
     assert first.zip_path.name != second.zip_path.name
@@ -95,7 +94,7 @@ def test_build_holding_snapshot_payload_controls_holdings() -> None:
     payload = build_holding_snapshot_payload(
         run_id=run_id,
         holding_offsets=[0, 2],
-        now=datetime(2026, 8, 2, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 2, tzinfo=UTC),
         quantity_by_offset={0: 42.0},
         first_name="Ada",
         last_name="King",
@@ -106,11 +105,14 @@ def test_build_holding_snapshot_payload_controls_holdings() -> None:
     assert payload["first_name"] == "Ada"
     assert payload["last_name"] == "King"
     assert payload["email"] == "ada.king@example.com"
-    assert len(holdings) == 2
+    assert len(holdings) == 3  # two securities + cash
     assert holdings[0]["quantity"] == 42.0
     empty = build_holding_snapshot_payload(run_id=run_id, holding_offsets=[])
-    assert empty["accounts"][0]["holdings"] == []
-    assert empty["accounts"][0]["total_value"] == empty["accounts"][0]["cash_balance"]
+    assert len(empty["accounts"][0]["holdings"]) == 1
+    assert empty["accounts"][0]["holdings"][0]["cusip"] == "CASHUSD001"
+    assert (
+        empty["accounts"][0]["total_value"] == empty["accounts"][0]["holdings"][0]["market_value"]
+    )
 
 
 def test_build_holding_snapshot_payload_multi_account_and_shared_cusip() -> None:
@@ -118,13 +120,13 @@ def test_build_holding_snapshot_payload_multi_account_and_shared_cusip() -> None
     payload = build_holding_snapshot_payload(
         run_id=run_id,
         account_holding_offsets=[[0, 1], [2]],
-        now=datetime(2026, 8, 2, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 2, tzinfo=UTC),
     )
     assert len(payload["accounts"]) == 2
     assert payload["accounts"][0]["account_id"] == f"ACC-{run_id}-1-0"
     assert payload["accounts"][1]["account_id"] == f"ACC-{run_id}-1-1"
-    assert len(payload["accounts"][0]["holdings"]) == 2
-    assert len(payload["accounts"][1]["holdings"]) == 1
+    assert len(payload["accounts"][0]["holdings"]) == 3  # 2 securities + cash
+    assert len(payload["accounts"][1]["holdings"]) == 2  # 1 security + cash
 
     shared = build_holding_snapshot_payload(
         run_id=run_id,
@@ -140,7 +142,7 @@ def test_write_payload_zip_uses_label(tmp_path: Path) -> None:
     generated = write_payload_zip(
         [payload],
         tmp_path,
-        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC),
         run_id="lab0000001",
         label="seed_ab",
     )
@@ -155,7 +157,7 @@ def test_write_raw_client_zip_allows_invalid_json(tmp_path: Path) -> None:
         client_id="CLT-bad-1",
         body='{"client_id":"CLT-bad-1","accounts":[',
         output_dir=tmp_path,
-        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC),
         run_id="bad0000001",
         label="malformed",
     )

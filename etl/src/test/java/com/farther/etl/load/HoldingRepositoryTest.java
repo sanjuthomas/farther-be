@@ -8,8 +8,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.CurrentHolding;
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveHolding;
+import com.farther.etl.versioning.LiveVersion;
 import com.farther.etl.versioning.Versioning;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -30,23 +30,36 @@ class HoldingRepositoryTest {
     void findCloseAndInsert() {
         when(jdbc.query(
                         contains("SELECT version_number"),
-                        ArgumentMatchers.<RowMapper<CurrentVersion>>any(),
+                        ArgumentMatchers.<RowMapper<LiveVersion>>any(),
                         any(),
                         any(),
                         any()))
-                .thenReturn(List.of(new CurrentVersion(1)));
-        assertThat(repository.findCurrent("ACC-1", 9L)).contains(new CurrentVersion(1));
+                .thenReturn(List.of(new LiveVersion(1)));
+        assertThat(repository.findLive("ACC-1", 9L)).contains(new LiveVersion(1));
 
         Instant out = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("UPDATE portfolio.holding"), any(), any(), any(), any(), any())).thenReturn(1);
+        when(jdbc.update(contains("UPDATE portfolio.holding"), any(), any(), any(), any(), any()))
+                .thenReturn(1);
         repository.closeCurrent("ACC-1", 9L, 1, out);
 
-        when(jdbc.update(contains("UPDATE portfolio.holding"), any(), any(), any(), any(), any())).thenReturn(0);
+        when(jdbc.update(contains("UPDATE portfolio.holding"), any(), any(), any(), any(), any()))
+                .thenReturn(0);
         assertThatThrownBy(() -> repository.closeCurrent("ACC-1", 9L, 1, out))
                 .isInstanceOf(ConcurrentVersionException.class);
 
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
-        when(jdbc.update(contains("INSERT INTO portfolio.holding"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO portfolio.holding"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
         repository.insert(
                 "ACC-1",
@@ -74,23 +87,24 @@ class HoldingRepositoryTest {
     }
 
     @Test
-    void findCurrentByAccount() {
+    void findLiveByAccount() {
         when(jdbc.query(
                         contains("SELECT security_id, version_number"),
-                        ArgumentMatchers.<RowMapper<CurrentHolding>>any(),
+                        ArgumentMatchers.<RowMapper<LiveHolding>>any(),
                         eq("ACC-1"),
                         any()))
-                .thenReturn(List.of(new CurrentHolding(9L, 2), new CurrentHolding(11L, 1)));
+                .thenReturn(List.of(new LiveHolding(9L, 2), new LiveHolding(11L, 1)));
 
-        assertThat(repository.findCurrentByAccount("ACC-1"))
-                .containsExactly(new CurrentHolding(9L, 2), new CurrentHolding(11L, 1));
+        assertThat(repository.findLiveByAccount("ACC-1"))
+                .containsExactly(new LiveHolding(9L, 2), new LiveHolding(11L, 1));
     }
 
     @Test
     void findMaxVersion() {
         when(jdbc.query(
                         contains("SELECT MAX(version_number)"),
-                        ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
+                        ArgumentMatchers
+                                .<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
                         eq("ACC-1"),
                         eq(9L)))
                 .thenReturn(3);
@@ -99,7 +113,8 @@ class HoldingRepositoryTest {
 
         when(jdbc.query(
                         contains("SELECT MAX(version_number)"),
-                        ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
+                        ArgumentMatchers
+                                .<org.springframework.jdbc.core.ResultSetExtractor<Integer>>any(),
                         eq("ACC-1"),
                         eq(9L)))
                 .thenReturn(null);

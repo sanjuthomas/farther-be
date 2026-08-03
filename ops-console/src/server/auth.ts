@@ -53,9 +53,7 @@ export function createAuthMiddleware(config: AppConfig) {
       c.set("user", {
         sub: String(payload.sub ?? ""),
         preferredUsername:
-          typeof payload.preferred_username === "string"
-            ? payload.preferred_username
-            : undefined,
+          typeof payload.preferred_username === "string" ? payload.preferred_username : undefined,
         roles,
       });
       await next();

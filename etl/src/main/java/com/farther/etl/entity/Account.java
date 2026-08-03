@@ -25,9 +25,10 @@ public class Account {
 
     private String status;
 
-    @JsonProperty("cash_balance")
-    private BigDecimal cashBalance;
-
+    /**
+     * Feed checksum only — not persisted. Must equal sum(holdings.market_value) within ±0.02 (cash
+     * is a holding with asset_class=CASH).
+     */
     @JsonProperty("total_value")
     private BigDecimal totalValue;
 

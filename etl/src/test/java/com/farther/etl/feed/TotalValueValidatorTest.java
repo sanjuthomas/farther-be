@@ -15,18 +15,15 @@ class TotalValueValidatorTest {
 
     @Test
     void acceptsMatchingTotalWithinTolerance() {
-        Account account = account(
-                "100.00",
-                "200.01",
-                holding("50.00"),
-                holding("50.00"));
+        // Cash is a holding: 100 + 50 + 50 = 200; feed total 200.01 within ±0.02
+        Account account = account("200.01", holding("100.00"), holding("50.00"), holding("50.00"));
 
         assertThatCode(() -> validator.validate(account)).doesNotThrowAnyException();
     }
 
     @Test
     void rejectsMismatchBeyondTolerance() {
-        Account account = account("100.00", "300.00", holding("50.00"));
+        Account account = account("300.00", holding("100.00"), holding("50.00"));
 
         assertThatThrownBy(() -> validator.validate(account))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -35,27 +32,27 @@ class TotalValueValidatorTest {
     }
 
     @Test
-    void rejectsMissingCashOrTotal() {
+    void rejectsMissingTotal() {
         Account account = new Account();
         account.setAccountId("ACC-1");
-        account.setCashBalance(null);
-        account.setTotalValue(new BigDecimal("1"));
+        account.setTotalValue(null);
+        account.setHoldings(List.of(holding("1")));
 
         assertThatThrownBy(() -> validator.validate(account))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("cash_balance");
+                .hasMessageContaining("total_value is required");
     }
 
     @Test
     void acceptsDifferenceExactlyAtTolerance() {
-        Account account = account("100.00", "150.02", holding("50.00"));
+        Account account = account("150.02", holding("100.00"), holding("50.00"));
 
         assertThatCode(() -> validator.validate(account)).doesNotThrowAnyException();
     }
 
     @Test
     void rejectsDifferenceJustBeyondTolerance() {
-        Account account = account("100.00", "150.03", holding("50.00"));
+        Account account = account("150.03", holding("100.00"), holding("50.00"));
 
         assertThatThrownBy(() -> validator.validate(account))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -66,17 +63,15 @@ class TotalValueValidatorTest {
     void treatsNullHoldingsAsEmpty() {
         Account account = new Account();
         account.setAccountId("ACC-1");
-        account.setCashBalance(new BigDecimal("100.00"));
-        account.setTotalValue(new BigDecimal("100.00"));
+        account.setTotalValue(new BigDecimal("0.00"));
         account.setHoldings(null);
 
         assertThatCode(() -> validator.validate(account)).doesNotThrowAnyException();
     }
 
-    private static Account account(String cash, String total, Holding... holdings) {
+    private static Account account(String total, Holding... holdings) {
         Account account = new Account();
         account.setAccountId("ACC-1");
-        account.setCashBalance(new BigDecimal(cash));
         account.setTotalValue(new BigDecimal(total));
         account.setHoldings(List.of(holdings));
         return account;

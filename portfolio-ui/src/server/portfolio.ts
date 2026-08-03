@@ -66,10 +66,7 @@ export async function listClients(db: PortfolioDb): Promise<ClientOption[]> {
   }));
 }
 
-export async function listAsOfDates(
-  db: PortfolioDb,
-  clientId: string,
-): Promise<string[]> {
+export async function listAsOfDates(db: PortfolioDb, clientId: string): Promise<string[]> {
   const result = await db.query<{ as_of_date: Date | string }>(
     `
     SELECT DISTINCT as_of_date

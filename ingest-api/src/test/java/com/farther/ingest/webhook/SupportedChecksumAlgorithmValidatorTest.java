@@ -21,13 +21,15 @@ class SupportedChecksumAlgorithmValidatorTest {
 
     @Test
     void acceptsSha256() {
-        Set<ConstraintViolation<FeedArrivedRequest>> violations = validator.validate(request("SHA-256"));
+        Set<ConstraintViolation<FeedArrivedRequest>> violations =
+                validator.validate(request("SHA-256"));
         assertThat(violations).isEmpty();
     }
 
     @Test
     void rejectsUnknownAlgorithmWithAcceptedValuesMessage() {
-        Set<ConstraintViolation<FeedArrivedRequest>> violations = validator.validate(request("MD5"));
+        Set<ConstraintViolation<FeedArrivedRequest>> violations =
+                validator.validate(request("MD5"));
         assertThat(violations).isNotEmpty();
         assertThat(violations.iterator().next().getMessage())
                 .contains("MD5")

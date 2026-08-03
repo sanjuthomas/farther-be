@@ -10,12 +10,9 @@ public record FeedArrivedRequest(
         @NotBlank String eventType,
         @NotNull Instant occurredAt,
         @NotBlank String source,
-        @NotNull @Valid FeedPayload feed
-) {
+        @NotNull @Valid FeedPayload feed) {
     public record FeedPayload(
             @NotBlank String absolutePath,
             @NotBlank String checksum,
-            @NotBlank @SupportedChecksumAlgorithm String checksumAlgorithm
-    ) {
-    }
+            @NotBlank @SupportedChecksumAlgorithm String checksumAlgorithm) {}
 }

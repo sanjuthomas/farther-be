@@ -11,7 +11,8 @@ import tools.jackson.databind.ObjectMapper;
 @Repository
 public class JdbcWebhookEventRepository implements WebhookEventRepository {
 
-    private static final String INSERT_ACCEPTED = """
+    private static final String INSERT_ACCEPTED =
+            """
             INSERT INTO ops.webhook_event (
                 event_id,
                 event_type,
@@ -54,7 +55,8 @@ public class JdbcWebhookEventRepository implements WebhookEventRepository {
         try {
             return objectMapper.writeValueAsString(request);
         } catch (JacksonException ex) {
-            throw new IllegalStateException("Failed to serialize webhook payload for eventId=" + request.eventId(), ex);
+            throw new IllegalStateException(
+                    "Failed to serialize webhook payload for eventId=" + request.eventId(), ex);
         }
     }
 }

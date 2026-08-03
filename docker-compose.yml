@@ -308,6 +308,7 @@ services:
       ETL_BASE_URL: http://etl:8086
       ETL_HEALTH_URLS: http://farther-be-etl-1:8086,http://farther-be-etl-2:8086,http://farther-be-etl-3:8086,http://farther-be-etl-4:8086
       OPS_CONSOLE_BASE_URL: http://ops-console:8085
+      PORTFOLIO_UI_BASE_URL: http://portfolio-ui:8095
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_CONNECT_URL: http://kafka-connect:8083
       KAFKA_CONNECTOR_NAME: feed-file-connector
@@ -331,6 +332,8 @@ services:
       etl:
         condition: service_started
       ops-console:
+        condition: service_started
+      portfolio-ui:
         condition: service_started
       kafka:
         condition: service_healthy

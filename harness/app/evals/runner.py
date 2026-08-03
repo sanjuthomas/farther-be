@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -92,7 +92,9 @@ class EvalRunner:
 
                 event_queue: asyncio.Queue[EvalEvent | None] = asyncio.Queue()
 
-                async def capture_log(message: str, queue: asyncio.Queue[EvalEvent | None] = event_queue) -> None:
+                async def capture_log(
+                    message: str, queue: asyncio.Queue[EvalEvent | None] = event_queue
+                ) -> None:
                     await queue.put(EvalEvent(type="log", payload={"message": message}))
 
                 ctx = EvalCaseContext(
@@ -148,7 +150,7 @@ class EvalRunner:
             await event_queue.put(
                 EvalEvent(type="log", payload={"message": f"SKIPPED {case.case_id}: {exc}"})
             )
-        except Exception as exc:  # noqa: BLE001 - report as failed case
+        except Exception as exc:
             result.status = "failed"
             result.detail = str(exc)
             await event_queue.put(
@@ -184,4 +186,4 @@ class EvalRunner:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

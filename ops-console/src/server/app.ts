@@ -74,9 +74,7 @@ export function createApp(deps: AppDeps): Hono {
     ),
   );
 
-  api.get("/portfolio", async (c) =>
-    c.json(await fetchPortfolioSnapshot(deps.portfolioDb)),
-  );
+  api.get("/portfolio", async (c) => c.json(await fetchPortfolioSnapshot(deps.portfolioDb)));
 
   app.route("/api", api);
 

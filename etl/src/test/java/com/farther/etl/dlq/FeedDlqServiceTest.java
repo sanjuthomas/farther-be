@@ -26,7 +26,8 @@ import tools.jackson.databind.json.JsonMapper;
 class FeedDlqServiceTest {
 
     private final FeedDlqRepository repository = Mockito.mock(FeedDlqRepository.class);
-    private final PlatformTransactionManager txManager = Mockito.mock(PlatformTransactionManager.class);
+    private final PlatformTransactionManager txManager =
+            Mockito.mock(PlatformTransactionManager.class);
     private final JsonMapper objectMapper = JsonMapper.shared();
     private FeedDlqService service;
 
@@ -215,7 +216,8 @@ class FeedDlqServiceTest {
         ConsumerRecord<String, String> record =
                 new ConsumerRecord<>("portfolio", 1, 2L, null, "not-json");
 
-        service.recordFromKafkaRecord(record, new IllegalArgumentException("client_id is required"), 1);
+        service.recordFromKafkaRecord(
+                record, new IllegalArgumentException("client_id is required"), 1);
 
         verify(repository)
                 .insert(
@@ -241,7 +243,10 @@ class FeedDlqServiceTest {
         message.setAbsolutePath("/does/not/exist.json");
 
         service.recordPoison(
-                message, new PoisonFeedException(FeedErrorCode.STAGING_FILE_MISSING, "gone"), null, 1);
+                message,
+                new PoisonFeedException(FeedErrorCode.STAGING_FILE_MISSING, "gone"),
+                null,
+                1);
 
         verify(repository)
                 .insert(

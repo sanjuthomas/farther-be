@@ -102,7 +102,9 @@ def decode_jwt_payload(access_token: str) -> dict[str, Any]:
         return {}
 
 
-def access_token_expired(access_token: str, skew_seconds: int = _TOKEN_REFRESH_SKEW_SECONDS) -> bool:
+def access_token_expired(
+    access_token: str, skew_seconds: int = _TOKEN_REFRESH_SKEW_SECONDS
+) -> bool:
     payload = decode_jwt_payload(access_token)
     exp = payload.get("exp")
     if not isinstance(exp, (int, float)):

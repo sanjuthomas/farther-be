@@ -19,15 +19,18 @@ import tools.jackson.core.JacksonException;
 public class KafkaErrorHandlerConfig {
 
     @Bean
-    public DefaultErrorHandler kafkaErrorHandler(FeedDlqService feedDlqService, EtlProperties properties) {
+    public DefaultErrorHandler kafkaErrorHandler(
+            FeedDlqService feedDlqService, EtlProperties properties) {
         int unknownMaxAttempts = Math.max(1, properties.getUnknownRetry().getMaxAttempts());
         long unknownIntervalMs = Math.max(0L, properties.getUnknownRetry().getInitialIntervalMs());
         long transientIntervalMs = Math.max(0L, properties.getDbRetry().getInitialIntervalMs());
 
-        DefaultErrorHandler handler = new DefaultErrorHandler(
-                recoverer(feedDlqService, unknownMaxAttempts),
-                new FixedBackOff(unknownIntervalMs, Math.max(0L, unknownMaxAttempts - 1L)));
-        handler.setBackOffFunction(backOffFunction(unknownMaxAttempts, unknownIntervalMs, transientIntervalMs));
+        DefaultErrorHandler handler =
+                new DefaultErrorHandler(
+                        recoverer(feedDlqService, unknownMaxAttempts),
+                        new FixedBackOff(unknownIntervalMs, Math.max(0L, unknownMaxAttempts - 1L)));
+        handler.setBackOffFunction(
+                backOffFunction(unknownMaxAttempts, unknownIntervalMs, transientIntervalMs));
         handler.addNotRetryableExceptions(
                 PoisonFeedException.class,
                 IllegalArgumentException.class,
@@ -37,7 +40,8 @@ public class KafkaErrorHandlerConfig {
         return handler;
     }
 
-    static ConsumerRecordRecoverer recoverer(FeedDlqService feedDlqService, int unknownMaxAttempts) {
+    static ConsumerRecordRecoverer recoverer(
+            FeedDlqService feedDlqService, int unknownMaxAttempts) {
         return (ConsumerRecord<?, ?> record, Exception exception) -> {
             if (FeedFailureClassifier.isTransient(exception)) {
                 // Invariant: never skip a transient failure into DLQ / past the offset.

@@ -10,8 +10,7 @@ import lombok.Data;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class Holding {
 
-    @JsonUnwrapped
-    private Security security = new Security();
+    @JsonUnwrapped private Security security = new Security();
 
     private BigDecimal quantity;
 

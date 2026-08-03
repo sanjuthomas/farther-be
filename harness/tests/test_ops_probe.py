@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -19,9 +19,7 @@ def test_derive_ops_database_url() -> None:
         == "postgresql://farther:farther@postgres:5432/farther_ops"
     )
     assert (
-        derive_ops_database_url(
-            "postgresql://farther:farther@postgres:5432/farther_ops"
-        )
+        derive_ops_database_url("postgresql://farther:farther@postgres:5432/farther_ops")
         == "postgresql://farther:farther@postgres:5432/farther_ops"
     )
 
@@ -32,7 +30,7 @@ def test_derive_ops_database_url_rejects_unknown() -> None:
 
 
 def test_stager_snapshot_ready_and_durations() -> None:
-    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
     claimed = recorded + timedelta(seconds=5.1)
     processed = claimed + timedelta(seconds=0.05)
     snap = StagerSnapshot(
@@ -47,16 +45,14 @@ def test_stager_snapshot_ready_and_durations() -> None:
     assert snap.process_s == pytest.approx(0.05)
     assert snap.stager_s == pytest.approx(5.15)
     assert not StagerSnapshot(1, True).ready(expected_files=1)
-    assert not StagerSnapshot(0, True, recorded, claimed, processed).ready(
-        expected_files=1
-    )
+    assert not StagerSnapshot(0, True, recorded, claimed, processed).ready(expected_files=1)
 
 
 @pytest.mark.asyncio
 async def test_wait_for_stager_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
     logs: list[str] = []
-    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
     claimed = recorded + timedelta(seconds=4.0)
     processed = claimed + timedelta(milliseconds=20)
 
@@ -112,19 +108,11 @@ async def test_wait_for_stager_times_out(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_failed_webhook_snapshot_ready() -> None:
-    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
-    assert FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 0).ready(
-        min_attempts=3
-    )
-    assert not FailedWebhookSnapshot("FAILED", 2, "escapes", failed_at, 0).ready(
-        min_attempts=3
-    )
-    assert not FailedWebhookSnapshot("ACCEPTED", 3, "escapes", failed_at, 0).ready(
-        min_attempts=3
-    )
-    assert not FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 1).ready(
-        min_attempts=3
-    )
+    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
+    assert FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 0).ready(min_attempts=3)
+    assert not FailedWebhookSnapshot("FAILED", 2, "escapes", failed_at, 0).ready(min_attempts=3)
+    assert not FailedWebhookSnapshot("ACCEPTED", 3, "escapes", failed_at, 0).ready(min_attempts=3)
+    assert not FailedWebhookSnapshot("FAILED", 3, "escapes", failed_at, 1).ready(min_attempts=3)
 
 
 @pytest.mark.asyncio
@@ -133,7 +121,7 @@ async def test_wait_for_webhook_failed_succeeds(
 ) -> None:
     calls = {"n": 0}
     logs: list[str] = []
-    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    failed_at = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
 
     async def fake_fetch(database_url: str, **_kwargs) -> FailedWebhookSnapshot:
         del database_url
@@ -145,9 +133,7 @@ async def test_wait_for_webhook_failed_succeeds(
     async def capture(message: str) -> None:
         logs.append(message)
 
-    monkeypatch.setattr(
-        "app.evals.ops_probe.fetch_failed_webhook_snapshot", fake_fetch
-    )
+    monkeypatch.setattr("app.evals.ops_probe.fetch_failed_webhook_snapshot", fake_fetch)
     monkeypatch.setattr("app.evals.ops_probe.asyncio.sleep", _noop_sleep)
 
     snap = await wait_for_webhook_failed(

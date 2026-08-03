@@ -13,15 +13,12 @@ public record StagerProperties(
         long claimLeaseMs,
         /** How often the stale-claim sweeper runs. */
         long staleClaimSweepMs,
-        DbRetry dbRetry
-) {
+        DbRetry dbRetry) {
     public record DbRetry(
             int maxAttempts,
             long initialIntervalMs,
             double multiplier,
-            double randomizationFactor
-    ) {
-    }
+            double randomizationFactor) {}
 
     public long claimLeaseSeconds() {
         return Math.max(1L, claimLeaseMs / 1000L);

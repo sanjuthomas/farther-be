@@ -8,7 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveClient;
 import com.farther.etl.versioning.Versioning;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -25,16 +25,22 @@ class ClientRepositoryTest {
     private final ClientRepository repository = new ClientRepository(jdbc);
 
     @Test
-    void findCurrentReturnsVersion() {
-        when(jdbc.query(contains("FROM portfolio.client"), ArgumentMatchers.<RowMapper<CurrentVersion>>any(), any(), any()))
-                .thenReturn(List.of(new CurrentVersion(1)));
+    void findLiveReturnsClientFields() {
+        LiveClient current = new LiveClient(1, "Ada", "Lovelace", "a@b.c", "ADV-1");
+        when(jdbc.query(
+                        contains("FROM portfolio.client"),
+                        ArgumentMatchers.<RowMapper<LiveClient>>any(),
+                        any(),
+                        any()))
+                .thenReturn(List.of(current));
 
-        assertThat(repository.findCurrent("CLT-1")).contains(new CurrentVersion(1));
+        assertThat(repository.findLive("CLT-1")).contains(current);
     }
 
     @Test
     void closeCurrentRequiresExactlyOneRow() {
-        when(jdbc.update(contains("UPDATE portfolio.client"), any(), any(), any(), any())).thenReturn(0);
+        when(jdbc.update(contains("UPDATE portfolio.client"), any(), any(), any(), any()))
+                .thenReturn(0);
 
         assertThatThrownBy(() -> repository.closeCurrent("CLT-1", 1, Instant.now()))
                 .isInstanceOf(ConcurrentVersionException.class);
@@ -44,7 +50,17 @@ class ClientRepositoryTest {
     void insertWritesClient() {
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
         Instant in = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("INSERT INTO portfolio.client"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO portfolio.client"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
 
         repository.insert("CLT-1", 1, "Ada", "Lovelace", "a@b.c", "ADV-1", event, in);

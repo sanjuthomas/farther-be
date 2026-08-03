@@ -12,8 +12,8 @@ import static org.mockito.Mockito.when;
 import com.farther.stager.claim.ClaimedWebhookEvent;
 import com.farther.stager.claim.WebhookEventClaimRepository;
 import com.farther.stager.config.StagerProperties;
-import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.StagedFile;
+import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.ZipUnpacker;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.retry.Retry;
@@ -31,28 +31,36 @@ import org.springframework.dao.EmptyResultDataAccessException;
 
 class StagingSchedulerTest {
 
-    private final WebhookEventClaimRepository claimRepository = Mockito.mock(WebhookEventClaimRepository.class);
-    private final StagingCompletionService completionService = Mockito.mock(StagingCompletionService.class);
+    private final WebhookEventClaimRepository claimRepository =
+            Mockito.mock(WebhookEventClaimRepository.class);
+    private final StagingCompletionService completionService =
+            Mockito.mock(StagingCompletionService.class);
     private final ZipUnpacker zipUnpacker = Mockito.mock(ZipUnpacker.class);
-    private final StagerProperties properties = new StagerProperties(
-            "stager-1",
-            Path.of("/farther-feed/staging"),
-            5000L,
-            3,
-            300_000L,
-            300_000L,
-            new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
-    private final Retry retry = Retry.of(
-            "dbRetry",
-            RetryConfig.custom()
-                    .maxAttempts(3)
-                    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(1), 1.0))
-                    .retryExceptions(DataAccessResourceFailureException.class)
-                    .ignoreExceptions(
-                            DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
-                    .build());
+    private final StagerProperties properties =
+            new StagerProperties(
+                    "stager-1",
+                    Path.of("/farther-feed/staging"),
+                    5000L,
+                    3,
+                    300_000L,
+                    300_000L,
+                    new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
+    private final Retry retry =
+            Retry.of(
+                    "dbRetry",
+                    RetryConfig.custom()
+                            .maxAttempts(3)
+                            .intervalFunction(
+                                    IntervalFunction.ofExponentialBackoff(
+                                            Duration.ofMillis(1), 1.0))
+                            .retryExceptions(DataAccessResourceFailureException.class)
+                            .ignoreExceptions(
+                                    DataIntegrityViolationException.class,
+                                    EmptyResultDataAccessException.class)
+                            .build());
     private final StagingScheduler scheduler =
-            new StagingScheduler(claimRepository, completionService, zipUnpacker, properties, retry);
+            new StagingScheduler(
+                    claimRepository, completionService, zipUnpacker, properties, retry);
 
     @BeforeEach
     void resetMocks() {
@@ -73,13 +81,15 @@ class StagingSchedulerTest {
     void pollExtractsRecordsCoordinatesAndMarksProcessed() throws Exception {
         Path zip = Path.of("/farther-feed/landing/feed.zip");
         ClaimedWebhookEvent claimed = new ClaimedWebhookEvent(9L, "evt-1", zip, "stager-1", 0);
-        StagingResult result = new StagingResult(
-                Path.of("/farther-feed/staging/feed.zip"),
-                List.of(new StagedFile(
-                        "feed.zip",
-                        "CLT-1.json",
-                        "CLT-1",
-                        Path.of("/farther-feed/staging/feed.zip/CLT-1.json"))));
+        StagingResult result =
+                new StagingResult(
+                        Path.of("/farther-feed/staging/feed.zip"),
+                        List.of(
+                                new StagedFile(
+                                        "feed.zip",
+                                        "CLT-1.json",
+                                        "CLT-1",
+                                        Path.of("/farther-feed/staging/feed.zip/CLT-1.json"))));
         when(claimRepository.claimNextAccepted("stager-1")).thenReturn(Optional.of(claimed));
         when(zipUnpacker.unpack(zip, properties.stagingDir())).thenReturn(result);
 
@@ -128,7 +138,8 @@ class StagingSchedulerTest {
         ClaimedWebhookEvent claimed = new ClaimedWebhookEvent(9L, "evt-1", zip, "stager-1", 0);
         when(claimRepository.claimNextAccepted("stager-1")).thenReturn(Optional.of(claimed));
         when(zipUnpacker.unpack(eq(zip), any()))
-                .thenThrow(new java.io.IOException("boom", new IllegalStateException("root-cause")));
+                .thenThrow(
+                        new java.io.IOException("boom", new IllegalStateException("root-cause")));
         when(claimRepository.incrementUnzipAttempt(9L, "stager-1", "root-cause")).thenReturn(0);
 
         scheduler.pollAndStage();
@@ -143,13 +154,15 @@ class StagingSchedulerTest {
     void pollRetriesDbCompletionThenReleasesWithoutBurningUnzipAttempts() throws Exception {
         Path zip = Path.of("/farther-feed/landing/feed.zip");
         ClaimedWebhookEvent claimed = new ClaimedWebhookEvent(9L, "evt-1", zip, "stager-1", 0);
-        StagingResult result = new StagingResult(
-                Path.of("/farther-feed/staging/feed.zip"),
-                List.of(new StagedFile(
-                        "feed.zip",
-                        "CLT-1.json",
-                        "CLT-1",
-                        Path.of("/farther-feed/staging/feed.zip/CLT-1.json"))));
+        StagingResult result =
+                new StagingResult(
+                        Path.of("/farther-feed/staging/feed.zip"),
+                        List.of(
+                                new StagedFile(
+                                        "feed.zip",
+                                        "CLT-1.json",
+                                        "CLT-1",
+                                        Path.of("/farther-feed/staging/feed.zip/CLT-1.json"))));
         when(claimRepository.claimNextAccepted("stager-1")).thenReturn(Optional.of(claimed));
         when(zipUnpacker.unpack(zip, properties.stagingDir())).thenReturn(result);
         Mockito.doThrow(new DataAccessResourceFailureException("db down"))
@@ -158,9 +171,12 @@ class StagingSchedulerTest {
 
         scheduler.pollAndStage();
 
-        verify(completionService, times(3)).recordCoordinatesAndMarkProcessed(claimed, result, "stager-1");
+        verify(completionService, times(3))
+                .recordCoordinatesAndMarkProcessed(claimed, result, "stager-1");
         verify(claimRepository, never()).incrementUnzipAttempt(anyLong(), any(), any());
-        verify(claimRepository).releaseToAccepted(eq(9L), eq("stager-1"), org.mockito.ArgumentMatchers.contains("db down"));
+        verify(claimRepository)
+                .releaseToAccepted(
+                        eq(9L), eq("stager-1"), org.mockito.ArgumentMatchers.contains("db down"));
         verify(claimRepository, never()).markFailed(anyLong(), any(), any());
         verify(claimRepository, never()).releaseToAccepted(anyLong(), any(), isNull());
     }

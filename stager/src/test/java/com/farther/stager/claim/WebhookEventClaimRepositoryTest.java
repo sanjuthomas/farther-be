@@ -24,7 +24,8 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 class WebhookEventClaimRepositoryTest {
 
     private final JdbcTemplate jdbcTemplate = Mockito.mock(JdbcTemplate.class);
-    private final PlatformTransactionManager txManager = Mockito.mock(PlatformTransactionManager.class);
+    private final PlatformTransactionManager txManager =
+            Mockito.mock(PlatformTransactionManager.class);
     private final WebhookEventClaimRepository repository =
             new WebhookEventClaimRepository(jdbcTemplate, txManager);
 
@@ -36,8 +37,10 @@ class WebhookEventClaimRepositoryTest {
     @Test
     void claimNextAcceptedReturnsMappedRow() {
         ClaimedWebhookEvent claimed =
-                new ClaimedWebhookEvent(1L, "evt-1", Path.of("/farther-feed/landing/a.zip"), "stager-1", 1);
-        when(jdbcTemplate.queryForObject(contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
+                new ClaimedWebhookEvent(
+                        1L, "evt-1", Path.of("/farther-feed/landing/a.zip"), "stager-1", 1);
+        when(jdbcTemplate.queryForObject(
+                        contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
                 .thenReturn(claimed);
 
         Optional<ClaimedWebhookEvent> result = repository.claimNextAccepted("stager-1");
@@ -47,7 +50,8 @@ class WebhookEventClaimRepositoryTest {
 
     @Test
     void claimNextAcceptedReturnsEmptyWhenNone() {
-        when(jdbcTemplate.queryForObject(contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
+        when(jdbcTemplate.queryForObject(
+                        contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
                 .thenThrow(new EmptyResultDataAccessException(1));
 
         assertThat(repository.claimNextAccepted("stager-1")).isEmpty();
@@ -91,12 +95,18 @@ class WebhookEventClaimRepositoryTest {
         String tooLong = "y".repeat(2001);
         repository.releaseToAccepted(3L, "stager-1", tooLong);
 
-        verify(jdbcTemplate).update(contains("ACCEPTED"), eq("y".repeat(2000)), eq(3L), eq("stager-1"));
+        verify(jdbcTemplate)
+                .update(contains("ACCEPTED"), eq("y".repeat(2000)), eq(3L), eq("stager-1"));
     }
 
     @Test
     void incrementUnzipAttemptReturnsNewCount() {
-        when(jdbcTemplate.queryForObject(contains("attempt_count"), eq(Integer.class), eq("boom"), eq(3L), eq("stager-1")))
+        when(jdbcTemplate.queryForObject(
+                        contains("attempt_count"),
+                        eq(Integer.class),
+                        eq("boom"),
+                        eq(3L),
+                        eq("stager-1")))
                 .thenReturn(2);
 
         assertThat(repository.incrementUnzipAttempt(3L, "stager-1", "boom")).isEqualTo(2);
@@ -104,7 +114,8 @@ class WebhookEventClaimRepositoryTest {
 
     @Test
     void markFailedRequiresSingleRowUpdate() {
-        when(jdbcTemplate.update(contains("FAILED"), eq("corrupt"), eq(3L), eq("stager-1"))).thenReturn(1);
+        when(jdbcTemplate.update(contains("FAILED"), eq("corrupt"), eq(3L), eq("stager-1")))
+                .thenReturn(1);
 
         repository.markFailed(3L, "stager-1", "corrupt");
 
@@ -113,7 +124,8 @@ class WebhookEventClaimRepositoryTest {
 
     @Test
     void markFailedFailsWhenNoRowUpdated() {
-        when(jdbcTemplate.update(contains("FAILED"), eq("corrupt"), eq(3L), eq("stager-1"))).thenReturn(0);
+        when(jdbcTemplate.update(contains("FAILED"), eq("corrupt"), eq(3L), eq("stager-1")))
+                .thenReturn(0);
 
         assertThatThrownBy(() -> repository.markFailed(3L, "stager-1", "corrupt"))
                 .isInstanceOf(IllegalStateException.class)
@@ -134,11 +146,7 @@ class WebhookEventClaimRepositoryTest {
 
     @Test
     void reclaimStaleProcessingClaimsClampsLeaseToAtLeastOneSecond() {
-        when(jdbcTemplate.query(
-                        contains("make_interval"),
-                        any(RowMapper.class),
-                        any(),
-                        eq(1)))
+        when(jdbcTemplate.query(contains("make_interval"), any(RowMapper.class), any(), eq(1)))
                 .thenReturn(List.of());
 
         assertThat(repository.reclaimStaleProcessingClaims(0L)).isEmpty();

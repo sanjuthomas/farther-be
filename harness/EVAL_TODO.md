@@ -10,7 +10,7 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 ## Done (baseline)
 
 - [x] `pipeline_e2e` / `multi_client_pipeline` — happy-path load
-- [x] `entity_version_bump` — reload bumps versions + closes prior
+- [x] `entity_version_bump` — reload bumps account+holding versions; unchanged advisor/client/security stay v1
 - [x] `holding_snapshot` — update, add, partial sell, full sell, re-add
 - [x] `holding_alternating` — AB → A → B → AB (swap + dual re-open)
 - [x] `client_profile_change` — last name + email change on same `client_id`
@@ -27,22 +27,17 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `total_value_rejected` — bad total_value → `ops.feed_dlq` (`TOTAL_VALUE`); no current portfolio rows
 - [x] `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
 - [x] `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
+- [x] `account_opened_date_immutable_dlq` — changed `opened_date` → `ACCOUNT_IMMUTABLE`; seeded rows unchanged
+- [x] `account_type_immutable_dlq` / `account_custodian_immutable_dlq` / `account_client_id_immutable_dlq`
+- [x] `missing_field_dlq` — missing `total_value` → `MISSING_FIELD`
+- [x] `type_mismatch_dlq` — non-numeric quantity → `TYPE_MISMATCH`
+- [x] `client_id_mismatch_dlq` — zip entry vs JSON `client_id` → `CLIENT_ID_MISMATCH`
 - [x] `account_balances_update` — new cash/total/as_of; current matches; prior version closed
-- [x] `security_cusip_identity` — same CUSIP, new ticker/description; stable `security_id`, version bump
+- [x] `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
 - [x] `holding_cross_account_isolation` — sell CUSIP X from ACC-0 only; ACC-1 stays current
-
----
-
-## Medium (relationship / lifecycle)
-
-- [ ] `multi_account_partial_feed` — day1 ACC-1+ACC-2; day2 only ACC-1 in feed. **Pin today’s behavior:** absent account is **not** closed (known product gap; see AGENTS out-of-scope). Prevents silent “fixes” later
-
----
-
-## Negative / poison (pipeline integrity)
-
-- [ ] `duplicate_holding_cusip_in_account` — two holdings with the same CUSIP in one account; pin reject vs last-wins (whichever we choose) so ETL behavior is stable
-- [ ] `at_most_one_current_row` — after a multi-step reload, for client/account/holding business keys: `COUNT(*) … WHERE out = CURRENT_OUT` = 1
+- [x] `partial_account_feed_dlq` — day1 ACC-0+ACC-1; day2 ACC-0 only → `PARTIAL_ACCOUNT_FEED`; seeded rows unchanged
+- [x] `duplicate_holding_cusip_in_account` — duplicate CUSIP in one account → last-wins quantity (same-feed collapse)
+- [x] `at_most_one_current_row` — after AB→A→AB, one current row per key; unchanged client stays v1
 
 ---
 
@@ -58,21 +53,22 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] `closed_with_holdings_dlq` harness eval
 - [x] `unknown_account_status_dlq` harness eval
 - [x] `malformed_json_no_partial_write` harness eval
+- [x] `ACCOUNT_IMMUTABLE` harness evals (opened_date / account_type / custodian / client_id)
+- [x] `MISSING_FIELD` / `TYPE_MISMATCH` / `CLIENT_ID_MISMATCH` harness evals
+- [x] `partial_account_feed_dlq` — omit open account → `PARTIAL_ACCOUNT_FEED`
 - [ ] DLQ ops-console surface + repair / replay
 
 ---
 
 ## Lower / later (policy or harness hardness)
 
-- [ ] Close **accounts** absent from a client feed — blocked until product policy exists
 - [ ] Out-of-order / late `last_updated` — no event-time ordering yet
 - [ ] Concurrent double-load of same client — prefer unit-level `ConcurrentVersionException`; full harness race is optional
+
+Open-account coverage is **all-or-nothing** (see AGENTS.md): omitting a current non-`CLOSED` account rejects the whole feed (`PARTIAL_ACCOUNT_FEED`). Pinned by `partial_account_feed_dlq`.
 
 ---
 
 ## Suggested next batch
 
-1. `multi_account_partial_feed` (pin absent-account behavior)
-2. `duplicate_holding_cusip_in_account`
-3. DLQ ops-console surface
-4. `at_most_one_current_row`
+1. DLQ ops-console surface

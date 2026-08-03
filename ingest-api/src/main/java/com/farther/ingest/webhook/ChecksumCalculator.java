@@ -10,12 +10,12 @@ import java.util.HexFormat;
 
 final class ChecksumCalculator {
 
-    private ChecksumCalculator() {
-    }
+    private ChecksumCalculator() {}
 
     static String compute(Path path, String checksumAlgorithm) {
         if (!SupportedChecksumAlgorithms.isSupported(checksumAlgorithm)) {
-            throw new IllegalArgumentException(SupportedChecksumAlgorithms.unsupportedMessage(checksumAlgorithm));
+            throw new IllegalArgumentException(
+                    SupportedChecksumAlgorithms.unsupportedMessage(checksumAlgorithm));
         }
 
         try {
@@ -29,7 +29,8 @@ final class ChecksumCalculator {
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("JVM does not support " + SupportedChecksumAlgorithms.SHA_256, ex);
+            throw new IllegalStateException(
+                    "JVM does not support " + SupportedChecksumAlgorithms.SHA_256, ex);
         } catch (IOException ex) {
             throw new FeedFileReadException(path, ex);
         }

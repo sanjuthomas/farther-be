@@ -19,16 +19,19 @@ public class DbRetryConfiguration {
     @Bean(name = DB_RETRY)
     public Retry dbRetry(IngestProperties properties) {
         IngestProperties.DbRetry settings = properties.dbRetry();
-        RetryConfig config = RetryConfig.custom()
-                .maxAttempts(settings.maxAttempts())
-                .intervalFunction(IntervalFunction.ofExponentialRandomBackoff(
-                        Duration.ofMillis(settings.initialIntervalMs()),
-                        settings.multiplier(),
-                        settings.randomizationFactor()))
-                .retryExceptions(DataAccessException.class, TransactionException.class)
-                .ignoreExceptions(
-                        DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
-                .build();
+        RetryConfig config =
+                RetryConfig.custom()
+                        .maxAttempts(settings.maxAttempts())
+                        .intervalFunction(
+                                IntervalFunction.ofExponentialRandomBackoff(
+                                        Duration.ofMillis(settings.initialIntervalMs()),
+                                        settings.multiplier(),
+                                        settings.randomizationFactor()))
+                        .retryExceptions(DataAccessException.class, TransactionException.class)
+                        .ignoreExceptions(
+                                DataIntegrityViolationException.class,
+                                EmptyResultDataAccessException.class)
+                        .build();
         return Retry.of(DB_RETRY, config);
     }
 }

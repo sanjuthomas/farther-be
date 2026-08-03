@@ -35,10 +35,7 @@ export function loadConfig(): AppConfig {
       "PORTFOLIO_DATABASE_URL",
       "postgresql://farther:farther@localhost:5433/farther",
     ),
-    keycloakIssuer: env(
-      "KEYCLOAK_ISSUER",
-      "http://localhost:8083/realms/farther",
-    ),
+    keycloakIssuer: env("KEYCLOAK_ISSUER", "http://localhost:8083/realms/farther"),
     keycloakJwksUri: env(
       "KEYCLOAK_JWKS_URI",
       "http://localhost:8083/realms/farther/protocol/openid-connect/certs",

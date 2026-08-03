@@ -15,32 +15,36 @@ class SecurityConfigTest {
 
     @Test
     void extractAuthoritiesMapsRealmRolesToSpringRoles() {
-        Jwt jwt = Jwt.withTokenValue("token")
-                .header("alg", "none")
-                .claim("realm_access", Map.of("roles", List.of("admin", "offline_access")))
-                .issuedAt(Instant.now())
-                .expiresAt(Instant.now().plusSeconds(60))
-                .build();
+        Jwt jwt =
+                Jwt.withTokenValue("token")
+                        .header("alg", "none")
+                        .claim("realm_access", Map.of("roles", List.of("admin", "offline_access")))
+                        .issuedAt(Instant.now())
+                        .expiresAt(Instant.now().plusSeconds(60))
+                        .build();
 
-        var authorities = securityConfig.extractAuthorities(jwt).stream()
-                .map(GrantedAuthority::getAuthority)
-                .toList();
+        var authorities =
+                securityConfig.extractAuthorities(jwt).stream()
+                        .map(GrantedAuthority::getAuthority)
+                        .toList();
 
         assertThat(authorities).contains("ROLE_ADMIN", "ROLE_OFFLINE_ACCESS");
     }
 
     @Test
     void extractAuthoritiesSupportsDirectRolesClaimAndRolePrefix() {
-        Jwt jwt = Jwt.withTokenValue("token")
-                .header("alg", "none")
-                .claim("roles", List.of("ROLE_ADMIN", "viewer"))
-                .issuedAt(Instant.now())
-                .expiresAt(Instant.now().plusSeconds(60))
-                .build();
+        Jwt jwt =
+                Jwt.withTokenValue("token")
+                        .header("alg", "none")
+                        .claim("roles", List.of("ROLE_ADMIN", "viewer"))
+                        .issuedAt(Instant.now())
+                        .expiresAt(Instant.now().plusSeconds(60))
+                        .build();
 
-        var authorities = securityConfig.extractAuthorities(jwt).stream()
-                .map(GrantedAuthority::getAuthority)
-                .toList();
+        var authorities =
+                securityConfig.extractAuthorities(jwt).stream()
+                        .map(GrantedAuthority::getAuthority)
+                        .toList();
 
         assertThat(authorities).containsExactlyInAnyOrder("ROLE_ADMIN", "ROLE_VIEWER");
     }

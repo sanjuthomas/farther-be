@@ -143,6 +143,7 @@
     .badge.skipped { color: var(--skip); border-color: #e2d3a4; background: #f8f1dc; }
     .badge.running { color: var(--accent); border-color: #a9d4cb; background: #e8f5f1; }
     #eval-log,
+    #dlq-log,
     #load-log,
     #stress-log {
       width: 100%;
@@ -169,35 +170,43 @@
     .hint { color: #405064; margin: 0 0 1rem; }
     .health-grid {
       display: grid;
-      grid-template-columns: repeat(8, minmax(0, 1fr));
-      gap: 0.55rem;
+      grid-template-columns: repeat(9, minmax(0, 1fr));
+      gap: 0.4rem;
     }
     .health-card {
       border: 1px solid var(--line);
       background: #fff;
-      padding: 0.55rem 0.6rem;
+      padding: 0.4rem 0.45rem;
       min-width: 0;
     }
     .health-card .row {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 0.35rem;
+      gap: 0.25rem;
     }
     .health-card .row strong {
-      font-size: 0.88rem;
-      line-height: 1.2;
+      font-size: 0.78rem;
+      line-height: 1.15;
       word-break: break-word;
+    }
+    .health-card .badge {
+      font-size: 0.72rem;
+      padding: 0.2rem 0.4rem;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .badge.up { color: var(--pass); border-color: #b7dcc8; background: #eef8f2; }
     .badge.down { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
     .badge.checking { color: var(--pending); }
-    @media (max-width: 1100px) {
-      .health-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    @media (max-width: 1200px) {
+      .health-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
     }
     @media (max-width: 720px) {
       .dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -244,6 +253,12 @@
         <div class="health-card" data-service="ops-console">
           <div class="row">
             <strong>ops-console</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+        </div>
+        <div class="health-card" data-service="portfolio-ui">
+          <div class="row">
+            <strong>portfolio-ui</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>
@@ -298,18 +313,19 @@
         <button type="button" id="run-evals">Start integration tests</button>
       </div>
       <p class="hint">
-        Runs live checks against ingest-api: checksum match (accept) and checksum mismatch (reject).
+        Live golden checks against the stack (ingest accept/reject, stager, ETL, portfolio views).
+        DLQ poison cases are a separate suite below.
       </p>
 
       <div class="dashboard" id="eval-dashboard">
         <div class="stat passed"><div class="label">Passed</div><div class="value" id="stat-passed">0</div></div>
         <div class="stat failed"><div class="label">Failed</div><div class="value" id="stat-failed">0</div></div>
         <div class="stat skipped"><div class="label">Skipped</div><div class="value" id="stat-skipped">0</div></div>
-        <div class="stat"><div class="label">Total</div><div class="value" id="stat-total">{{ eval_cases|length }}</div></div>
+        <div class="stat"><div class="label">Total</div><div class="value" id="stat-total">{{ eval_cases|selectattr('section', 'ne', 'dlq')|list|length }}</div></div>
       </div>
 
       <ul class="cases" id="eval-cases">
-        {% for case in eval_cases %}
+        {% for case in eval_cases if case.section != 'dlq' %}
           <li data-case-id="{{ case.case_id }}">
             <div>
               <div><strong>{{ case.name }}</strong></div>
@@ -323,6 +339,40 @@
 
       <label for="eval-log" style="margin-top: 1rem;">Live logs</label>
       <textarea id="eval-log" readonly placeholder="Evaluation logs will stream here..."></textarea>
+    </section>
+
+    <section class="panel">
+      <div class="section-heading">
+        <h2>DLQ tests</h2>
+        <button type="button" id="run-dlq-evals">Start DLQ tests</button>
+      </div>
+      <p class="hint">
+        Poison / invalid feeds that must write <code>ops.feed_dlq</code> and must not
+        leave a successful portfolio load for the bad payload.
+      </p>
+
+      <div class="dashboard" id="dlq-dashboard">
+        <div class="stat passed"><div class="label">Passed</div><div class="value" id="dlq-stat-passed">0</div></div>
+        <div class="stat failed"><div class="label">Failed</div><div class="value" id="dlq-stat-failed">0</div></div>
+        <div class="stat skipped"><div class="label">Skipped</div><div class="value" id="dlq-stat-skipped">0</div></div>
+        <div class="stat"><div class="label">Total</div><div class="value" id="dlq-stat-total">{{ eval_cases|selectattr('section', 'equalto', 'dlq')|list|length }}</div></div>
+      </div>
+
+      <ul class="cases" id="dlq-cases">
+        {% for case in eval_cases if case.section == 'dlq' %}
+          <li data-case-id="{{ case.case_id }}">
+            <div>
+              <div><strong>{{ case.name }}</strong></div>
+              <div class="meta">{{ case.description }}</div>
+              <div class="mono meta" data-role="detail"></div>
+            </div>
+            <span class="badge pending" data-role="status">pending</span>
+          </li>
+        {% endfor %}
+      </ul>
+
+      <label for="dlq-log" style="margin-top: 1rem;">Live logs</label>
+      <textarea id="dlq-log" readonly placeholder="DLQ evaluation logs will stream here..."></textarea>
     </section>
 
     <section class="panel">
@@ -405,8 +455,6 @@
 
   <script>
     (() => {
-      const runButton = document.getElementById("run-evals");
-      const logArea = document.getElementById("eval-log");
       const loadButton = document.getElementById("run-load");
       const loadCountInput = document.getElementById("load_client_count");
       const loadLogArea = document.getElementById("load-log");
@@ -415,13 +463,6 @@
       const stressZipInput = document.getElementById("stress_zip_count");
       const stressLogArea = document.getElementById("stress-log");
       const healthCheckedAt = document.getElementById("health-checked-at");
-      const stats = {
-        passed: document.getElementById("stat-passed"),
-        failed: document.getElementById("stat-failed"),
-        skipped: document.getElementById("stat-skipped"),
-        total: document.getElementById("stat-total"),
-      };
-      let source = null;
       let loadSource = null;
       let stressSource = null;
 
@@ -461,98 +502,146 @@
       refreshDependencyHealth();
       setInterval(refreshDependencyHealth, 5000);
 
-      function appendLog(line) {
-        const stamp = new Date().toISOString();
-        logArea.value += `[${stamp}] ${line}\n`;
-        logArea.scrollTop = logArea.scrollHeight;
-      }
+      function wireEvalSuite({
+        buttonId,
+        logId,
+        casesId,
+        section,
+        totalCases,
+        statIds,
+      }) {
+        const runButton = document.getElementById(buttonId);
+        const logArea = document.getElementById(logId);
+        const casesRoot = document.getElementById(casesId);
+        const stats = {
+          passed: document.getElementById(statIds.passed),
+          failed: document.getElementById(statIds.failed),
+          skipped: document.getElementById(statIds.skipped),
+          total: document.getElementById(statIds.total),
+        };
+        let source = null;
 
-      function setSummary(summary) {
-        if (!summary) return;
-        stats.passed.textContent = summary.passed ?? 0;
-        stats.failed.textContent = summary.failed ?? 0;
-        stats.skipped.textContent = summary.skipped ?? 0;
-        stats.total.textContent = summary.total ?? stats.total.textContent;
-      }
+        function appendLog(line) {
+          const stamp = new Date().toISOString();
+          logArea.value += `[${stamp}] ${line}\n`;
+          logArea.scrollTop = logArea.scrollHeight;
+        }
 
-      function setCaseResult(result) {
-        const row = document.querySelector(`#eval-cases li[data-case-id="${result.case_id}"]`);
-        if (!row) return;
-        const badge = row.querySelector('[data-role="status"]');
-        const detail = row.querySelector('[data-role="detail"]');
-        badge.textContent = result.status;
-        badge.className = `badge ${result.status}`;
-        detail.textContent = result.detail || "";
-      }
+        function setSummary(summary) {
+          if (!summary) return;
+          stats.passed.textContent = summary.passed ?? 0;
+          stats.failed.textContent = summary.failed ?? 0;
+          stats.skipped.textContent = summary.skipped ?? 0;
+          stats.total.textContent = summary.total ?? stats.total.textContent;
+        }
 
-      function resetUi() {
-        logArea.value = "";
-        setSummary({ passed: 0, failed: 0, skipped: 0, total: {{ eval_cases|length }} });
-        document.querySelectorAll("#eval-cases li").forEach((row) => {
+        function setCaseResult(result) {
+          const row = casesRoot.querySelector(`li[data-case-id="${result.case_id}"]`);
+          if (!row) return;
           const badge = row.querySelector('[data-role="status"]');
           const detail = row.querySelector('[data-role="detail"]');
-          badge.textContent = "pending";
-          badge.className = "badge pending";
-          detail.textContent = "";
-        });
-      }
-
-      function finish() {
-        runButton.disabled = false;
-        if (source) {
-          source.close();
-          source = null;
+          badge.textContent = result.status;
+          badge.className = `badge ${result.status}`;
+          detail.textContent = result.detail || "";
         }
+
+        function resetUi() {
+          logArea.value = "";
+          setSummary({ passed: 0, failed: 0, skipped: 0, total: totalCases });
+          casesRoot.querySelectorAll("li").forEach((row) => {
+            const badge = row.querySelector('[data-role="status"]');
+            const detail = row.querySelector('[data-role="detail"]');
+            badge.textContent = "pending";
+            badge.className = "badge pending";
+            detail.textContent = "";
+          });
+        }
+
+        function finish() {
+          runButton.disabled = false;
+          if (source) {
+            source.close();
+            source = null;
+          }
+        }
+
+        runButton.addEventListener("click", () => {
+          if (source) source.close();
+          resetUi();
+          runButton.disabled = true;
+          appendLog("Connecting to evaluation stream...");
+
+          source = new EventSource(`/evals/run?section=${encodeURIComponent(section)}`);
+
+          source.addEventListener("log", (event) => {
+            const data = JSON.parse(event.data);
+            appendLog(data.payload.message);
+          });
+
+          source.addEventListener("suite_started", (event) => {
+            const data = JSON.parse(event.data);
+            setSummary(data.payload.summary);
+            (data.payload.cases || []).forEach(setCaseResult);
+          });
+
+          source.addEventListener("case_result", (event) => {
+            const data = JSON.parse(event.data);
+            setCaseResult(data.payload);
+          });
+
+          source.addEventListener("summary", (event) => {
+            const data = JSON.parse(event.data);
+            setSummary(data.payload);
+          });
+
+          source.addEventListener("done", (event) => {
+            const data = JSON.parse(event.data);
+            if (data.payload && data.payload.summary) {
+              setSummary(data.payload.summary);
+            }
+            if (data.payload && data.payload.auth_error) {
+              appendLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
+            } else {
+              appendLog(data.payload && data.payload.busy ? "Runner busy." : "Evaluation stream closed.");
+            }
+            finish();
+          });
+
+          source.onerror = () => {
+            appendLog(
+              "Evaluation stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
+            );
+            finish();
+          };
+        });
       }
 
-      runButton.addEventListener("click", () => {
-        if (source) source.close();
-        resetUi();
-        runButton.disabled = true;
-        appendLog("Connecting to evaluation stream...");
+      wireEvalSuite({
+        buttonId: "run-evals",
+        logId: "eval-log",
+        casesId: "eval-cases",
+        section: "integration",
+        totalCases: {{ eval_cases|selectattr('section', 'ne', 'dlq')|list|length }},
+        statIds: {
+          passed: "stat-passed",
+          failed: "stat-failed",
+          skipped: "stat-skipped",
+          total: "stat-total",
+        },
+      });
 
-        source = new EventSource("/evals/run");
-
-        source.addEventListener("log", (event) => {
-          const data = JSON.parse(event.data);
-          appendLog(data.payload.message);
-        });
-
-        source.addEventListener("suite_started", (event) => {
-          const data = JSON.parse(event.data);
-          setSummary(data.payload.summary);
-          (data.payload.cases || []).forEach(setCaseResult);
-        });
-
-        source.addEventListener("case_result", (event) => {
-          const data = JSON.parse(event.data);
-          setCaseResult(data.payload);
-        });
-
-        source.addEventListener("summary", (event) => {
-          const data = JSON.parse(event.data);
-          setSummary(data.payload);
-        });
-
-        source.addEventListener("done", (event) => {
-          const data = JSON.parse(event.data);
-          if (data.payload && data.payload.summary) {
-            setSummary(data.payload.summary);
-          }
-          if (data.payload && data.payload.auth_error) {
-            appendLog("Authentication failed. Use Logout, then Login with Keycloak, and retry.");
-          } else {
-            appendLog(data.payload && data.payload.busy ? "Runner busy." : "Evaluation stream closed.");
-          }
-          finish();
-        });
-
-        source.onerror = () => {
-          appendLog(
-            "Evaluation stream interrupted. If you recently restarted Keycloak/compose, log out and log in again."
-          );
-          finish();
-        };
+      wireEvalSuite({
+        buttonId: "run-dlq-evals",
+        logId: "dlq-log",
+        casesId: "dlq-cases",
+        section: "dlq",
+        totalCases: {{ eval_cases|selectattr('section', 'equalto', 'dlq')|list|length }},
+        statIds: {
+          passed: "dlq-stat-passed",
+          failed: "dlq-stat-failed",
+          skipped: "dlq-stat-skipped",
+          total: "dlq-stat-total",
+        },
       });
 
       function appendLoadLog(line) {

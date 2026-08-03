@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Apply ops DDL to farther_ops (not the portfolio database).
+# Single source of truth: CREATE-only DDL. No ALTER migrations.
+# Safe to re-run: drops schema ops then recreates.
 set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 --username "${POSTGRES_USER}" --dbname farther_ops <<'EOSQL'
-CREATE SCHEMA IF NOT EXISTS ops;
+DROP SCHEMA IF EXISTS ops CASCADE;
+
+CREATE SCHEMA ops;
 
 COMMENT ON SCHEMA ops IS
   'Operational ingest state (webhooks, job tracking). Separate database from portfolio user data.';

@@ -20,7 +20,8 @@ from app.auth import (
 )
 from app.checksum import CHECKSUM_ALGORITHM, sha256_file
 from app.config import Settings, load_settings
-from app.evals import EvalRunner, GOLDEN_CASES
+from app.evals import GOLDEN_CASES, EvalRunner
+from app.evals.cases import cases_for_section
 from app.feed_generator import generate_zip
 from app.health import check_dependencies
 from app.load_runner import LoadTestRunner
@@ -73,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "case_id": case.case_id,
                         "name": case.name,
                         "description": case.description,
+                        "section": case.section,
                     }
                     for case in GOLDEN_CASES
                 ],
@@ -177,7 +179,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 error = f"Webhook failed with HTTP {response.status_code}"
         except HTTPException as exc:
             error = str(exc.detail)
-        except Exception as exc:  # noqa: BLE001 - surface to UI for harness
+        except Exception as exc:
             error = str(exc)
 
         if not request.session.get("access_token"):
@@ -197,6 +199,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "case_id": case.case_id,
                         "name": case.name,
                         "description": case.description,
+                        "section": case.section,
                     }
                     for case in GOLDEN_CASES
                 ],
@@ -205,8 +208,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/evals/run")
-    async def run_evals(request: Request) -> StreamingResponse:
+    async def run_evals(request: Request, section: str = "integration") -> StreamingResponse:
         settings = request.app.state.settings
+        suite_section = (section or "integration").strip().lower()
+        if suite_section not in {"integration", "dlq"}:
+            suite_section = "integration"
+        cases = cases_for_section(suite_section)
 
         async def event_stream():
             try:
@@ -221,8 +228,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "timestamp": "",
                     "payload": {
                         "message": (
-                            f"AUTH ERROR: {exc.detail}. "
-                            "Log out and log in again, then retry."
+                            f"AUTH ERROR: {exc.detail}. Log out and log in again, then retry."
                         )
                     },
                 }
@@ -241,6 +247,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 output_dir=Path(settings.output_dir),
                 portfolio_database_url=settings.portfolio_database_url or None,
                 ops_database_url=settings.ops_database_url or None,
+                cases=cases,
             )
             async for event in runner.run():
                 data = json.dumps(event.to_dict())
@@ -258,9 +265,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/load/run")
-    async def run_load(
-        request: Request, client_count: int = 100
-    ) -> StreamingResponse:
+    async def run_load(request: Request, client_count: int = 100) -> StreamingResponse:
         settings = request.app.state.settings
 
         async def event_stream():
@@ -276,8 +281,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "timestamp": "",
                     "payload": {
                         "message": (
-                            f"AUTH ERROR: {exc.detail}. "
-                            "Log out and log in again, then retry."
+                            f"AUTH ERROR: {exc.detail}. Log out and log in again, then retry."
                         )
                     },
                 }
@@ -294,9 +298,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 payload = {
                     "type": "log",
                     "timestamp": "",
-                    "payload": {
-                        "message": "LOAD FAILED: PORTFOLIO_DATABASE_URL not configured"
-                    },
+                    "payload": {"message": "LOAD FAILED: PORTFOLIO_DATABASE_URL not configured"},
                 }
                 yield f"event: log\ndata: {json.dumps(payload)}\n\n"
                 yield (
@@ -375,8 +377,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "timestamp": "",
                     "payload": {
                         "message": (
-                            f"AUTH ERROR: {exc.detail}. "
-                            "Log out and log in again, then retry."
+                            f"AUTH ERROR: {exc.detail}. Log out and log in again, then retry."
                         )
                     },
                 }
@@ -393,9 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 payload = {
                     "type": "log",
                     "timestamp": "",
-                    "payload": {
-                        "message": "STRESS FAILED: PORTFOLIO_DATABASE_URL not configured"
-                    },
+                    "payload": {"message": "STRESS FAILED: PORTFOLIO_DATABASE_URL not configured"},
                 }
                 yield f"event: log\ndata: {json.dumps(payload)}\n\n"
                 yield (

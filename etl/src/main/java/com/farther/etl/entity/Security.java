@@ -10,8 +10,7 @@ import lombok.Data;
 public class Security {
 
     /** Stable id assigned during load (from current row or security_id_seq). */
-    @JsonIgnore
-    private Long securityId;
+    @JsonIgnore private Long securityId;
 
     private String ticker;
     private String cusip;

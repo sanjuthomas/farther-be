@@ -1,8 +1,6 @@
 package com.farther.etl.dlq;
 
-/**
- * Permanent feed/data failure: do not retry endlessly; record {@code ops.feed_dlq} then ack.
- */
+/** Permanent feed/data failure: do not retry endlessly; record {@code ops.feed_dlq} then ack. */
 public class PoisonFeedException extends RuntimeException {
 
     private final FeedErrorCode errorCode;

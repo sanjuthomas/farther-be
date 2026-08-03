@@ -14,7 +14,7 @@ Spring Boot **4.1.0** (+ Lombok) consumer that loads staging JSON into versioned
 ## Flow
 
 1. Consume feed-file coordinates (`absolute_path`, `client_id`, …)
-2. Parse staging JSON; validate account `total_value` ≈ cash + holdings (±0.02); reject `CLOSED` with holdings
+2. Parse staging JSON; validate account `total_value` ≈ sum(holdings) (±0.02) with cash as a CASH holding; reject `CLOSED` with holdings
 3. In **one transaction**: upsert advisor → client → securities (by CUSIP) → accounts → holdings
 4. Per account, close current holdings **absent** from the feed (`out = now`, no insert) — full sell-off / dropped position
 5. Versioning for present entities: close current (`out = now`), insert next `version_number` (always a new version in v1)

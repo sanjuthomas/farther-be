@@ -89,14 +89,11 @@ export async function fetchArrivalSnapshot(
   for (const row of statusRes.rows) {
     byStatus[row.status] = Number(row.count);
   }
-  const total =
-    byStatus.ACCEPTED + byStatus.PROCESSING + byStatus.PROCESSED + byStatus.FAILED;
+  const total = byStatus.ACCEPTED + byStatus.PROCESSING + byStatus.PROCESSED + byStatus.FAILED;
 
   const oldestAccepted = oldestAcceptedRes.rows[0]?.recorded_at ?? null;
   const oldestProcessing =
-    oldestProcessingRes.rows[0]?.claimed_at ??
-    oldestProcessingRes.rows[0]?.recorded_at ??
-    null;
+    oldestProcessingRes.rows[0]?.claimed_at ?? oldestProcessingRes.rows[0]?.recorded_at ?? null;
 
   const recent: ArrivalEvent[] = recentRes.rows.map((row) => ({
     id: Number(row.id),

@@ -119,9 +119,7 @@ async def wait_for_stager(
     last: StagerSnapshot | None = None
     while asyncio.get_running_loop().time() < deadline:
         attempt += 1
-        last = await fetch_stager_snapshot(
-            database_url, event_id=event_id, client_id=client_id
-        )
+        last = await fetch_stager_snapshot(database_url, event_id=event_id, client_id=client_id)
         if last.ready(expected_files=expected_files):
             if log is not None:
                 await log(
@@ -312,9 +310,7 @@ async def wait_for_feed_dlq(
     last: FeedDlqRow | None = None
     while asyncio.get_running_loop().time() < deadline:
         attempt += 1
-        last = await fetch_latest_feed_dlq(
-            database_url, client_id=client_id, error_code=error_code
-        )
+        last = await fetch_latest_feed_dlq(database_url, client_id=client_id, error_code=error_code)
         if last is not None:
             if log is not None:
                 await log(

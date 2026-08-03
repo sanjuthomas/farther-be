@@ -1,0 +1,33 @@
+# Ruff — lint + format for the harness (Python FastAPI).
+# https://docs.astral.sh/ruff/
+
+target-version = "py312"
+line-length = 100
+src = ["app", "tests"]
+
+[lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes (unused imports/vars)
+  "I",   # isort
+  "B",   # flake8-bugbear
+  "UP",  # pyupgrade
+  "SIM", # flake8-simplify
+  "RUF", # ruff-specific
+]
+ignore = [
+  "E501",  # line length handled by formatter
+  "SIM108",  # ternary vs if/else — prefer readability
+  "SIM117",  # nested with for psycopg is fine
+  "UP038",  # isinstance(X | Y) optional style; keep tuple form
+]
+
+[lint.isort]
+known-first-party = ["app"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "lf"

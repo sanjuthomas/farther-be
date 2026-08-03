@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -28,7 +28,7 @@ async def test_load_runner_logs_stage_durations(
             202, json={"event_id": "evt-load", "status": "accepted", "message": None}
         )
     )
-    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
 
     async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
         return StagerSnapshot(
@@ -54,9 +54,7 @@ async def test_load_runner_logs_stage_durations(
         client_count=3,
     )
     events = [event async for event in runner.run()]
-    messages = [
-        event.payload["message"] for event in events if event.type == "log"
-    ]
+    messages = [event.payload["message"] for event in events if event.type == "log"]
     assert any("Load stage generate:" in message for message in messages)
     assert any("Load stage webhook:" in message for message in messages)
     assert any(
@@ -64,9 +62,7 @@ async def test_load_runner_logs_stage_durations(
         for message in messages
     )
     assert any("Load stage portfolio:" in message for message in messages)
-    assert any(
-        "Load duration:" in message and "for N=3" in message for message in messages
-    )
+    assert any("Load duration:" in message and "for N=3" in message for message in messages)
     done = next(event for event in events if event.type == "done")
     assert done.payload["ok"] is True
 

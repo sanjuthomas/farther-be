@@ -5,9 +5,7 @@ import { computePartitionLag } from "./metrics/lag.js";
 
 export type KafkaMetricsClient = {
   fetchPartitionEndOffsets: () => Promise<PartitionOffset[]>;
-  fetchConsumerGroupLags: (
-    endOffsets: PartitionOffset[],
-  ) => Promise<ConsumerGroupLag[]>;
+  fetchConsumerGroupLags: (endOffsets: PartitionOffset[]) => Promise<ConsumerGroupLag[]>;
   disconnect: () => Promise<void>;
 };
 
@@ -50,8 +48,7 @@ export function createKafkaMetricsClient(config: AppConfig): KafkaMetricsClient 
 
     const partitions = topicOffsets.partitions.map((p) => {
       const end = endByPartition.get(p.partition) ?? 0n;
-      const committed =
-        p.offset === "-1" || p.offset === undefined ? null : BigInt(p.offset);
+      const committed = p.offset === "-1" || p.offset === undefined ? null : BigInt(p.offset);
       const lag = computePartitionLag(end, committed);
       return {
         partition: p.partition,
@@ -80,21 +77,14 @@ export function createKafkaMetricsClient(config: AppConfig): KafkaMetricsClient 
         .sort((x, y) => x.partition - y.partition);
     },
 
-    async fetchConsumerGroupLags(
-      endOffsets: PartitionOffset[],
-    ): Promise<ConsumerGroupLag[]> {
+    async fetchConsumerGroupLags(endOffsets: PartitionOffset[]): Promise<ConsumerGroupLag[]> {
       const a = await getAdmin();
-      const endByPartition = new Map(
-        endOffsets.map((p) => [p.partition, BigInt(p.endOffset)]),
-      );
+      const endByPartition = new Map(endOffsets.map((p) => [p.partition, BigInt(p.endOffset)]));
 
       // Probe configured groups only (default: farther-etl). Avoid listGroups() —
       // scanning every cluster group serially made lag refresh feel stuck.
       const groupIds = config.kafkaConsumerGroups.filter(
-        (id) =>
-          id.length > 0 &&
-          !id.startsWith("farther-connect") &&
-          !id.includes("connect-"),
+        (id) => id.length > 0 && !id.startsWith("farther-connect") && !id.includes("connect-"),
       );
 
       const settled = await Promise.all(

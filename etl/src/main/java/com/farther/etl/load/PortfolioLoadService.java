@@ -12,8 +12,8 @@ import com.farther.etl.entity.Security;
 import com.farther.etl.feed.FeedParser;
 import com.farther.etl.feed.TotalValueValidator;
 import com.farther.etl.kafka.FeedFileMessage;
-import com.farther.etl.versioning.CurrentSecurity;
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveAccount;
+import com.farther.etl.versioning.LiveClient;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -21,10 +21,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -101,23 +104,30 @@ public class PortfolioLoadService {
             try {
                 totalValueValidator.validate(account);
             } catch (IllegalArgumentException ex) {
-                FeedErrorCode code = ex.getMessage() != null && ex.getMessage().contains("total_value")
-                        ? FeedErrorCode.TOTAL_VALUE
-                        : FeedErrorCode.MISSING_FIELD;
+                FeedErrorCode code =
+                        ex.getMessage() != null && ex.getMessage().contains("total_value")
+                                ? FeedErrorCode.TOTAL_VALUE
+                                : FeedErrorCode.MISSING_FIELD;
                 throw new PoisonFeedException(code, ex.getMessage(), ex);
             }
+            // Collapse duplicate (cusip, ticker) to last-wins after total_value validation.
+            account.setHoldings(lastWinsByCusipAndTicker(holdings));
         }
+
+        // All-or-nothing: every live non-CLOSED account for this client must appear.
+        assertFullAccountCoverage(client.getClientId(), portfolio.getAccounts());
 
         upsertAdvisor(portfolio.getAdvisor(), eventTs, now);
         upsertClient(client, eventTs, now);
 
-        Map<String, Long> securityIdByCusip = new HashMap<>();
+        Map<String, Long> securityIdByKey = new HashMap<>();
         for (Account account : portfolio.getAccounts()) {
             for (Holding holding : account.getHoldings()) {
                 Security security = holding.getSecurity();
-                securityIdByCusip.computeIfAbsent(
-                        security.getCusip(), cusip -> upsertSecurity(security, eventTs, now));
-                security.setSecurityId(securityIdByCusip.get(security.getCusip()));
+                String key = securityKey(security.getCusip(), security.getTicker());
+                securityIdByKey.computeIfAbsent(
+                        key, ignored -> resolveSecurity(security, eventTs, now));
+                security.setSecurityId(securityIdByKey.get(key));
             }
         }
 
@@ -140,11 +150,53 @@ public class PortfolioLoadService {
     }
 
     /**
-     * Feed holdings are a full account snapshot: close any current position not present in this
-     * load (full sell-off or dropped from opening balance). No replacement row is inserted.
+     * Keep the last holding for each (cusip, ticker) in feed order. Used after total_value
+     * validation so the checksum still includes every line.
      */
+    static List<Holding> lastWinsByCusipAndTicker(List<Holding> holdings) {
+        if (holdings == null || holdings.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Holding> byKey = new LinkedHashMap<>();
+        for (Holding holding : holdings) {
+            Security security = holding.getSecurity();
+            byKey.put(securityKey(security.getCusip(), security.getTicker()), holding);
+        }
+        return new ArrayList<>(byKey.values());
+    }
+
+    private static String securityKey(String cusip, String ticker) {
+        return cusip + '\0' + ticker;
+    }
+
+    /**
+     * Client feeds are a full snapshot of open accounts. Omitting any live non-CLOSED account is
+     * poison (DLQ) — all-or-nothing with the rest of the pipeline.
+     */
+    private void assertFullAccountCoverage(String clientId, List<Account> feedAccounts) {
+        Set<String> feedAccountIds = new HashSet<>();
+        for (Account account : feedAccounts) {
+            feedAccountIds.add(account.getAccountId());
+        }
+        List<String> omitted =
+                accountRepository.findLiveNonClosedByClientId(clientId).stream()
+                        .map(a -> a.getAccountId())
+                        .filter(id -> !feedAccountIds.contains(id))
+                        .sorted()
+                        .toList();
+        if (!omitted.isEmpty()) {
+            throw new PoisonFeedException(
+                    FeedErrorCode.PARTIAL_ACCOUNT_FEED,
+                    "Client "
+                            + clientId
+                            + " feed omits open account(s) "
+                            + omitted
+                            + "; every non-CLOSED current account must appear in the feed");
+        }
+    }
+
     private void closeAbsentHoldings(String accountId, Set<Long> presentSecurityIds, Instant now) {
-        for (var current : holdingRepository.findCurrentByAccount(accountId)) {
+        for (var current : holdingRepository.findLiveByAccount(accountId)) {
             if (!presentSecurityIds.contains(current.getSecurityId())) {
                 holdingRepository.closeCurrent(
                         accountId, current.getSecurityId(), current.getVersionNumber(), now);
@@ -152,19 +204,26 @@ public class PortfolioLoadService {
         }
     }
 
+    /** Insert if missing; never version (advisor has no mutable attributes). */
     private void upsertAdvisor(Advisor advisor, Instant eventTs, Instant now) {
         String advisorId = advisor.getAdvisorId();
-        var current = advisorRepository.findCurrent(advisorId);
-        int nextVersion = current.map(c -> c.getVersionNumber() + 1).orElse(1);
-        current.ifPresent(c -> advisorRepository.closeCurrent(advisorId, c.getVersionNumber(), now));
-        advisorRepository.insert(advisorId, nextVersion, eventTs, now);
+        if (advisorRepository.findLive(advisorId).isPresent()) {
+            return;
+        }
+        advisorRepository.insert(advisorId, 1, eventTs, now);
     }
 
+    /** Insert if missing; version only when first/last/email/advisor_id change. */
     private void upsertClient(Client client, Instant eventTs, Instant now) {
-        var current = clientRepository.findCurrent(client.getClientId());
+        var current = clientRepository.findLive(client.getClientId());
+        if (current.isPresent() && sameClientBusiness(current.get(), client)) {
+            return;
+        }
         int nextVersion = current.map(c -> c.getVersionNumber() + 1).orElse(1);
         current.ifPresent(
-                c -> clientRepository.closeCurrent(client.getClientId(), c.getVersionNumber(), now));
+                c ->
+                        clientRepository.closeCurrent(
+                                client.getClientId(), c.getVersionNumber(), now));
         clientRepository.insert(
                 client.getClientId(),
                 nextVersion,
@@ -176,15 +235,30 @@ public class PortfolioLoadService {
                 now);
     }
 
-    private long upsertSecurity(Security security, Instant eventTs, Instant now) {
-        var current = securityRepository.findCurrentByCusip(security.getCusip());
-        long securityId = current.map(CurrentSecurity::getSecurityId).orElseGet(securityRepository::nextSecurityId);
-        int nextVersion = current.map(c -> c.getVersionNumber() + 1).orElse(1);
-        current.ifPresent(
-                c -> securityRepository.closeCurrent(c.getSecurityId(), c.getVersionNumber(), now));
+    private static boolean sameClientBusiness(LiveClient current, Client feed) {
+        return Objects.equals(current.getFirstName(), feed.getFirstName())
+                && Objects.equals(current.getLastName(), feed.getLastName())
+                && Objects.equals(current.getEmail(), feed.getEmail())
+                && Objects.equals(current.getAdvisorId(), feed.getAdvisorId());
+    }
+
+    /**
+     * Resolve security by (cusip, ticker). Never versions an existing row — identity attributes do
+     * not change via the portfolio feed in this demo. Unknown pair → new security_id.
+     */
+    private long resolveSecurity(Security security, Instant eventTs, Instant now) {
+        var current =
+                securityRepository.findLiveByCusipAndTicker(
+                        security.getCusip(), security.getTicker());
+        if (current.isPresent()) {
+            long securityId = current.get().getSecurityId();
+            security.setSecurityId(securityId);
+            return securityId;
+        }
+        long securityId = securityRepository.nextSecurityId();
         securityRepository.insert(
                 securityId,
-                nextVersion,
+                1,
                 security.getTicker(),
                 security.getCusip(),
                 security.getDescription(),
@@ -195,16 +269,22 @@ public class PortfolioLoadService {
         return securityId;
     }
 
+    /**
+     * Always insert a new account version each feed (as_of_date / PIT for the view). Immutable
+     * fields (client_id, account_type, custodian, opened_date) must match current or DLQ; status
+     * and as_of_date may differ.
+     */
     private void upsertAccount(
-            Account account,
-            String clientId,
-            LocalDate asOfDate,
-            Instant eventTs,
-            Instant now) {
-        var current = accountRepository.findCurrent(account.getAccountId());
-        int nextVersion = current.map(CurrentVersion::getVersionNumber).map(v -> v + 1).orElse(1);
+            Account account, String clientId, LocalDate asOfDate, Instant eventTs, Instant now) {
+        var current = accountRepository.findLive(account.getAccountId());
+        if (current.isPresent()) {
+            assertAccountImmutables(current.get(), account, clientId);
+        }
+        int nextVersion = current.map(LiveAccount::getVersionNumber).map(v -> v + 1).orElse(1);
         current.ifPresent(
-                c -> accountRepository.closeCurrent(account.getAccountId(), c.getVersionNumber(), now));
+                c ->
+                        accountRepository.closeCurrent(
+                                account.getAccountId(), c.getVersionNumber(), now));
         accountRepository.insert(
                 account.getAccountId(),
                 clientId,
@@ -213,23 +293,41 @@ public class PortfolioLoadService {
                 account.getCustodian(),
                 account.getOpenedDate(),
                 account.getStatus(),
-                account.getCashBalance(),
-                account.getTotalValue(),
                 asOfDate,
                 eventTs,
                 now);
     }
 
+    private static void assertAccountImmutables(
+            LiveAccount current, Account feed, String clientId) {
+        if (!Objects.equals(current.getClientId(), clientId)
+                || !Objects.equals(current.getAccountType(), feed.getAccountType())
+                || !Objects.equals(current.getCustodian(), feed.getCustodian())
+                || !Objects.equals(current.getOpenedDate(), feed.getOpenedDate())) {
+            throw new PoisonFeedException(
+                    FeedErrorCode.ACCOUNT_IMMUTABLE,
+                    "Immutable account fields changed for account "
+                            + feed.getAccountId()
+                            + ": client_id/account_type/custodian/opened_date must match current");
+        }
+    }
+
+    /** Always close+insert a new holding version when present in the feed. */
     private void upsertHolding(String accountId, Holding holding, Instant eventTs, Instant now) {
         long securityId = holding.getSecurity().getSecurityId();
-        var current = holdingRepository.findCurrent(accountId, securityId);
-        // Prefer current+1 when open; otherwise max+1 so a sold-then-rebought position does not
-        // collide with a prior closed version_number.
-        int nextVersion = current.map(c -> c.getVersionNumber() + 1)
-                .orElseGet(
-                        () -> holdingRepository.findMaxVersion(accountId, securityId).orElse(0) + 1);
+        var current = holdingRepository.findLive(accountId, securityId);
+        int nextVersion =
+                current.map(c -> c.getVersionNumber() + 1)
+                        .orElseGet(
+                                () ->
+                                        holdingRepository
+                                                        .findMaxVersion(accountId, securityId)
+                                                        .orElse(0)
+                                                + 1);
         current.ifPresent(
-                c -> holdingRepository.closeCurrent(accountId, securityId, c.getVersionNumber(), now));
+                c ->
+                        holdingRepository.closeCurrent(
+                                accountId, securityId, c.getVersionNumber(), now));
         holdingRepository.insert(
                 accountId,
                 securityId,

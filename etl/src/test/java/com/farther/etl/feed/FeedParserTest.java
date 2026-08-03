@@ -35,9 +35,13 @@ class FeedParserTest {
         Account account = portfolio.getAccounts().getFirst();
         assertThat(account.getAccountId()).isEqualTo("ACC-10000");
         assertThat(account.getTotalValue()).isEqualByComparingTo("12500.50");
-        assertThat(account.getHoldings()).hasSize(1);
+        assertThat(account.getHoldings()).hasSize(2);
 
-        Holding holding = account.getHoldings().getFirst();
+        Holding cash = account.getHoldings().get(0);
+        assertThat(cash.getSecurity().getCusip()).isEqualTo("CASHUSD001");
+        assertThat(cash.getSecurity().getAssetClass()).isEqualTo("CASH");
+
+        Holding holding = account.getHoldings().get(1);
         assertThat(holding.getSecurity()).isNotNull();
         assertThat(holding.getSecurity().getCusip()).isEqualTo("037833100");
         assertThat(holding.getSecurity().getTicker()).isEqualTo("AAPL");
@@ -58,7 +62,10 @@ class FeedParserTest {
 
     @Test
     void rejectsMissingClientId() {
-        assertThatThrownBy(() -> parser.parseJson("""
+        assertThatThrownBy(
+                        () ->
+                                parser.parseJson(
+                                        """
                 {"advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[{"account_id":"A"}]}
                 """))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -67,7 +74,10 @@ class FeedParserTest {
 
     @Test
     void rejectsEmptyAccounts() {
-        assertThatThrownBy(() -> parser.parseJson("""
+        assertThatThrownBy(
+                        () ->
+                                parser.parseJson(
+                                        """
                 {"client_id":"CLT-1","advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[]}
                 """))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -76,7 +86,10 @@ class FeedParserTest {
 
     @Test
     void rejectsMissingAdvisorAndLastUpdated() {
-        assertThatThrownBy(() -> parser.parseJson("""
+        assertThatThrownBy(
+                        () ->
+                                parser.parseJson(
+                                        """
                 {"client_id":"CLT-1","accounts":[{"account_id":"A"}]}
                 """))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -84,7 +97,10 @@ class FeedParserTest {
 
     @Test
     void rejectsNullAccountsList() {
-        assertThatThrownBy(() -> parser.parseJson("""
+        assertThatThrownBy(
+                        () ->
+                                parser.parseJson(
+                                        """
                 {"client_id":"CLT-1","advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":null}
                 """))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -93,7 +109,9 @@ class FeedParserTest {
 
     @Test
     void hydratesNullHoldingsWithoutError() {
-        ClientPortfolio portfolio = parser.parseJson("""
+        ClientPortfolio portfolio =
+                parser.parseJson(
+                        """
                 {
                   "client_id": "CLT-1",
                   "advisor_id": "ADV-1",
@@ -105,8 +123,7 @@ class FeedParserTest {
                       "custodian": "Apex",
                       "opened_date": "2023-03-15",
                       "status": "ACTIVE",
-                      "cash_balance": 100.00,
-                      "total_value": 100.00,
+                      "total_value": 0.00,
                       "holdings": null
                     }
                   ]
@@ -146,9 +163,18 @@ class FeedParserTest {
                       "custodian": "Apex Clearing",
                       "opened_date": "2023-03-15",
                       "status": "ACTIVE",
-                      "cash_balance": 1000.50,
                       "total_value": 12500.50,
                       "holdings": [
+                        {
+                          "ticker": "CASH",
+                          "cusip": "CASHUSD001",
+                          "description": "Cash or Cash Equivalent",
+                          "quantity": 1000.50,
+                          "market_value": 1000.50,
+                          "cost_basis": 1000.50,
+                          "price": 1.00,
+                          "asset_class": "CASH"
+                        },
                         {
                           "ticker": "AAPL",
                           "cusip": "037833100",

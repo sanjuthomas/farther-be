@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -19,15 +19,11 @@ async def test_stress_runner_posts_zips_with_gap(
 ) -> None:
     respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
         side_effect=[
-            httpx.Response(
-                202, json={"event_id": "evt-1", "status": "accepted", "message": None}
-            ),
-            httpx.Response(
-                202, json={"event_id": "evt-2", "status": "accepted", "message": None}
-            ),
+            httpx.Response(202, json={"event_id": "evt-1", "status": "accepted", "message": None}),
+            httpx.Response(202, json={"event_id": "evt-2", "status": "accepted", "message": None}),
         ]
     )
-    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=timezone.utc)
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
     sleep_calls: list[float] = []
 
     async def fake_sleep(delay: float) -> None:

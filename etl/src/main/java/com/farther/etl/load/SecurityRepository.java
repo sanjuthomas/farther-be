@@ -1,6 +1,6 @@
 package com.farther.etl.load;
 
-import com.farther.etl.versioning.CurrentSecurity;
+import com.farther.etl.versioning.LiveSecurity;
 import com.farther.etl.versioning.Versioning;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -15,16 +15,20 @@ public class SecurityRepository {
 
     private final JdbcTemplate jdbc;
 
-    public Optional<CurrentSecurity> findCurrentByCusip(String cusip) {
-        var rows = jdbc.query(
-                """
+    public Optional<LiveSecurity> findLiveByCusipAndTicker(String cusip, String ticker) {
+        var rows =
+                jdbc.query(
+                        """
                 SELECT security_id, version_number
                 FROM portfolio.security
-                WHERE cusip = ? AND "out" = ?
+                WHERE cusip = ? AND ticker = ? AND "out" = ?
                 """,
-                (rs, i) -> new CurrentSecurity(rs.getLong("security_id"), rs.getInt("version_number")),
-                cusip,
-                Timestamp.from(Versioning.CURRENT_OUT));
+                        (rs, i) ->
+                                new LiveSecurity(
+                                        rs.getLong("security_id"), rs.getInt("version_number")),
+                        cusip,
+                        ticker,
+                        Timestamp.from(Versioning.CURRENT_OUT));
         return rows.stream().findFirst();
     }
 
@@ -37,16 +41,17 @@ public class SecurityRepository {
     }
 
     public void closeCurrent(long securityId, int versionNumber, Instant out) {
-        int updated = jdbc.update(
-                """
+        int updated =
+                jdbc.update(
+                        """
                 UPDATE portfolio.security
                 SET "out" = ?
                 WHERE security_id = ? AND version_number = ? AND "out" = ?
                 """,
-                Timestamp.from(out),
-                securityId,
-                versionNumber,
-                Timestamp.from(Versioning.CURRENT_OUT));
+                        Timestamp.from(out),
+                        securityId,
+                        versionNumber,
+                        Timestamp.from(Versioning.CURRENT_OUT));
         if (updated != 1) {
             throw new ConcurrentVersionException(
                     "Failed to close security " + securityId + " v" + versionNumber);

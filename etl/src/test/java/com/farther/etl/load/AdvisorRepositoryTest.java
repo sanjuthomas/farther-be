@@ -8,7 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveVersion;
 import com.farther.etl.versioning.Versioning;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -25,11 +25,15 @@ class AdvisorRepositoryTest {
     private final AdvisorRepository repository = new AdvisorRepository(jdbc);
 
     @Test
-    void findCurrentReturnsVersion() {
-        when(jdbc.query(contains("FROM portfolio.advisor"), ArgumentMatchers.<RowMapper<CurrentVersion>>any(), any(), any()))
-                .thenReturn(List.of(new CurrentVersion(2)));
+    void findLiveReturnsVersion() {
+        when(jdbc.query(
+                        contains("FROM portfolio.advisor"),
+                        ArgumentMatchers.<RowMapper<LiveVersion>>any(),
+                        any(),
+                        any()))
+                .thenReturn(List.of(new LiveVersion(2)));
 
-        assertThat(repository.findCurrent("ADV-1")).contains(new CurrentVersion(2));
+        assertThat(repository.findLive("ADV-1")).contains(new LiveVersion(2));
     }
 
     @Test
@@ -45,12 +49,7 @@ class AdvisorRepositoryTest {
 
         repository.closeCurrent("ADV-1", 2, out);
 
-        when(jdbc.update(
-                        contains("UPDATE portfolio.advisor"),
-                        any(),
-                        any(),
-                        any(),
-                        any()))
+        when(jdbc.update(contains("UPDATE portfolio.advisor"), any(), any(), any(), any()))
                 .thenReturn(0);
         assertThatThrownBy(() -> repository.closeCurrent("ADV-1", 2, out))
                 .isInstanceOf(ConcurrentVersionException.class);
@@ -60,7 +59,13 @@ class AdvisorRepositoryTest {
     void insertWritesRow() {
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
         Instant in = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("INSERT INTO portfolio.advisor"), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO portfolio.advisor"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
 
         repository.insert("ADV-1", 1, event, in);

@@ -54,9 +54,7 @@ class StressTestRunner:
         self._ingest_api_base_url = ingest_api_base_url
         self._output_dir = output_dir
         self._portfolio_database_url = portfolio_database_url
-        self._ops_database_url = ops_database_url or derive_ops_database_url(
-            portfolio_database_url
-        )
+        self._ops_database_url = ops_database_url or derive_ops_database_url(portfolio_database_url)
         self._client_count = client_count
         self._zip_count = zip_count
         self._webhook_gap_s = webhook_gap_s
@@ -74,9 +72,7 @@ class StressTestRunner:
             event_queue: asyncio.Queue[EvalEvent | None] = asyncio.Queue()
 
             async def log(message: str) -> None:
-                await event_queue.put(
-                    EvalEvent(type="log", payload={"message": message})
-                )
+                await event_queue.put(EvalEvent(type="log", payload={"message": message}))
 
             task = asyncio.create_task(self._execute(log, event_queue))
             while True:
@@ -95,11 +91,9 @@ class StressTestRunner:
             async with httpx.AsyncClient(timeout=60.0) as http_client:
                 await self._run_pipeline(http_client, log)
             await event_queue.put(EvalEvent(type="done", payload={"ok": True}))
-        except Exception as exc:  # noqa: BLE001 - surface to SSE UI
+        except Exception as exc:
             await log(f"STRESS FAILED: {exc}")
-            await event_queue.put(
-                EvalEvent(type="done", payload={"ok": False, "error": str(exc)})
-            )
+            await event_queue.put(EvalEvent(type="done", payload={"ok": False, "error": str(exc)}))
         finally:
             await event_queue.put(None)
 
@@ -148,9 +142,7 @@ class StressTestRunner:
                 job.checksum,
                 client=http_client,
             )
-            await log(
-                f"Webhook zip {job.index}/{n} HTTP {response.status_code}: {response.text}"
-            )
+            await log(f"Webhook zip {job.index}/{n} HTTP {response.status_code}: {response.text}")
             if response.status_code != 202:
                 raise AssertionError(
                     f"Zip {job.index}: expected HTTP 202, got {response.status_code}"

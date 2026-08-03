@@ -8,7 +8,5 @@ public record IngestProperties(DbRetry dbRetry) {
             int maxAttempts,
             long initialIntervalMs,
             double multiplier,
-            double randomizationFactor
-    ) {
-    }
+            double randomizationFactor) {}
 }

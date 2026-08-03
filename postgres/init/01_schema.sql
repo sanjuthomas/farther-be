@@ -1,5 +1,8 @@
 -- Portfolio write model (versioned / append-only).
 --
+-- Single source of truth: CREATE-only DDL. No ALTER migrations.
+-- Safe to re-run: drops schema portfolio (all tables/types/views) then recreates.
+--
 -- Versioning (same idea as instruction-service):
 --   "in"  = validity start (inclusive)
 --   "out" = validity end (current rows use CURRENT_OUT)
@@ -10,10 +13,12 @@
 -- current parent row (out = CURRENT_OUT) at COMMIT, so ETL insert order is free
 -- inside a transaction.
 
-CREATE SCHEMA IF NOT EXISTS portfolio;
+DROP SCHEMA IF EXISTS portfolio CASCADE;
+
+CREATE SCHEMA portfolio;
 
 COMMENT ON SCHEMA portfolio IS
-  'Client portfolio write model with in/out versioning. Referential integrity via deferred constraint triggers. Reads will use CQRS views later.';
+  'Client portfolio write model with in/out versioning. Referential integrity via deferred constraint triggers. CQRS read: v_client_holding.';
 
 -- Far-future sentinel for the open (current) version.
 -- Keep this literal identical everywhere (indexes, triggers, app code, ETL).
@@ -37,10 +42,6 @@ CREATE TABLE portfolio.advisor (
     CONSTRAINT advisor_business_version_uq UNIQUE (advisor_id, version_number),
     CONSTRAINT advisor_business_out_uq UNIQUE (advisor_id, "out")
 );
-
-CREATE UNIQUE INDEX advisor_current_uq
-    ON portfolio.advisor (advisor_id)
-    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
 
 CREATE INDEX advisor_out_idx ON portfolio.advisor ("out");
 
@@ -73,10 +74,6 @@ CREATE TABLE portfolio.client (
     CONSTRAINT client_business_out_uq UNIQUE (client_id, "out")
 );
 
-CREATE UNIQUE INDEX client_current_uq
-    ON portfolio.client (client_id)
-    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
-
 CREATE INDEX client_out_idx ON portfolio.client ("out");
 CREATE INDEX client_advisor_id_idx ON portfolio.client (advisor_id);
 
@@ -86,7 +83,7 @@ COMMENT ON COLUMN portfolio.client.event_timestamp IS
   'Feed last_updated stored as event_timestamp to avoid naming confusion.';
 
 -- ---------------------------------------------------------------------------
--- account (cash_balance + total_value USD; as_of_date = UTC date of feed last_updated)
+-- account (as_of_date = UTC date of feed last_updated; cash is a holding)
 -- ---------------------------------------------------------------------------
 
 CREATE TYPE portfolio.account_status AS ENUM (
@@ -110,8 +107,6 @@ CREATE TABLE portfolio.account (
     custodian        TEXT           NOT NULL,
     opened_date      DATE           NOT NULL,
     status           portfolio.account_status NOT NULL,
-    cash_balance     NUMERIC(20, 4) NOT NULL,
-    total_value      NUMERIC(20, 4) NOT NULL,
     as_of_date       DATE           NOT NULL,
     event_timestamp  TIMESTAMPTZ    NOT NULL,
     "in"             TIMESTAMPTZ    NOT NULL,
@@ -122,20 +117,15 @@ CREATE TABLE portfolio.account (
     CONSTRAINT account_business_out_uq UNIQUE (account_id, "out")
 );
 
-CREATE UNIQUE INDEX account_current_uq
-    ON portfolio.account (account_id)
-    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
-
 CREATE INDEX account_out_idx ON portfolio.account ("out");
 CREATE INDEX account_client_id_idx ON portfolio.account (client_id);
 CREATE INDEX account_as_of_date_idx ON portfolio.account (as_of_date);
 CREATE INDEX account_account_id_as_of_date_idx ON portfolio.account (account_id, as_of_date);
 
 COMMENT ON TABLE portfolio.account IS
-  'Versioned account. Currency assumed USD. total_value stored from feed; ETL still validates vs cash_balance + sum(holding.market_value).';
-COMMENT ON COLUMN portfolio.account.cash_balance IS 'Account cash balance in USD.';
-COMMENT ON COLUMN portfolio.account.total_value IS
-  'Custodian account total (cash + holdings) in USD from the feed; persisted for as-of-day balance queries.';
+  'Versioned account. Currency assumed USD. Cash is a holding (asset_class=CASH); '
+  'account total is computed in v_client_holding as sum(holding.market_value). '
+  'ETL validates feed total_value ≈ sum(holdings.market_value) (±0.02) but does not store total_value.';
 COMMENT ON COLUMN portfolio.account.as_of_date IS
   'Business/as-of calendar date for this snapshot: UTC date portion of feed last_updated (same instant as event_timestamp). Prefer over value_date (settlement jargon).';
 COMMENT ON COLUMN portfolio.account.status IS
@@ -163,12 +153,8 @@ CREATE TABLE portfolio.security (
     CONSTRAINT security_business_out_uq UNIQUE (security_id, "out")
 );
 
-CREATE UNIQUE INDEX security_current_uq
-    ON portfolio.security (security_id)
-    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
-
-CREATE UNIQUE INDEX security_current_cusip_uq
-    ON portfolio.security (cusip)
+CREATE UNIQUE INDEX security_current_cusip_ticker_uq
+    ON portfolio.security (cusip, ticker)
     WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
 
 CREATE INDEX security_out_idx ON portfolio.security ("out");
@@ -176,11 +162,11 @@ CREATE INDEX security_ticker_idx ON portfolio.security (ticker);
 CREATE INDEX security_cusip_idx ON portfolio.security (cusip);
 
 COMMENT ON TABLE portfolio.security IS
-  'Versioned security master. Resolve by cusip (unique among current rows), ticker as secondary.';
+  'Versioned security master. Identity is (cusip, ticker) among current rows; neither changes via portfolio feed in this demo.';
 COMMENT ON COLUMN portfolio.security.security_id IS
-  'Stable generated id (nextval portfolio.security_id_seq for new securities); reused across versions.';
+  'Stable generated id (nextval portfolio.security_id_seq for new securities); reused across versions of the same (cusip, ticker).';
 COMMENT ON COLUMN portfolio.security.asset_class IS
-  'Feed asset_class, e.g. US_EQUITY, FIXED_INCOME, INTL_EQUITY.';
+  'Feed asset_class, e.g. US_EQUITY, FIXED_INCOME, INTL_EQUITY, CASH.';
 
 -- ---------------------------------------------------------------------------
 -- holding
@@ -204,10 +190,6 @@ CREATE TABLE portfolio.holding (
     CONSTRAINT holding_business_out_uq UNIQUE (account_id, security_id, "out")
 );
 
-CREATE UNIQUE INDEX holding_current_uq
-    ON portfolio.holding (account_id, security_id)
-    WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
-
 CREATE INDEX holding_out_idx ON portfolio.holding ("out");
 CREATE INDEX holding_account_id_idx ON portfolio.holding (account_id);
 CREATE INDEX holding_security_id_idx ON portfolio.holding (security_id);
@@ -221,7 +203,7 @@ COMMENT ON COLUMN portfolio.holding.price IS 'Feed price (USD).';
 -- Deferred referential integrity (current parent must exist at COMMIT)
 -- ---------------------------------------------------------------------------
 
-CREATE OR REPLACE FUNCTION portfolio.require_current_advisor()
+CREATE FUNCTION portfolio.require_current_advisor()
 RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -239,7 +221,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION portfolio.require_current_client()
+CREATE FUNCTION portfolio.require_current_client()
 RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -257,7 +239,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION portfolio.require_current_account()
+CREATE FUNCTION portfolio.require_current_account()
 RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -275,7 +257,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION portfolio.require_current_security()
+CREATE FUNCTION portfolio.require_current_security()
 RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -324,7 +306,7 @@ CREATE CONSTRAINT TRIGGER holding_requires_current_security
 -- Overlap joins explode when shared securities are version-bumped by other feeds.
 -- Filter in the app: WHERE client_id = ? AND as_of_date = ?.
 
-CREATE OR REPLACE VIEW portfolio.v_client_holding AS
+CREATE VIEW portfolio.v_client_holding AS
 SELECT
     c.client_id,
     c.first_name,
@@ -336,8 +318,12 @@ SELECT
     a.account_type,
     a.custodian,
     a.status AS account_status,
-    a.cash_balance,
-    a.total_value AS account_total_value,
+    COALESCE(
+        SUM(h.market_value) FILTER (WHERE s.asset_class = 'CASH')
+            OVER (PARTITION BY a.id),
+        0
+    ) AS cash_balance,
+    SUM(h.market_value) OVER (PARTITION BY a.id) AS account_total_value,
     a.version_number AS account_version,
     h.security_id,
     h.quantity,
@@ -365,4 +351,6 @@ JOIN portfolio.security s
  AND s."out" > a."in";
 
 COMMENT ON VIEW portfolio.v_client_holding IS
-  'CQRS read model: one denormalized row per holding for an account feed day (PIT at account.in). Filter by client_id and as_of_date.';
+  'CQRS read model: one denormalized row per holding for an account feed day (PIT at account.in). '
+  'cash_balance = sum of CASH holdings; account_total_value = sum of all holding market_value. '
+  'Filter by client_id and as_of_date.';

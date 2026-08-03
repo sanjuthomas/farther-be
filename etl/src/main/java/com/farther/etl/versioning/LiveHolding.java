@@ -3,7 +3,7 @@ package com.farther.etl.versioning;
 import lombok.Value;
 
 @Value
-public class CurrentSecurity {
+public class LiveHolding {
     long securityId;
     int versionNumber;
 }

@@ -12,11 +12,7 @@ export function KafkaPanel({ data }: Props) {
     <section className="panel">
       <h2>Kafka</h2>
       <div className="stats">
-        <Stat
-          label="Publish lag"
-          value={data.publishLag}
-          tone={publishTone}
-        />
+        <Stat label="Publish lag" value={data.publishLag} tone={publishTone} />
         <Stat
           label="Consumer lag"
           value={data.consumerLagTotal}

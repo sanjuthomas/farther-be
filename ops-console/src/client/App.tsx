@@ -4,6 +4,7 @@ import { fetchOverview, fetchPublicConfig } from "./api";
 import {
   beginLogin,
   completeLoginIfNeeded,
+  ensureFreshTokens,
   loadTokens,
   logout,
   type PublicConfig,
@@ -54,13 +55,20 @@ export function App() {
     if (refreshInFlight.current) return;
     refreshInFlight.current = true;
     try {
-      const snap = await fetchOverview(tokens, config.authDisabled);
+      let active = tokens;
+      if (!config.authDisabled) {
+        active = await ensureFreshTokens(config);
+        if (active.accessToken !== tokens?.accessToken) {
+          setTokens(active);
+        }
+      }
+      const snap = await fetchOverview(active, config.authDisabled);
       setOverview(snap);
       setError(null);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
-      if (msg === "unauthorized") {
+      if (msg === "unauthorized" || msg === "not_authenticated") {
         setTokens(null);
       }
     } finally {
@@ -108,9 +116,7 @@ export function App() {
           <h1>Ops Console</h1>
           <p className="meta">
             Arrival · Staging · Kafka · Portfolio
-            {overview
-              ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}`
-              : ""}
+            {overview ? ` · refreshed ${new Date(overview.generatedAt).toLocaleTimeString()}` : ""}
           </p>
         </div>
         <div className="actions">

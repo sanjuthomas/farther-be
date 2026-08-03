@@ -1,0 +1,5 @@
+# Ignore build/vendor outputs across Node apps
+**/node_modules
+**/dist
+**/coverage
+**/.vite

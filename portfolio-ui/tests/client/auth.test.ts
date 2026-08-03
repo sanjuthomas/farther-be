@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  accessTokenExpired,
   beginLogin,
   clearTokens,
   completeLoginIfNeeded,
+  ensureFreshTokens,
   loadTokens,
   logout,
   saveTokens,
@@ -93,5 +95,55 @@ describe("auth helpers", () => {
     });
     expect(loadTokens()).toBeNull();
     expect(window.location.href).toContain("/protocol/openid-connect/logout");
+  });
+
+  it("refreshes expired access tokens via refresh_token grant", async () => {
+    const config = {
+      keycloakIssuer: "http://localhost:8083/realms/farther",
+      keycloakClientId: "portfolio-ui",
+      authDisabled: false,
+    };
+    saveTokens({
+      accessToken: "old",
+      refreshToken: "r1",
+      expiresAt: Date.now() - 1,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          access_token: "fresh",
+          refresh_token: "r2",
+          expires_in: 1800,
+        }),
+      ),
+    );
+    const tokens = await ensureFreshTokens(config);
+    expect(tokens.accessToken).toBe("fresh");
+    expect(loadTokens()?.refreshToken).toBe("r2");
+  });
+
+  it("keeps valid tokens without calling Keycloak", async () => {
+    const config = {
+      keycloakIssuer: "http://localhost:8083/realms/farther",
+      keycloakClientId: "portfolio-ui",
+      authDisabled: false,
+    };
+    saveTokens({
+      accessToken: "live",
+      refreshToken: "r",
+      expiresAt: Date.now() + 60_000,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(ensureFreshTokens(config)).resolves.toMatchObject({ accessToken: "live" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("marks tokens expired within skew window", () => {
+    const now = 5_000_000;
+    expect(accessTokenExpired({ accessToken: "a", expiresAt: now + 5_000 }, 30_000, now)).toBe(
+      true,
+    );
   });
 });

@@ -1,14 +1,10 @@
 import { useEffect, useState } from "react";
 import type { ClientOption, PortfolioResponse } from "../shared/types";
-import {
-  fetchAsOfDates,
-  fetchClients,
-  fetchPortfolio,
-  fetchPublicConfig,
-} from "./api";
+import { fetchAsOfDates, fetchClients, fetchPortfolio, fetchPublicConfig } from "./api";
 import {
   beginLogin,
   completeLoginIfNeeded,
+  ensureFreshTokens,
   loadTokens,
   logout,
   type PublicConfig,
@@ -61,7 +57,12 @@ export function App() {
     (async () => {
       setLoadingClients(true);
       try {
-        const rows = await fetchClients(tokens, config.authDisabled);
+        let active = tokens;
+        if (!config.authDisabled) {
+          active = await ensureFreshTokens(config);
+          if (!cancelled && active.accessToken !== tokens?.accessToken) setTokens(active);
+        }
+        const rows = await fetchClients(active, config.authDisabled);
         if (cancelled) return;
         setClients(rows);
         setError(null);
@@ -72,7 +73,7 @@ export function App() {
         const msg = e instanceof Error ? e.message : String(e);
         if (!cancelled) {
           setError(msg);
-          if (msg === "unauthorized") setTokens(null);
+          if (msg === "unauthorized" || msg === "not_authenticated") setTokens(null);
         }
       } finally {
         if (!cancelled) setLoadingClients(false);
@@ -94,7 +95,12 @@ export function App() {
     (async () => {
       setLoadingDates(true);
       try {
-        const dates = await fetchAsOfDates(tokens, config.authDisabled, clientId);
+        let active = tokens;
+        if (!config.authDisabled) {
+          active = await ensureFreshTokens(config);
+          if (!cancelled && active.accessToken !== tokens?.accessToken) setTokens(active);
+        }
+        const dates = await fetchAsOfDates(active, config.authDisabled, clientId);
         if (cancelled) return;
         setAsOfDates(dates);
         setAsOfDate(dates[0] ?? "");
@@ -104,7 +110,7 @@ export function App() {
         const msg = e instanceof Error ? e.message : String(e);
         if (!cancelled) {
           setError(msg);
-          if (msg === "unauthorized") setTokens(null);
+          if (msg === "unauthorized" || msg === "not_authenticated") setTokens(null);
         }
       } finally {
         if (!cancelled) setLoadingDates(false);
@@ -119,18 +125,18 @@ export function App() {
     if (!config || !clientId || !asOfDate) return;
     setLoadingPortfolio(true);
     try {
-      const result = await fetchPortfolio(
-        tokens,
-        config.authDisabled,
-        clientId,
-        asOfDate,
-      );
+      let active = tokens;
+      if (!config.authDisabled) {
+        active = await ensureFreshTokens(config);
+        if (active.accessToken !== tokens?.accessToken) setTokens(active);
+      }
+      const result = await fetchPortfolio(active, config.authDisabled, clientId, asOfDate);
       setPortfolio(result);
       setError(null);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
-      if (msg === "unauthorized") setTokens(null);
+      if (msg === "unauthorized" || msg === "not_authenticated") setTokens(null);
     } finally {
       setLoadingPortfolio(false);
     }

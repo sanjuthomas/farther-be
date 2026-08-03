@@ -26,10 +26,7 @@ public enum AccountStatus {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("account status is required");
         }
-        String key = raw.trim()
-                .toUpperCase(Locale.ROOT)
-                .replace('-', '_')
-                .replace(' ', '_');
+        String key = raw.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
         // Collapse repeated underscores from odd spacing
         while (key.contains("__")) {
             key = key.replace("__", "_");
@@ -41,10 +38,13 @@ public enum AccountStatus {
             case "INACTIVE", "RESTRICTED" -> INACTIVE;
             case "SUSPENDED" -> SUSPENDED;
             case "CLOSED" -> CLOSED;
-            default -> throw new IllegalArgumentException(
-                    "Unknown account status '" + raw + "'. Accepted: ACTIVE, PENDING, "
-                            + "UPDATING, INACTIVE, SUSPENDED, CLOSED (plus aliases Under Review, "
-                            + "Account Updated, Restricted)");
+            default ->
+                    throw new IllegalArgumentException(
+                            "Unknown account status '"
+                                    + raw
+                                    + "'. Accepted: ACTIVE, PENDING, "
+                                    + "UPDATING, INACTIVE, SUSPENDED, CLOSED (plus aliases Under Review, "
+                                    + "Account Updated, Restricted)");
         };
     }
 

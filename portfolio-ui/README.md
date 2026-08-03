@@ -2,28 +2,32 @@
 
 React + TypeScript portfolio read UI (not ops console). Keycloak-authenticated like ops-console.
 
-| | |
-|---|---|
-| URL | http://localhost:8095 |
-| Auth | Keycloak OIDC (Authorization Code + PKCE), client `portfolio-ui` |
-| Login | `admin` / `admin` (realm role `admin`) |
-| Stack | Hono + Vite + React 19 + `pg` |
+|       |                                                                  |
+| ----- | ---------------------------------------------------------------- |
+| URL   | http://localhost:8095                                            |
+| Auth  | Keycloak OIDC (Authorization Code + PKCE), client `portfolio-ui` |
+| Login | `admin` / `admin` (realm role `admin`)                           |
+| Stack | Hono + Vite + React 19 + `pg`                                    |
 
 ## What it does
 
-1. Sign in via Keycloak
+After feeds have loaded:
+
+1. Open http://localhost:8095 and sign in (`admin` / `admin`)
 2. Pick a **client** and **as-of date**
-3. **Load** holdings from `portfolio.v_client_holding`
+3. Click **Load** to show holdings for that feed day
+
+Read model: Postgres view `portfolio.v_client_holding` (denormalized account/holding/security/client rows aligned to each account snapshot window). Schema notes: [postgres/README.md](../postgres/README.md).
 
 ## API
 
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| GET | `/health` | No | `{ status: "ok" }` |
-| GET | `/api/config` | No | Issuer + client id |
-| GET | `/api/clients` | Yes | Client dropdown options |
-| GET | `/api/clients/:clientId/as-of-dates` | Yes | Dates available for that client |
-| GET | `/api/portfolio?client_id=&as_of_date=` | Yes | Holdings for that day |
+| Method | Path                                    | Auth | Description                     |
+| ------ | --------------------------------------- | ---- | ------------------------------- |
+| GET    | `/health`                               | No   | `{ status: "ok" }`              |
+| GET    | `/api/config`                           | No   | Issuer + client id              |
+| GET    | `/api/clients`                          | Yes  | Client dropdown options         |
+| GET    | `/api/clients/:clientId/as-of-dates`    | Yes  | Dates available for that client |
+| GET    | `/api/portfolio?client_id=&as_of_date=` | Yes  | Holdings for that day           |
 
 ## Local tests
 

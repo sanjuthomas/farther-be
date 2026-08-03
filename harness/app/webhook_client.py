@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -19,7 +19,7 @@ def build_webhook_payload(
     return {
         "event_id": str(uuid4()) if event_id is None else event_id,
         "event_type": "feed.arrived",
-        "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "occurred_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "harness",
         "feed": {
             "absolute_path": absolute_path,

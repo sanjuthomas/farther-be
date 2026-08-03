@@ -42,8 +42,9 @@ public class StaleClaimSweeper {
     public List<Long> reclaimStaleClaims() {
         synchronized (sweeperLock) {
             long leaseSeconds = properties.claimLeaseSeconds();
-            Optional<List<Long>> outcome = dbRetry.executeSupplier(
-                    () -> claimRepository.tryReclaimStaleProcessingClaims(leaseSeconds));
+            Optional<List<Long>> outcome =
+                    dbRetry.executeSupplier(
+                            () -> claimRepository.tryReclaimStaleProcessingClaims(leaseSeconds));
             if (outcome.isEmpty()) {
                 log.debug("Skipping stale-claim sweep; another replica holds the advisory lock");
                 return List.of();

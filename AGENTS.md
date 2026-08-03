@@ -34,8 +34,8 @@ docker compose up --build
 ## Auth model
 
 - **Harness UI:** OAuth2 / OIDC **Authorization Code + PKCE** against Keycloak (`harness` client).
-- **Ops Console:** OAuth2 / OIDC **Authorization Code + PKCE** (`ops-console` client, http://localhost:8085). API is a JWT resource server; realm role `admin` required.
-- **Portfolio UI:** OAuth2 / OIDC **Authorization Code + PKCE** (`portfolio-ui` client, http://localhost:8095). Same JWT/`admin` role gate as ops-console.
+- **Ops Console:** OAuth2 / OIDC **Authorization Code + PKCE** (`ops-console` client, http://localhost:8085). API is a JWT resource server; realm role `admin` required. Browser silently refreshes access tokens via `refresh_token` when near expiry (~30s skew); concurrent polls share one in-flight refresh.
+- **Portfolio UI:** OAuth2 / OIDC **Authorization Code + PKCE** (`portfolio-ui` client, http://localhost:8095). Same JWT/`admin` role gate and silent token refresh as ops-console.
 - **ingest-api:** OAuth2 **Resource Server** (JWT). Only realm role `admin` may `POST` the webhook.
 - Dev user: `admin` / `admin` (realm role `admin`).
 - Direct access (password) grant is enabled on the `harness` client for local smoke/automation only (not on `ops-console` / `portfolio-ui`).
@@ -98,15 +98,18 @@ The harness hosts live integration evals:
 - `view_as_of_date_isolation` — day1 AB / day2 A; each date’s view matches that day
 - `view_multi_account_grouping` — ACC-0 (A,B) + ACC-1 (C); view grouped by account with cash
 - `view_after_sell_and_readd` — AB→A→B→AB across dates; view tracks each day
-- `view_empty_holdings_day` — full sell-off → 0 view rows that day; prior day unchanged
+- `view_empty_holdings_day` — full sell-off of securities → cash-only view rows that day; prior day unchanged
 - `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep A,B; CLOSED clears holdings
 - `account_status_aliases` — feed aliases (Under Review, Restricted, …) persist as canonical enum; Closed clears
 - `total_value_rejected` — mismatched total_value → `ops.feed_dlq`; no current portfolio rows
 - `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
 - `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
 - `account_balances_update` — new cash/total/as_of on same account; prior version closed
-- `security_cusip_identity` — CUSIP rebrand keeps `security_id`, bumps security version
+- `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
 - `holding_cross_account_isolation` — sell CUSIP from ACC-0 only; ACC-1 unchanged
+- `partial_account_feed_dlq` — day1 ACC-0+ACC-1; day2 ACC-0 only → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`); seeded rows unchanged
+- `duplicate_holding_cusip_in_account` — two same-CUSIP holdings in one account → last-wins quantity
+- `at_most_one_current_row` — after AB→A→AB reload, one current row per client/account/holding key
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. **Load test** posts one N-client zip; **Stress tests** generate N zips (M clients each) and post webhooks 100 ms apart (SSE `/stress/run`). E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
@@ -117,7 +120,16 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 - **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one poll tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace. A **stale-claim sweeper** (every 5 min, scheduling pool size 2) returns `PROCESSING` rows with `claimed_at` older than 5 min to `ACCEPTED` (no `attempt_count` bump) so crash/hung claims cannot stick forever.
 - **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
-- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Per account, feed holdings are a **full snapshot**: after upserting present positions, any current holding whose security is **absent** from the feed is closed (`out = now`) with no replacement row. **Poison** failures (bad JSON, missing fields, type mismatch, total_value, unknown status, `CLOSED`+holdings, …) insert `ops.feed_dlq` then ack — never skip without DLQ. Transient DB/version conflicts retry. Unknown errors retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` (default 3) then DLQ. Portfolio datasource is **`farther`**; DLQ datasource is **`farther_ops`**. Staging mount is read-only.
+- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ `sum(holdings.market_value)` (±0.02) — cash is a holding (`ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`) — then in **one transaction** upserts advisor → client → securities → accounts → holdings.
+
+  **Versioning policy (demo):**
+  - **Advisor** — insert if missing; never version (only `advisor_id`).
+  - **Client** — insert if missing; new version iff `first_name` / `last_name` / `email` / `advisor_id` change.
+  - **Account** — **always** new version each feed (drives `as_of_date` + PIT for `v_client_holding`). Immutable fields `client_id`, `account_type`, `custodian`, `opened_date` must match current or → `ops.feed_dlq` (`ACCOUNT_IMMUTABLE`). `status` and `as_of_date` may change.
+  - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id`. Ticker (or CUSIP) change ⇒ new security; old holding closes, new holding opens. Description/`asset_class` do not version via the portfolio feed. Corporate actions / CUSIP-ticker corrections are out of scope for this demo (ops/backend only).
+  - **Holding** — **always** close+insert a new version when present in the feed (even if qty/price unchanged), so portfolio value history is comparable across feeds. Absent from feed → close only (full snapshot). Duplicate `(cusip, ticker)` lines → last-wins after `total_value` validation.
+
+  Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts:** omitting any current non-`CLOSED` account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **Poison** failures insert `ops.feed_dlq` then ack. Transient DB/version conflicts retry. Portfolio DS = **`farther`**; DLQ DS = **`farther_ops`**. Staging mount is read-only.
 - **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQ console surface still TODO.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
@@ -133,6 +145,9 @@ farther-be/
   AGENTS.md
   README.md                 # overview + dataflow; links to service READMEs
   docker-compose.yml
+  build-tools/              # shared Checkstyle config for Java modules
+  .editorconfig
+  .prettierrc.json
   postgres/README.md
   kafka/README.md
   keycloak/README.md
@@ -155,10 +170,14 @@ farther-be/
   - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
   - `portfolio-ui` (Vitest / v8) — includes server and client/UI code
 - New apps should ship with the same **≥ 80%** gate before merge.
-- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce the line-coverage gate on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
-  - Java: `mvn -B verify` (JaCoCo check in `verify`)
-  - Harness: `pytest` (`--cov-fail-under=80`)
-  - Ops console / portfolio-ui: `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
+- **Lint / format** (enforced in CI alongside tests):
+  - Java (`etl`, `ingest-api`, `stager`): Spotless (google-java-format AOSP + unused-import removal) + Checkstyle (`build-tools/checkstyle.xml`). Bound to `mvn verify`. Local format: `mvn -q spotless:apply`.
+  - Harness: Ruff lint + format (`harness/ruff.toml`). Local: `ruff check --fix app tests && ruff format app tests`.
+  - Ops console / portfolio-ui: ESLint + Prettier. Local: `npm run lint && npm run format`.
+- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce coverage + lint/format on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
+  - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
+  - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
+  - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
 - **Mutation testing (Pitest)** for `ingest-api`, `stager`, and `etl`: mutation score **≥ 80%**.
   - Configured via `pitest-maven` + `pitest-junit5-plugin` in each module’s `pom.xml`.
   - **Before commit or push** of changes under those modules, run Pitest for every touched Java app and ensure the mutation gate passes (do not commit/push on a failing score):
@@ -172,6 +191,11 @@ cd etl && mvn -q org.pitest:pitest-maven:mutationCoverage
   - HTML reports: each module’s `target/pit-reports/`.
   - Still optional in GitHub Actions CI; the pre-commit/push agent check is mandatory for Java module changes.
 
+## Product policy (accounts vs holdings)
+
+- **Holdings:** per-account feed list is a full snapshot — absent positions are closed.
+- **Accounts:** client feeds are a full snapshot of open (non-`CLOSED`) accounts. Omitting any live non-closed account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted.
+
 ## Out of scope (later)
 
-Materialized read views, ETL change-detection skip, DLQ ops-console / repair. Accounts absent from a client feed are not closed.
+Materialized read views, ETL change-detection skip, DLQ ops-console / repair.

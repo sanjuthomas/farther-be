@@ -6,11 +6,13 @@ on:
     branches: [main]
     paths:
       - "ingest-api/**"
+      - "build-tools/**"
       - ".github/workflows/ingest-api.yml"
   pull_request:
     branches: [main]
     paths:
       - "ingest-api/**"
+      - "build-tools/**"
       - ".github/workflows/ingest-api.yml"
   workflow_dispatch:
 
@@ -20,7 +22,7 @@ defaults:
 
 jobs:
   test:
-    name: Unit tests + coverage ≥ 80%
+    name: Format/lint check + unit tests + coverage ≥ 80%
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -34,7 +36,7 @@ jobs:
           cache: maven
           cache-dependency-path: ingest-api/pom.xml
 
-      - name: Test and enforce JaCoCo gate
+      - name: Format (Spotless) + Checkstyle + tests + JaCoCo
         run: mvn -B verify
 
       - name: Upload JaCoCo report

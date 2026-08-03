@@ -17,7 +17,8 @@ public class SupportedChecksumAlgorithmValidator
         }
 
         context.disableDefaultConstraintViolation();
-        context.buildConstraintViolationWithTemplate(SupportedChecksumAlgorithms.unsupportedMessage(value))
+        context.buildConstraintViolationWithTemplate(
+                        SupportedChecksumAlgorithms.unsupportedMessage(value))
                 .addConstraintViolation();
         return false;
     }

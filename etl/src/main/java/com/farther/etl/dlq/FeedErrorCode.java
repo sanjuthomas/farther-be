@@ -1,8 +1,6 @@
 package com.farther.etl.dlq;
 
-/**
- * Stable machine codes for {@code ops.feed_dlq.error_code}.
- */
+/** Stable machine codes for {@code ops.feed_dlq.error_code}. */
 public enum FeedErrorCode {
     MALFORMED_JSON,
     MISSING_FIELD,
@@ -14,5 +12,7 @@ public enum FeedErrorCode {
     STAGING_FILE_MISSING,
     COORDINATES_INVALID,
     DATA_INTEGRITY,
+    ACCOUNT_IMMUTABLE,
+    PARTIAL_ACCOUNT_FEED,
     UNKNOWN
 }

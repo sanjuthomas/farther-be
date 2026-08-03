@@ -1,7 +1,7 @@
 package com.farther.etl.load;
 
-import com.farther.etl.versioning.CurrentHolding;
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveHolding;
+import com.farther.etl.versioning.LiveVersion;
 import com.farther.etl.versioning.Versioning;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -18,61 +18,69 @@ public class HoldingRepository {
 
     private final JdbcTemplate jdbc;
 
-    public Optional<CurrentVersion> findCurrent(String accountId, long securityId) {
-        var rows = jdbc.query(
-                """
+    public Optional<LiveVersion> findLive(String accountId, long securityId) {
+        var rows =
+                jdbc.query(
+                        """
                 SELECT version_number
                 FROM portfolio.holding
                 WHERE account_id = ? AND security_id = ? AND "out" = ?
                 """,
-                (rs, i) -> new CurrentVersion(rs.getInt("version_number")),
-                accountId,
-                securityId,
-                Timestamp.from(Versioning.CURRENT_OUT));
+                        (rs, i) -> new LiveVersion(rs.getInt("version_number")),
+                        accountId,
+                        securityId,
+                        Timestamp.from(Versioning.CURRENT_OUT));
         return rows.stream().findFirst();
     }
 
-    public List<CurrentHolding> findCurrentByAccount(String accountId) {
+    public List<LiveHolding> findLiveByAccount(String accountId) {
         return jdbc.query(
                 """
                 SELECT security_id, version_number
                 FROM portfolio.holding
                 WHERE account_id = ? AND "out" = ?
                 """,
-                (rs, i) -> new CurrentHolding(rs.getLong("security_id"), rs.getInt("version_number")),
+                (rs, i) -> new LiveHolding(rs.getLong("security_id"), rs.getInt("version_number")),
                 accountId,
                 Timestamp.from(Versioning.CURRENT_OUT));
     }
 
     /** Highest version for the business key, including closed rows (for re-add after sell-off). */
     public Optional<Integer> findMaxVersion(String accountId, long securityId) {
-        Integer max = jdbc.query(
-                """
+        Integer max =
+                jdbc.query(
+                        """
                 SELECT MAX(version_number) AS max_version
                 FROM portfolio.holding
                 WHERE account_id = ? AND security_id = ?
                 """,
-                rs -> rs.next() ? (Integer) rs.getObject("max_version") : null,
-                accountId,
-                securityId);
+                        rs -> rs.next() ? (Integer) rs.getObject("max_version") : null,
+                        accountId,
+                        securityId);
         return Optional.ofNullable(max);
     }
 
     public void closeCurrent(String accountId, long securityId, int versionNumber, Instant out) {
-        int updated = jdbc.update(
-                """
+        int updated =
+                jdbc.update(
+                        """
                 UPDATE portfolio.holding
                 SET "out" = ?
                 WHERE account_id = ? AND security_id = ? AND version_number = ? AND "out" = ?
                 """,
-                Timestamp.from(out),
-                accountId,
-                securityId,
-                versionNumber,
-                Timestamp.from(Versioning.CURRENT_OUT));
+                        Timestamp.from(out),
+                        accountId,
+                        securityId,
+                        versionNumber,
+                        Timestamp.from(Versioning.CURRENT_OUT));
         if (updated != 1) {
             throw new ConcurrentVersionException(
-                    "Failed to close holding " + accountId + "/" + securityId + " v" + versionNumber);
+                    "Failed to close holding "
+                            + accountId
+                            + "/"
+                            + securityId
+                            + " v"
+                            + versionNumber);
         }
     }
 

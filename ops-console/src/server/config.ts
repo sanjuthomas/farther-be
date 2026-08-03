@@ -44,10 +44,7 @@ function envCsv(name: string, fallback: string): string[] {
 export function loadConfig(): AppConfig {
   return {
     port: envInt("OPS_CONSOLE_PORT", 8085),
-    databaseUrl: env(
-      "DATABASE_URL",
-      "postgresql://farther:farther@localhost:5433/farther_ops",
-    ),
+    databaseUrl: env("DATABASE_URL", "postgresql://farther:farther@localhost:5433/farther_ops"),
     portfolioDatabaseUrl: env(
       "PORTFOLIO_DATABASE_URL",
       "postgresql://farther:farther@localhost:5433/farther",
@@ -57,10 +54,7 @@ export function loadConfig(): AppConfig {
     kafkaConsumerGroups: envCsv("KAFKA_CONSUMER_GROUPS", "farther-etl"),
     connectUrl: env("CONNECT_URL", "http://localhost:8084"),
     connectorName: env("CONNECTOR_NAME", "feed-file-connector"),
-    keycloakIssuer: env(
-      "KEYCLOAK_ISSUER",
-      "http://localhost:8083/realms/farther",
-    ),
+    keycloakIssuer: env("KEYCLOAK_ISSUER", "http://localhost:8083/realms/farther"),
     keycloakJwksUri: env(
       "KEYCLOAK_JWKS_URI",
       "http://localhost:8083/realms/farther/protocol/openid-connect/certs",

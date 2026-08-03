@@ -16,8 +16,7 @@ class ZipUnpackerTest {
 
     private final ZipUnpacker unpacker = new ZipUnpacker();
 
-    @TempDir
-    Path tempDir;
+    @TempDir Path tempDir;
 
     @Test
     void extractPreservesEntryNamesAndReturnsCoordinates() throws Exception {
@@ -35,7 +34,8 @@ class ZipUnpackerTest {
         Path staging = tempDir.resolve("staging");
         StagingResult result = unpacker.unpack(zip, staging);
 
-        assertThat(result.extractDir()).isEqualTo(staging.resolve("client-portfolio-20260801T174000Z.zip"));
+        assertThat(result.extractDir())
+                .isEqualTo(staging.resolve("client-portfolio-20260801T174000Z.zip"));
         assertThat(result.files()).hasSize(2);
         assertThat(result.files())
                 .extracting(StagedFile::fileName)
@@ -44,7 +44,8 @@ class ZipUnpackerTest {
                 .extracting(StagedFile::clientId)
                 .containsExactlyInAnyOrder("CLT-29481", "CLT-10001");
         assertThat(result.files())
-                .allMatch(file -> file.zipFileName().equals("client-portfolio-20260801T174000Z.zip"));
+                .allMatch(
+                        file -> file.zipFileName().equals("client-portfolio-20260801T174000Z.zip"));
         assertThat(result.extractDir().resolve("CLT-29481.json")).exists();
         assertThat(result.extractDir().resolve("nested/CLT-10001.json")).exists();
     }
@@ -66,7 +67,10 @@ class ZipUnpackerTest {
 
     @Test
     void extractFailsWhenZipMissing() {
-        assertThatThrownBy(() -> unpacker.unpack(tempDir.resolve("missing.zip"), tempDir.resolve("staging")))
+        assertThatThrownBy(
+                        () ->
+                                unpacker.unpack(
+                                        tempDir.resolve("missing.zip"), tempDir.resolve("staging")))
                 .isInstanceOf(java.io.IOException.class)
                 .hasMessageContaining("not found");
     }

@@ -15,7 +15,26 @@ psql postgresql://farther:farther@localhost:5433/farther -c '\dt portfolio.*'
 psql postgresql://farther:farther@localhost:5433/farther_ops -c '\dt ops.*'
 ```
 
-> Init scripts run only on an empty data volume. After changing DDL, either `docker compose down -v` (wipes DB) or apply a follow-up migration under [`migrations/`](migrations/).
+### DDL policy
+
+Schema DDL is **CREATE-only** under [`init/`](init/). There is no `migrations/` ALTER trail.
+
+- First boot: Docker entrypoint runs `init/` once on an empty data volume.
+- Schema change: edit the CREATE scripts, then re-apply (destructive — wipes that schema’s data):
+
+```bash
+# portfolio (farther)
+docker compose exec -T postgres psql -U farther -d farther -v ON_ERROR_STOP=1 \
+  < postgres/init/01_schema.sql
+
+# ops (farther_ops) — script connects to farther_ops itself
+docker compose exec -T -e POSTGRES_USER=farther postgres \
+  bash /docker-entrypoint-initdb.d/02_ops_schema.sh
+```
+
+Or wipe the whole volume: `docker compose down -v && docker compose up -d postgres`.
+
+Each init script starts with `DROP SCHEMA IF EXISTS … CASCADE` then recreates types, tables, indexes, triggers, and views.
 
 ---
 
@@ -42,9 +61,9 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first 
 | History | Append-only **`in` / `out`** versioning. **Never DELETE.** Closing a version updates **only** `"out"`, then inserts the next row. |
 | Current row | `"out" = timestamptz '9999-12-31 23:59:59+00'` (`CURRENT_OUT`) |
 | Feed time | Feed `last_updated` → column **`event_timestamp`** |
-| Money | Custodian values are truth; store `quantity`, `price`, `market_value`, `cost_basis`, `cash_balance` as sent |
+| Money | Custodian values are truth; store `quantity`, `price`, `market_value`, `cost_basis` as sent. Cash is a holding (`asset_class=CASH`, cusip `CASHUSD001`) |
 | Currency | Assumed **USD** (no currency column yet) |
-| `total_value` | **Stored on `account`.** ETL still validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`. Query day balances via `as_of_date` |
+| `total_value` | Feed checksum only (not stored on `account`). ETL validates feed `total_value` ≈ `sum(holdings.market_value)` (±0.02). View column `account_total_value` is that sum; `cash_balance` is the CASH holding sum |
 | `as_of_date` | On `account`: UTC date of feed `last_updated` |
 | Removed holdings | Per account: feed list is a full snapshot — ETL closes current holdings whose security is absent from the feed (no replacement row) |
 | CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — point-in-time at `account.in` (filter `client_id` + `as_of_date`) |
@@ -57,7 +76,7 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first 
 3. **Remove (holding):** when a security disappears from an account’s feed snapshot, `UPDATE` current holding `"out" = now` only — no next version.
 4. **Read current:** `WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00'`.
 
-Uniques per versioned table include `(business_key…, version_number)`, `(business_key…, out)`, and a partial unique on the business key `WHERE out = CURRENT_OUT`. New securities allocate `security_id` from `portfolio.security_id_seq`.
+Uniques per versioned table: `(business_key…, version_number)` and `(business_key…, out)` (the latter also enforces at most one current row via `CURRENT_OUT`). Securities additionally have a partial unique on `(cusip, ticker) WHERE out = CURRENT_OUT`. New securities allocate `security_id` from `portfolio.security_id_seq`.
 
 ### Referential integrity (deferred triggers)
 
@@ -107,8 +126,6 @@ erDiagram
         text custodian
         date opened_date
         account_status status
-        numeric cash_balance
-        numeric total_value
         date as_of_date
         timestamptz event_timestamp
         timestamptz in
@@ -184,11 +201,11 @@ erDiagram
 | `custodian` | text | |
 | `opened_date` | date | |
 | `status` | `portfolio.account_status` | `ACTIVE` / `PENDING` / `UPDATING` / `INACTIVE` / `SUSPENDED` / `CLOSED` |
-| `cash_balance` | numeric(20,4) | USD |
-| `total_value` | numeric(20,4) | USD — custodian account total from feed |
 | `as_of_date` | date | UTC date of feed `last_updated` |
 | `event_timestamp` | timestamptz | Full feed `last_updated` |
 | `in` / `out` | timestamptz | |
+
+Cash and account total are **not** stored on `account`. Cash is a holding (`asset_class=CASH`, cusip `CASHUSD001`); `v_client_holding.cash_balance` / `account_total_value` are computed.
 
 #### `portfolio.security`
 
@@ -204,7 +221,7 @@ erDiagram
 | `event_timestamp` | timestamptz | |
 | `in` / `out` | timestamptz | |
 
-ETL resolve: match current row by **cusip**, else allocate new `security_id` + version 1.
+ETL resolve: match current row by **(cusip, ticker)**; else allocate new `security_id` + version 1. Neither attribute changes via the portfolio feed in this demo.
 
 #### `portfolio.holding`
 
@@ -229,4 +246,4 @@ Feed client `CLT-29481` with accounts `ACC-10042` / `ACC-10043`, holdings in `VT
 
 1. In one transaction, insert (any order) current versions of `advisor`, `client`, `account`, `security`, `holding`.
 2. At commit, deferred triggers verify current parents exist.
-3. ETL checks: for each account, `feed.total_value` vs `cash_balance + sum(market_value)` of holdings in that feed payload.
+3. ETL checks: for each account, `feed.total_value` vs `sum(market_value)` of holdings in that feed payload (cash included as a holding).

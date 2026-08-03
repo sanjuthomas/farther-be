@@ -42,8 +42,9 @@ public class StagingScheduler {
     @Scheduled(fixedDelayString = "${stager.fixed-delay-ms:2500}")
     public void pollAndStage() {
         synchronized (schedulerLock) {
-            Optional<ClaimedWebhookEvent> claimed = dbRetry.executeSupplier(
-                    () -> claimRepository.claimNextAccepted(properties.instanceId()));
+            Optional<ClaimedWebhookEvent> claimed =
+                    dbRetry.executeSupplier(
+                            () -> claimRepository.claimNextAccepted(properties.instanceId()));
             if (claimed.isEmpty()) {
                 return;
             }
@@ -66,8 +67,10 @@ public class StagingScheduler {
             }
 
             try {
-                dbRetry.executeRunnable(() -> completionService
-                        .recordCoordinatesAndMarkProcessed(event, result, properties.instanceId()));
+                dbRetry.executeRunnable(
+                        () ->
+                                completionService.recordCoordinatesAndMarkProcessed(
+                                        event, result, properties.instanceId()));
                 log.info(
                         "Staged webhook_event id={} eventId={} files={} dir={}",
                         event.id(),
@@ -81,26 +84,33 @@ public class StagingScheduler {
                         event.id(),
                         event.eventId(),
                         ex);
-                dbRetry.executeRunnable(() -> claimRepository.releaseToAccepted(
-                        event.id(),
-                        properties.instanceId(),
-                        "DB completion failed after retries: " + rootMessage(ex)));
+                dbRetry.executeRunnable(
+                        () ->
+                                claimRepository.releaseToAccepted(
+                                        event.id(),
+                                        properties.instanceId(),
+                                        "DB completion failed after retries: " + rootMessage(ex)));
             }
         }
     }
 
     private void handleUnzipFailure(ClaimedWebhookEvent event, IOException ex) {
         String message = rootMessage(ex);
-        int attempts = dbRetry.executeSupplier(() -> claimRepository.incrementUnzipAttempt(
-                event.id(), properties.instanceId(), message));
+        int attempts =
+                dbRetry.executeSupplier(
+                        () ->
+                                claimRepository.incrementUnzipAttempt(
+                                        event.id(), properties.instanceId(), message));
         if (attempts <= 0) {
             log.error(
                     "Unzip failed but could not increment attempt_count for webhook_event id={} eventId={}",
                     event.id(),
                     event.eventId(),
                     ex);
-            dbRetry.executeRunnable(() ->
-                    claimRepository.releaseToAccepted(event.id(), properties.instanceId(), message));
+            dbRetry.executeRunnable(
+                    () ->
+                            claimRepository.releaseToAccepted(
+                                    event.id(), properties.instanceId(), message));
             return;
         }
 
@@ -113,8 +123,8 @@ public class StagingScheduler {
                     attempts,
                     properties.maxUnzipAttempts(),
                     ex);
-            dbRetry.executeRunnable(() ->
-                    claimRepository.markFailed(event.id(), properties.instanceId(), message));
+            dbRetry.executeRunnable(
+                    () -> claimRepository.markFailed(event.id(), properties.instanceId(), message));
             return;
         }
 
@@ -125,8 +135,10 @@ public class StagingScheduler {
                 attempts,
                 properties.maxUnzipAttempts(),
                 ex);
-        dbRetry.executeRunnable(() ->
-                claimRepository.releaseToAccepted(event.id(), properties.instanceId(), message));
+        dbRetry.executeRunnable(
+                () ->
+                        claimRepository.releaseToAccepted(
+                                event.id(), properties.instanceId(), message));
     }
 
     private static String rootMessage(Throwable ex) {

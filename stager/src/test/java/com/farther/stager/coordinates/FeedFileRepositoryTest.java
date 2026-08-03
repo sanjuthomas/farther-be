@@ -20,10 +20,18 @@ class FeedFileRepositoryTest {
 
     @Test
     void saveAllInsertsEachFileAndCountsInsertedRows() {
-        StagedFile first = new StagedFile(
-                "feed.zip", "CLT-1.json", "CLT-1", Path.of("/farther-feed/staging/feed.zip/CLT-1.json"));
-        StagedFile second = new StagedFile(
-                "feed.zip", "CLT-2.json", "CLT-2", Path.of("/farther-feed/staging/feed.zip/CLT-2.json"));
+        StagedFile first =
+                new StagedFile(
+                        "feed.zip",
+                        "CLT-1.json",
+                        "CLT-1",
+                        Path.of("/farther-feed/staging/feed.zip/CLT-1.json"));
+        StagedFile second =
+                new StagedFile(
+                        "feed.zip",
+                        "CLT-2.json",
+                        "CLT-2",
+                        Path.of("/farther-feed/staging/feed.zip/CLT-2.json"));
         when(jdbcTemplate.update(
                         contains("INSERT INTO ops.feed_file"),
                         eq(9L),

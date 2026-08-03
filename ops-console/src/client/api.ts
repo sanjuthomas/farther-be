@@ -9,7 +9,10 @@ export async function fetchPublicConfig(): Promise<PublicConfig> {
   return res.json() as Promise<PublicConfig>;
 }
 
-export async function fetchOverview(tokens: Tokens | null, authDisabled: boolean): Promise<OverviewSnapshot> {
+export async function fetchOverview(
+  tokens: Tokens | null,
+  authDisabled: boolean,
+): Promise<OverviewSnapshot> {
   const headers: HeadersInit = {};
   if (!authDisabled) {
     if (!tokens?.accessToken) {

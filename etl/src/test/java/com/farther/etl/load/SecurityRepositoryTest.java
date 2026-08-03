@@ -8,7 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.CurrentSecurity;
+import com.farther.etl.versioning.LiveSecurity;
 import com.farther.etl.versioning.Versioning;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -25,14 +25,16 @@ class SecurityRepositoryTest {
     private final SecurityRepository repository = new SecurityRepository(jdbc);
 
     @Test
-    void findCurrentByCusipAndNextId() {
+    void findLiveByCusipAndTickerAndNextId() {
         when(jdbc.query(
                         contains("FROM portfolio.security"),
-                        ArgumentMatchers.<RowMapper<CurrentSecurity>>any(),
+                        ArgumentMatchers.<RowMapper<LiveSecurity>>any(),
+                        any(),
                         any(),
                         any()))
-                .thenReturn(List.of(new CurrentSecurity(9L, 2)));
-        assertThat(repository.findCurrentByCusip("037833100")).contains(new CurrentSecurity(9L, 2));
+                .thenReturn(List.of(new LiveSecurity(9L, 2)));
+        assertThat(repository.findLiveByCusipAndTicker("037833100", "AAPL"))
+                .contains(new LiveSecurity(9L, 2));
 
         when(jdbc.queryForObject(eq("SELECT nextval('portfolio.security_id_seq')"), eq(Long.class)))
                 .thenReturn(11L);
@@ -46,15 +48,27 @@ class SecurityRepositoryTest {
     @Test
     void closeAndInsert() {
         Instant out = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any())).thenReturn(1);
+        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any()))
+                .thenReturn(1);
         repository.closeCurrent(9L, 2, out);
 
-        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any())).thenReturn(0);
+        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any()))
+                .thenReturn(0);
         assertThatThrownBy(() -> repository.closeCurrent(9L, 2, out))
                 .isInstanceOf(ConcurrentVersionException.class);
 
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
-        when(jdbc.update(contains("INSERT INTO portfolio.security"), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO portfolio.security"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
         repository.insert(9L, 3, "AAPL", "037833100", "Apple", "US_EQUITY", event, out);
         verify(jdbc)

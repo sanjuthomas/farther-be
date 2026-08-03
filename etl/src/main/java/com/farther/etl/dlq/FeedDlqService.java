@@ -41,21 +41,24 @@ public class FeedDlqService {
             Integer kafkaPartition,
             Long kafkaOffset,
             int attemptCount) {
-        String safeDetail = detail == null || detail.isBlank() ? errorCode.name() : truncate(detail, 4000);
-        opsTx.executeWithoutResult(status -> feedDlqRepository.insert(
-                message == null ? null : message.getClientId(),
-                message == null ? null : message.getEventId(),
-                message == null ? null : message.getWebhookEventId(),
-                message == null ? null : message.getZipFileName(),
-                message == null ? null : message.getFileName(),
-                message == null ? null : message.getAbsolutePath(),
-                payload,
-                errorCode,
-                safeDetail,
-                kafkaTopic,
-                kafkaPartition,
-                kafkaOffset,
-                Math.max(1, attemptCount)));
+        String safeDetail =
+                detail == null || detail.isBlank() ? errorCode.name() : truncate(detail, 4000);
+        opsTx.executeWithoutResult(
+                status ->
+                        feedDlqRepository.insert(
+                                message == null ? null : message.getClientId(),
+                                message == null ? null : message.getEventId(),
+                                message == null ? null : message.getWebhookEventId(),
+                                message == null ? null : message.getZipFileName(),
+                                message == null ? null : message.getFileName(),
+                                message == null ? null : message.getAbsolutePath(),
+                                payload,
+                                errorCode,
+                                safeDetail,
+                                kafkaTopic,
+                                kafkaPartition,
+                                kafkaOffset,
+                                Math.max(1, attemptCount)));
         log.error(
                 "Recorded feed DLQ errorCode={} clientId={} path={} detail={}",
                 errorCode,
@@ -80,7 +83,8 @@ public class FeedDlqService {
                 attemptCount);
     }
 
-    public void recordFromKafkaRecord(ConsumerRecord<?, ?> record, Exception failure, int attemptCount) {
+    public void recordFromKafkaRecord(
+            ConsumerRecord<?, ?> record, Exception failure, int attemptCount) {
         FeedFileMessage message = tryParseCoordinates(record);
         String payload = readClientPayload(message);
         if (payload == null && record != null && record.value() != null) {
@@ -109,7 +113,9 @@ public class FeedDlqService {
     }
 
     private static String readClientPayload(FeedFileMessage message) {
-        if (message == null || message.getAbsolutePath() == null || message.getAbsolutePath().isBlank()) {
+        if (message == null
+                || message.getAbsolutePath() == null
+                || message.getAbsolutePath().isBlank()) {
             return null;
         }
         try {

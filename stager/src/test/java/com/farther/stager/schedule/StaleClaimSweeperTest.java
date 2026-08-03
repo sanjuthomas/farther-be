@@ -26,23 +26,28 @@ class StaleClaimSweeperTest {
 
     private final WebhookEventClaimRepository claimRepository =
             Mockito.mock(WebhookEventClaimRepository.class);
-    private final StagerProperties properties = new StagerProperties(
-            "stager-1",
-            Path.of("/farther-feed/staging"),
-            2500L,
-            3,
-            300_000L,
-            300_000L,
-            new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
-    private final Retry retry = Retry.of(
-            "dbRetry",
-            RetryConfig.custom()
-                    .maxAttempts(3)
-                    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(1), 1.0))
-                    .retryExceptions(DataAccessResourceFailureException.class)
-                    .ignoreExceptions(
-                            DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
-                    .build());
+    private final StagerProperties properties =
+            new StagerProperties(
+                    "stager-1",
+                    Path.of("/farther-feed/staging"),
+                    2500L,
+                    3,
+                    300_000L,
+                    300_000L,
+                    new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
+    private final Retry retry =
+            Retry.of(
+                    "dbRetry",
+                    RetryConfig.custom()
+                            .maxAttempts(3)
+                            .intervalFunction(
+                                    IntervalFunction.ofExponentialBackoff(
+                                            Duration.ofMillis(1), 1.0))
+                            .retryExceptions(DataAccessResourceFailureException.class)
+                            .ignoreExceptions(
+                                    DataIntegrityViolationException.class,
+                                    EmptyResultDataAccessException.class)
+                            .build());
     private StaleClaimSweeper sweeper;
 
     @BeforeEach
@@ -62,7 +67,8 @@ class StaleClaimSweeperTest {
 
     @Test
     void reclaimStaleClaimsNoOpsWhenNothingStale() {
-        when(claimRepository.tryReclaimStaleProcessingClaims(300L)).thenReturn(Optional.of(List.of()));
+        when(claimRepository.tryReclaimStaleProcessingClaims(300L))
+                .thenReturn(Optional.of(List.of()));
 
         assertThat(sweeper.reclaimStaleClaims()).isEmpty();
 

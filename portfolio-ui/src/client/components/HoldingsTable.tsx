@@ -41,9 +41,7 @@ export function groupHoldingsByAccount(holdings: HoldingRow[]): AccountGroup[] {
     }
     group.holdings.push(row);
   }
-  return [...byAccount.values()].sort((a, b) =>
-    a.accountId.localeCompare(b.accountId),
-  );
+  return [...byAccount.values()].sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
 
 export function HoldingsTable({ portfolio }: Props) {

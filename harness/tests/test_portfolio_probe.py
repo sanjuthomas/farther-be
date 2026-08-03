@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 from datetime import date
+
+import pytest
 
 from app.evals.portfolio_probe import (
     CurrentClient,
@@ -133,9 +133,7 @@ async def test_wait_for_portfolio_versions_succeeds(
     async def capture(message: str) -> None:
         logs.append(message)
 
-    monkeypatch.setattr(
-        "app.evals.portfolio_probe.fetch_portfolio_version_snapshot", fake_fetch
-    )
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_portfolio_version_snapshot", fake_fetch)
     monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
 
     snapshot = await wait_for_portfolio_versions(
@@ -170,9 +168,7 @@ async def test_wait_for_run_portfolio_succeeds(monkeypatch: pytest.MonkeyPatch) 
     async def capture(message: str) -> None:
         logs.append(message)
 
-    monkeypatch.setattr(
-        "app.evals.portfolio_probe.fetch_run_portfolio_snapshot", fake_fetch
-    )
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_run_portfolio_snapshot", fake_fetch)
     monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
 
     snapshot = await wait_for_run_portfolio(
@@ -244,12 +240,8 @@ async def test_wait_for_account_holdings_succeeds(
     async def capture(message: str) -> None:
         logs.append(message)
 
-    monkeypatch.setattr(
-        "app.evals.portfolio_probe.fetch_current_holding_cusips", fake_cusips
-    )
-    monkeypatch.setattr(
-        "app.evals.portfolio_probe.fetch_holding_version", fake_version
-    )
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_current_holding_cusips", fake_cusips)
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_holding_version", fake_version)
     monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
 
     current = await wait_for_account_holdings(

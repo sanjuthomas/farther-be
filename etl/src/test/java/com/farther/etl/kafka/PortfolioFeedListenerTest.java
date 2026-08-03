@@ -33,24 +33,31 @@ import tools.jackson.databind.json.JsonMapper;
 class PortfolioFeedListenerTest {
 
     private final JsonMapper objectMapper = JsonMapper.shared();
-    private final PortfolioLoadService portfolioLoadService = Mockito.mock(PortfolioLoadService.class);
+    private final PortfolioLoadService portfolioLoadService =
+            Mockito.mock(PortfolioLoadService.class);
     private final FeedDlqService feedDlqService = Mockito.mock(FeedDlqService.class);
     private final Acknowledgment ack = Mockito.mock(Acknowledgment.class);
-    private final Retry dbRetry = Retry.of(
-            "dbRetry",
-            RetryConfig.custom()
-                    .maxAttempts(3)
-                    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(1), 1.0))
-                    .retryExceptions(DataAccessResourceFailureException.class)
-                    .ignoreExceptions(
-                            DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
-                    .build());
+    private final Retry dbRetry =
+            Retry.of(
+                    "dbRetry",
+                    RetryConfig.custom()
+                            .maxAttempts(3)
+                            .intervalFunction(
+                                    IntervalFunction.ofExponentialBackoff(
+                                            Duration.ofMillis(1), 1.0))
+                            .retryExceptions(DataAccessResourceFailureException.class)
+                            .ignoreExceptions(
+                                    DataIntegrityViolationException.class,
+                                    EmptyResultDataAccessException.class)
+                            .build());
     private PortfolioFeedListener listener;
     private ConsumerRecord<String, String> record;
 
     @BeforeEach
     void setUp() {
-        listener = new PortfolioFeedListener(objectMapper, portfolioLoadService, feedDlqService, dbRetry);
+        listener =
+                new PortfolioFeedListener(
+                        objectMapper, portfolioLoadService, feedDlqService, dbRetry);
         record = new ConsumerRecord<>("portfolio", 0, 42L, "CLT-1", "{}");
     }
 
@@ -67,7 +74,8 @@ class PortfolioFeedListenerTest {
         ArgumentCaptor<FeedFileMessage> captor = ArgumentCaptor.forClass(FeedFileMessage.class);
         verify(portfolioLoadService).loadFeedFile(captor.capture());
         assertThat(captor.getValue().getClientId()).isEqualTo("CLT-1");
-        assertThat(captor.getValue().getAbsolutePath()).isEqualTo("/farther-feed/staging/z/CLT-1.json");
+        assertThat(captor.getValue().getAbsolutePath())
+                .isEqualTo("/farther-feed/staging/z/CLT-1.json");
         verify(ack).acknowledge();
         verify(feedDlqService, never()).recordPoison(any(), any(), any(), anyInt());
     }
@@ -92,8 +100,12 @@ class PortfolioFeedListenerTest {
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
 
-        assertThatThrownBy(() -> listener.onMessage(
-                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}", record, ack))
+        assertThatThrownBy(
+                        () ->
+                                listener.onMessage(
+                                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}",
+                                        record,
+                                        ack))
                 .isInstanceOf(ConcurrentVersionException.class);
         verify(ack, never()).acknowledge();
         verify(portfolioLoadService, times(1)).loadFeedFile(any());
@@ -116,8 +128,12 @@ class PortfolioFeedListenerTest {
     void unknownFailureDoesNotAck() throws Exception {
         doThrow(new IllegalStateException("boom")).when(portfolioLoadService).loadFeedFile(any());
 
-        assertThatThrownBy(() -> listener.onMessage(
-                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}", record, ack))
+        assertThatThrownBy(
+                        () ->
+                                listener.onMessage(
+                                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}",
+                                        record,
+                                        ack))
                 .isInstanceOf(IllegalStateException.class);
         verify(ack, never()).acknowledge();
         verify(feedDlqService, never()).recordPoison(any(), any(), any(), anyInt());
@@ -147,8 +163,12 @@ class PortfolioFeedListenerTest {
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
 
-        assertThatThrownBy(() -> listener.onMessage(
-                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}", record, ack))
+        assertThatThrownBy(
+                        () ->
+                                listener.onMessage(
+                                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}",
+                                        record,
+                                        ack))
                 .isInstanceOf(DataAccessResourceFailureException.class);
         verify(ack, never()).acknowledge();
         verify(feedDlqService, never()).recordPoison(any(), any(), any(), anyInt());

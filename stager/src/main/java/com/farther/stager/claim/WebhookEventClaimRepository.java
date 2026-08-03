@@ -14,7 +14,8 @@ public class WebhookEventClaimRepository {
 
     private static final int MAX_ERROR_LENGTH = 2000;
 
-    private static final String CLAIM_ONE = """
+    private static final String CLAIM_ONE =
+            """
             UPDATE ops.webhook_event AS target
             SET status = 'PROCESSING'::ops.webhook_event_status,
                 owner = ?,
@@ -31,7 +32,8 @@ public class WebhookEventClaimRepository {
             RETURNING target.id, target.event_id, target.absolute_path, target.owner, target.attempt_count
             """;
 
-    private static final String MARK_PROCESSED = """
+    private static final String MARK_PROCESSED =
+            """
             UPDATE ops.webhook_event
             SET status = 'PROCESSED'::ops.webhook_event_status,
                 processed_at = NOW(),
@@ -41,7 +43,8 @@ public class WebhookEventClaimRepository {
               AND status = 'PROCESSING'::ops.webhook_event_status
             """;
 
-    private static final String RELEASE_TO_ACCEPTED = """
+    private static final String RELEASE_TO_ACCEPTED =
+            """
             UPDATE ops.webhook_event
             SET status = 'ACCEPTED'::ops.webhook_event_status,
                 owner = NULL,
@@ -53,7 +56,8 @@ public class WebhookEventClaimRepository {
               AND status = 'PROCESSING'::ops.webhook_event_status
             """;
 
-    private static final String INCREMENT_UNZIP_ATTEMPT = """
+    private static final String INCREMENT_UNZIP_ATTEMPT =
+            """
             UPDATE ops.webhook_event
             SET attempt_count = attempt_count + 1,
                 last_error = ?
@@ -63,7 +67,8 @@ public class WebhookEventClaimRepository {
             RETURNING attempt_count
             """;
 
-    private static final String MARK_FAILED = """
+    private static final String MARK_FAILED =
+            """
             UPDATE ops.webhook_event
             SET status = 'FAILED'::ops.webhook_event_status,
                 failed_at = NOW(),
@@ -76,7 +81,8 @@ public class WebhookEventClaimRepository {
               AND status = 'PROCESSING'::ops.webhook_event_status
             """;
 
-    private static final String RECLAIM_STALE_PROCESSING = """
+    private static final String RECLAIM_STALE_PROCESSING =
+            """
             UPDATE ops.webhook_event
             SET status = 'ACCEPTED'::ops.webhook_event_status,
                 owner = NULL,
@@ -110,15 +116,17 @@ public class WebhookEventClaimRepository {
 
     public Optional<ClaimedWebhookEvent> claimNextAccepted(String owner) {
         try {
-            return Optional.ofNullable(jdbcTemplate.queryForObject(
-                    CLAIM_ONE,
-                    (rs, rowNum) -> new ClaimedWebhookEvent(
-                            rs.getLong("id"),
-                            rs.getString("event_id"),
-                            Path.of(rs.getString("absolute_path")),
-                            rs.getString("owner"),
-                            rs.getInt("attempt_count")),
-                    owner));
+            return Optional.ofNullable(
+                    jdbcTemplate.queryForObject(
+                            CLAIM_ONE,
+                            (rs, rowNum) ->
+                                    new ClaimedWebhookEvent(
+                                            rs.getLong("id"),
+                                            rs.getString("event_id"),
+                                            Path.of(rs.getString("absolute_path")),
+                                            rs.getString("owner"),
+                                            rs.getInt("attempt_count")),
+                            owner));
         } catch (EmptyResultDataAccessException ex) {
             return Optional.empty();
         }
@@ -147,12 +155,9 @@ public class WebhookEventClaimRepository {
      */
     public int incrementUnzipAttempt(long id, String owner, String lastError) {
         try {
-            Integer attempts = jdbcTemplate.queryForObject(
-                    INCREMENT_UNZIP_ATTEMPT,
-                    Integer.class,
-                    truncate(lastError),
-                    id,
-                    owner);
+            Integer attempts =
+                    jdbcTemplate.queryForObject(
+                            INCREMENT_UNZIP_ATTEMPT, Integer.class, truncate(lastError), id, owner);
             return attempts == null ? 0 : attempts;
         } catch (EmptyResultDataAccessException ex) {
             return 0;
@@ -170,8 +175,8 @@ public class WebhookEventClaimRepository {
     /**
      * Returns stale {@code PROCESSING} rows to {@code ACCEPTED} so they can be claimed again.
      *
-     * <p>Does not bump {@code attempt_count} (lease expiry is not an unzip failure). Clears
-     * {@code owner}/{@code claimed_at} and records a reclaim reason in {@code last_error}.
+     * <p>Does not bump {@code attempt_count} (lease expiry is not an unzip failure). Clears {@code
+     * owner}/{@code claimed_at} and records a reclaim reason in {@code last_error}.
      *
      * @param maxClaimAgeSeconds claims with {@code claimed_at} older than this are reclaimed
      * @return ids that were reclaimed (empty if none)
@@ -192,14 +197,18 @@ public class WebhookEventClaimRepository {
      * present empty list means the lock was held and nothing was stale.
      */
     public Optional<List<Long>> tryReclaimStaleProcessingClaims(long maxClaimAgeSeconds) {
-        return transactionTemplate.execute(status -> {
-            Boolean acquired = jdbcTemplate.queryForObject(
-                    TRY_ADVISORY_XACT_LOCK, Boolean.class, STALE_CLAIM_SWEEP_LOCK_KEY);
-            if (!Boolean.TRUE.equals(acquired)) {
-                return Optional.empty();
-            }
-            return Optional.of(reclaimStaleProcessingClaims(maxClaimAgeSeconds));
-        });
+        return transactionTemplate.execute(
+                status -> {
+                    Boolean acquired =
+                            jdbcTemplate.queryForObject(
+                                    TRY_ADVISORY_XACT_LOCK,
+                                    Boolean.class,
+                                    STALE_CLAIM_SWEEP_LOCK_KEY);
+                    if (!Boolean.TRUE.equals(acquired)) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(reclaimStaleProcessingClaims(maxClaimAgeSeconds));
+                });
     }
 
     private static String truncate(String message) {

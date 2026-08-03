@@ -8,9 +8,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.CurrentVersion;
+import com.farther.etl.versioning.LiveAccount;
+import com.farther.etl.versioning.LiveClientAccount;
 import com.farther.etl.versioning.Versioning;
-import java.math.BigDecimal;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -28,24 +28,59 @@ class AccountRepositoryTest {
     private final AccountRepository repository = new AccountRepository(jdbc);
 
     @Test
-    void findCurrentAndClose() {
-        when(jdbc.query(contains("FROM portfolio.account"), ArgumentMatchers.<RowMapper<CurrentVersion>>any(), any(), any()))
-                .thenReturn(List.of(new CurrentVersion(3)));
-        assertThat(repository.findCurrent("ACC-1")).contains(new CurrentVersion(3));
+    void findLiveAndClose() {
+        LiveAccount current =
+                new LiveAccount(
+                        3, "CLT-1", "INDIVIDUAL", "Apex", LocalDate.of(2023, 3, 15), "ACTIVE");
+        when(jdbc.query(
+                        contains("FROM portfolio.account"),
+                        ArgumentMatchers.<RowMapper<LiveAccount>>any(),
+                        any(),
+                        any()))
+                .thenReturn(List.of(current));
+        assertThat(repository.findLive("ACC-1")).contains(current);
 
-        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any())).thenReturn(1);
+        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any()))
+                .thenReturn(1);
         repository.closeCurrent("ACC-1", 3, Instant.parse("2026-08-02T12:00:00Z"));
 
-        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any())).thenReturn(0);
+        when(jdbc.update(contains("UPDATE portfolio.account"), any(), any(), any(), any()))
+                .thenReturn(0);
         assertThatThrownBy(() -> repository.closeCurrent("ACC-1", 3, Instant.now()))
                 .isInstanceOf(ConcurrentVersionException.class);
+    }
+
+    @Test
+    void findLiveNonClosedByClientId() {
+        LiveClientAccount open = new LiveClientAccount("ACC-1", "ACTIVE");
+        when(jdbc.query(
+                        contains("status <> 'CLOSED'"),
+                        ArgumentMatchers
+                                .<org.springframework.jdbc.core.RowMapper<LiveClientAccount>>any(),
+                        any(),
+                        any()))
+                .thenReturn(List.of(open));
+
+        assertThat(repository.findLiveNonClosedByClientId("CLT-1")).containsExactly(open);
     }
 
     @Test
     void insertWritesAccount() {
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
         Instant in = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("INSERT INTO portfolio.account"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO portfolio.account"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
 
         repository.insert(
@@ -56,8 +91,6 @@ class AccountRepositoryTest {
                 "Apex",
                 LocalDate.of(2023, 3, 15),
                 "ACTIVE",
-                new BigDecimal("1000"),
-                new BigDecimal("2000"),
                 LocalDate.of(2025, 3, 2),
                 event,
                 in);
@@ -72,8 +105,6 @@ class AccountRepositoryTest {
                         eq("Apex"),
                         eq(Date.valueOf(LocalDate.of(2023, 3, 15))),
                         eq("ACTIVE"),
-                        eq(new BigDecimal("1000")),
-                        eq(new BigDecimal("2000")),
                         eq(Date.valueOf(LocalDate.of(2025, 3, 2))),
                         eq(Timestamp.from(event)),
                         eq(Timestamp.from(in)),

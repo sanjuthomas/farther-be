@@ -35,11 +35,13 @@ class KafkaErrorHandlerConfigTest {
                 new KafkaErrorHandlerConfig().kafkaErrorHandler(feedDlqService, properties);
         assertThat(handler).isNotNull();
 
-        Field userBackOffField = FailedRecordProcessor.class.getDeclaredField("userBackOffFunction");
+        Field userBackOffField =
+                FailedRecordProcessor.class.getDeclaredField("userBackOffFunction");
         userBackOffField.setAccessible(true);
         @SuppressWarnings("unchecked")
         BiFunction<ConsumerRecord<?, ?>, Exception, BackOff> userBackOff =
-                (BiFunction<ConsumerRecord<?, ?>, Exception, BackOff>) userBackOffField.get(handler);
+                (BiFunction<ConsumerRecord<?, ?>, Exception, BackOff>)
+                        userBackOffField.get(handler);
         assertThat(userBackOff).isNotNull();
         BackOff poisonBackOff =
                 userBackOff.apply(null, new PoisonFeedException(FeedErrorCode.TOTAL_VALUE, "bad"));
@@ -79,9 +81,10 @@ class KafkaErrorHandlerConfigTest {
         ConsumerRecordRecoverer recoverer = KafkaErrorHandlerConfig.recoverer(feedDlqService, 3);
 
         assertThatThrownBy(
-                        () -> recoverer.accept(
-                                new ConsumerRecord<>("portfolio", 0, 1L, "k", "v"),
-                                new ConcurrentVersionException("conflict")))
+                        () ->
+                                recoverer.accept(
+                                        new ConsumerRecord<>("portfolio", 0, 1L, "k", "v"),
+                                        new ConcurrentVersionException("conflict")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Refusing to recover/skip transient");
     }

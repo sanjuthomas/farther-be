@@ -1,5 +1,4 @@
 from dataclasses import replace
-from pathlib import Path
 
 import httpx
 import respx
@@ -9,13 +8,14 @@ from app.health import (
     actuator_health_urls,
     check_dependencies,
     check_etl,
-    check_stager,
     check_ingest_api,
     check_kafka,
     check_kafka_connect,
     check_keycloak,
     check_ops_console,
+    check_portfolio_ui,
     check_postgres,
+    check_stager,
     first_kafka_broker,
     redact_database_url,
 )
@@ -132,9 +132,7 @@ async def test_check_etl_partial_replicas_down() -> None:
         respx.get(f"http://farther-be-etl-{i}:8086/actuator/health").mock(
             return_value=httpx.Response(200, json={"status": "UP"})
         )
-    respx.get("http://farther-be-etl-4:8086/actuator/health").mock(
-        return_value=httpx.Response(503)
-    )
+    respx.get("http://farther-be-etl-4:8086/actuator/health").mock(return_value=httpx.Response(503))
     result = await check_etl(settings)
     assert result.status == "down"
     assert result.healthy == 3
@@ -150,6 +148,16 @@ async def test_check_ops_console_up() -> None:
     result = await check_ops_console(_settings())
     assert result.status == "up"
     assert result.name == "ops-console"
+
+
+@respx.mock
+async def test_check_portfolio_ui_up() -> None:
+    respx.get("http://localhost:8095/health").mock(
+        return_value=httpx.Response(200, json={"status": "ok"})
+    )
+    result = await check_portfolio_ui(_settings())
+    assert result.status == "up"
+    assert result.name == "portfolio-ui"
 
 
 def test_first_kafka_broker() -> None:
@@ -251,6 +259,9 @@ async def test_check_dependencies_degraded(monkeypatch) -> None:
     respx.get("http://ops-console:8085/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
+    respx.get("http://localhost:8095/health").mock(
+        return_value=httpx.Response(200, json={"status": "ok"})
+    )
     respx.get("http://kafka-connect:8083/connectors/feed-file-connector/status").mock(
         return_value=httpx.Response(
             200,
@@ -265,6 +276,7 @@ async def test_check_dependencies_degraded(monkeypatch) -> None:
     assert statuses["stager"] == "up"
     assert statuses["etl"] == "up"
     assert statuses["ops-console"] == "up"
+    assert statuses["portfolio-ui"] == "up"
     assert statuses["postgres"] == "up"
     assert statuses["kafka-connect"] == "up"
 

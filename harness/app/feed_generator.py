@@ -4,13 +4,16 @@ import hashlib
 import json
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-
-ASSET_CLASSES = ("US_EQUITY", "FIXED_INCOME", "INTL_EQUITY")
+ASSET_CLASSES = ("US_EQUITY", "FIXED_INCOME", "INTL_EQUITY", "CASH")
+CASH_TICKER = "CASH"
+CASH_CUSIP = "CASHUSD001"
+CASH_DESCRIPTION = "Cash or Cash Equivalent"
+CASH_ASSET_CLASS = "CASH"
 HOLDING_TEMPLATES = (
     ("VTI", "922908769", "Vanguard Total Stock Market ETF", 255.00, "US_EQUITY"),
     ("BND", "921937835", "Vanguard Total Bond Market ETF", 74.00, "FIXED_INCOME"),
@@ -28,11 +31,11 @@ class GeneratedFeed:
 
 
 def utc_timestamp(now: datetime | None = None) -> str:
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     else:
-        moment = moment.astimezone(timezone.utc)
+        moment = moment.astimezone(UTC)
     return moment.strftime("%Y%m%dT%H%M%SZ")
 
 
@@ -52,11 +55,11 @@ def build_client_payload(
     *,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     else:
-        moment = moment.astimezone(timezone.utc)
+        moment = moment.astimezone(UTC)
 
     if run_id:
         client_id = f"CLT-{run_id}-{index}"
@@ -100,6 +103,7 @@ def build_client_payload(
                 }
             )
         cash_balance = round(1000.0 + index * 10.5 + account_offset * 25, 2)
+        holdings, total_value = _with_cash_and_total(holdings, cash_balance)
         accounts.append(
             {
                 "account_id": account_id,
@@ -108,8 +112,7 @@ def build_client_payload(
                 "opened_date": "2023-03-15",
                 "status": "ACTIVE",
                 "holdings": holdings,
-                "cash_balance": cash_balance,
-                "total_value": round(total_holdings_value + cash_balance, 2),
+                "total_value": total_value,
             }
         )
 
@@ -133,6 +136,34 @@ ACCOUNT_STATUSES = (
     "SUSPENDED",
     "CLOSED",
 )
+
+
+def build_cash_holding(amount: float) -> dict[str, Any]:
+    """Cash / cash-equivalent position (price=1, qty=market_value=amount)."""
+    cash = round(float(amount), 2)
+    return {
+        "ticker": CASH_TICKER,
+        "cusip": CASH_CUSIP,
+        "description": CASH_DESCRIPTION,
+        "quantity": cash,
+        "market_value": cash,
+        "cost_basis": cash,
+        "price": 1.0,
+        "asset_class": CASH_ASSET_CLASS,
+    }
+
+
+def _with_cash_and_total(
+    holdings: list[dict[str, Any]],
+    cash_balance: float,
+) -> tuple[list[dict[str, Any]], float]:
+    """Append cash holding when amount > 0; return holdings + total_value."""
+    out = list(holdings)
+    cash = round(float(cash_balance), 2)
+    if cash > 0:
+        out.append(build_cash_holding(cash))
+    total = round(sum(float(h["market_value"]) for h in out), 2)
+    return out, total
 
 
 def build_holding(
@@ -179,18 +210,21 @@ def build_holding_snapshot_payload(
     account_holding_offsets: list[list[int]] | None = None,
     client_index: int = 1,
     status: str = "ACTIVE",
+    cash_balance: float | None = None,
 ) -> dict[str, Any]:
     """Client feed with explicit holding sets (full snapshot semantics).
 
     Pass ``holding_offsets`` for one account, or ``account_holding_offsets`` for
     multiple accounts (e.g. ``[[0, 1], [2]]`` → ACC-…-0 with A,B and ACC-…-1 with C).
     ``status`` is written on every account (canonical portfolio.account_status).
+    Cash is emitted as a holding (CUSIP CASHUSD001) when cash_balance > 0.
+    Default cash is 1000 + 25*account_offset; pass 0 for a cash-free book.
     """
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     else:
-        moment = moment.astimezone(timezone.utc)
+        moment = moment.astimezone(UTC)
 
     if account_holding_offsets is not None:
         per_account = account_holding_offsets
@@ -202,7 +236,6 @@ def build_holding_snapshot_payload(
     accounts: list[dict[str, Any]] = []
     for account_offset, offsets in enumerate(per_account):
         holdings: list[dict[str, Any]] = []
-        total_holdings_value = 0.0
         for offset in offsets:
             qty = None if quantity_by_offset is None else quantity_by_offset.get(offset)
             holding = build_holding(
@@ -212,8 +245,14 @@ def build_holding_snapshot_payload(
                 unique_cusip=unique_cusip,
             )
             holdings.append(holding)
-            total_holdings_value += float(holding["market_value"])
-        cash_balance = 1000.0 + account_offset * 25.0
+        if cash_balance is None:
+            cash = 1000.0 + account_offset * 25.0
+        else:
+            cash = float(cash_balance)
+        # CLOSED accounts must be an empty book (no cash holding).
+        if status.upper() == "CLOSED":
+            cash = 0.0
+        holdings, total_value = _with_cash_and_total(holdings, cash)
         accounts.append(
             {
                 "account_id": f"ACC-{run_id}-{client_index}-{account_offset}",
@@ -222,8 +261,7 @@ def build_holding_snapshot_payload(
                 "opened_date": "2023-03-15",
                 "status": status,
                 "holdings": holdings,
-                "cash_balance": cash_balance,
-                "total_value": round(total_holdings_value + cash_balance, 2),
+                "total_value": total_value,
             }
         )
 
@@ -313,7 +351,6 @@ def generate_zip(
         raise ValueError("client_count must be >= 1")
 
     payloads = [
-        build_client_payload(index, now=now, run_id=run_id)
-        for index in range(1, client_count + 1)
+        build_client_payload(index, now=now, run_id=run_id) for index in range(1, client_count + 1)
     ]
     return write_payload_zip(payloads, output_dir, now=now, run_id=run_id)

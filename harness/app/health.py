@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -42,7 +42,7 @@ def actuator_health_urls(csv_or_base: str, *, fallback_base: str) -> list[str]:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def first_kafka_broker(bootstrap_servers: str) -> tuple[str, int]:
@@ -57,7 +57,9 @@ def first_kafka_broker(bootstrap_servers: str) -> tuple[str, int]:
     return host, port
 
 
-async def check_keycloak(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+async def check_keycloak(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
     url = (
         f"{settings.keycloak_internal_base_url.rstrip('/')}"
         f"/realms/{settings.keycloak_realm}/.well-known/openid-configuration"
@@ -66,12 +68,13 @@ async def check_keycloak(settings: Settings, client: httpx.AsyncClient | None = 
         name="keycloak",
         url=url,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and "issuer" in _safe_json(response),
+        ok_when=lambda response: response.status_code == 200 and "issuer" in _safe_json(response),
     )
 
 
-async def check_ingest_api(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+async def check_ingest_api(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
     url = f"{settings.ingest_api_base_url.rstrip('/')}/actuator/health"
     return await _probe(
         name="ingest-api",
@@ -82,10 +85,10 @@ async def check_ingest_api(settings: Settings, client: httpx.AsyncClient | None 
     )
 
 
-async def check_stager(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
-    urls = actuator_health_urls(
-        settings.stager_health_urls, fallback_base=settings.stager_base_url
-    )
+async def check_stager(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
+    urls = actuator_health_urls(settings.stager_health_urls, fallback_base=settings.stager_base_url)
     return await _probe_replicas(
         name="stager",
         urls=urls,
@@ -96,9 +99,7 @@ async def check_stager(settings: Settings, client: httpx.AsyncClient | None = No
 
 
 async def check_etl(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
-    urls = actuator_health_urls(
-        settings.etl_health_urls, fallback_base=settings.etl_base_url
-    )
+    urls = actuator_health_urls(settings.etl_health_urls, fallback_base=settings.etl_base_url)
     return await _probe_replicas(
         name="etl",
         urls=urls,
@@ -108,10 +109,25 @@ async def check_etl(settings: Settings, client: httpx.AsyncClient | None = None)
     )
 
 
-async def check_ops_console(settings: Settings, client: httpx.AsyncClient | None = None) -> ServiceHealth:
+async def check_ops_console(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
     url = f"{settings.ops_console_base_url.rstrip('/')}/health"
     return await _probe(
         name="ops-console",
+        url=url,
+        client=client,
+        ok_when=lambda response: response.status_code == 200
+        and str(_safe_json(response).get("status", "")).lower() == "ok",
+    )
+
+
+async def check_portfolio_ui(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
+    url = f"{settings.portfolio_ui_base_url.rstrip('/')}/health"
+    return await _probe(
+        name="portfolio-ui",
         url=url,
         client=client,
         ok_when=lambda response: response.status_code == 200
@@ -146,7 +162,7 @@ async def check_kafka(settings: Settings, client: httpx.AsyncClient | None = Non
             checked_at=checked_at,
             url=url,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
+    except (TimeoutError, OSError) as exc:
         return ServiceHealth(
             name="kafka",
             status="down",
@@ -209,7 +225,7 @@ async def check_postgres(
     for label, dsn in targets:
         try:
             await asyncio.to_thread(ping_postgres, dsn)
-        except Exception as exc:  # noqa: BLE001 - surface probe failure to UI
+        except Exception as exc:
             return ServiceHealth(
                 name="postgres",
                 status="down",
@@ -297,6 +313,7 @@ async def check_dependencies(settings: Settings) -> dict[str, Any]:
                 check_stager(settings, client),
                 check_etl(settings, client),
                 check_ops_console(settings, client),
+                check_portfolio_ui(settings, client),
                 check_postgres(settings, client),
                 check_kafka(settings, client),
                 check_kafka_connect(settings, client),

@@ -36,9 +36,8 @@ public class FeedWebhookService {
 
         String computedChecksum;
         try {
-            computedChecksum = ChecksumCalculator.compute(
-                    absolutePath,
-                    request.feed().checksumAlgorithm());
+            computedChecksum =
+                    ChecksumCalculator.compute(absolutePath, request.feed().checksumAlgorithm());
         } catch (FeedFileReadException ex) {
             throw new FeedFileReadException(request.eventId(), absolutePath, ex.getCause());
         }
@@ -52,7 +51,8 @@ public class FeedWebhookService {
                     request.feed().checksumAlgorithm(),
                     providedChecksum,
                     computedChecksum);
-            throw new ChecksumMismatchException(request.eventId(), providedChecksum, computedChecksum);
+            throw new ChecksumMismatchException(
+                    request.eventId(), providedChecksum, computedChecksum);
         }
 
         try {

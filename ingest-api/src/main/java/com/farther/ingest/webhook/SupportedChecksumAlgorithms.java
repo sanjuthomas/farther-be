@@ -8,8 +8,7 @@ public final class SupportedChecksumAlgorithms {
     public static final String SHA_256 = "SHA-256";
     public static final Set<String> ACCEPTED = Set.of(SHA_256);
 
-    private SupportedChecksumAlgorithms() {
-    }
+    private SupportedChecksumAlgorithms() {}
 
     public static boolean isSupported(String algorithm) {
         return algorithm != null && ACCEPTED.contains(normalize(algorithm));
@@ -24,7 +23,9 @@ public final class SupportedChecksumAlgorithms {
     }
 
     public static String unsupportedMessage(String algorithm) {
-        return "Unsupported checksum algorithm '" + algorithm
-                + "'. Accepted values: " + acceptedValuesDescription();
+        return "Unsupported checksum algorithm '"
+                + algorithm
+                + "'. Accepted values: "
+                + acceptedValuesDescription();
     }
 }

@@ -3,7 +3,6 @@ package com.farther.etl.kafka;
 import com.farther.etl.dlq.FeedDlqService;
 import com.farther.etl.dlq.FeedErrorCode;
 import com.farther.etl.dlq.FeedFailureClassifier;
-import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.load.ConcurrentVersionException;
 import com.farther.etl.load.PortfolioLoadService;
 import io.github.resilience4j.retry.Retry;
@@ -36,8 +35,8 @@ public class PortfolioFeedListener {
     }
 
     @KafkaListener(topics = "${etl.topic}", groupId = "${spring.kafka.consumer.group-id}")
-    public void onMessage(
-            String payload, ConsumerRecord<String, String> record, Acknowledgment ack) throws Exception {
+    public void onMessage(String payload, ConsumerRecord<String, String> record, Acknowledgment ack)
+            throws Exception {
         FeedFileMessage message;
         try {
             message = objectMapper.readValue(payload, FeedFileMessage.class);
@@ -58,10 +57,11 @@ public class PortfolioFeedListener {
         }
 
         try {
-            dbRetry.executeCheckedSupplier(() -> {
-                portfolioLoadService.loadFeedFile(message);
-                return null;
-            });
+            dbRetry.executeCheckedSupplier(
+                    () -> {
+                        portfolioLoadService.loadFeedFile(message);
+                        return null;
+                    });
             ack.acknowledge();
         } catch (ConcurrentVersionException ex) {
             log.warn("Concurrent version conflict, will retry: {}", ex.getMessage());
@@ -70,7 +70,8 @@ public class PortfolioFeedListener {
             Throwable root = FeedFailureClassifier.root(ex);
             if (FeedFailureClassifier.isPoison(root) || FeedFailureClassifier.isPoison(ex)) {
                 // Durable DLQ first; ack only after insert succeeds.
-                feedDlqService.recordPoison(message, root instanceof Exception ? root : ex, record, 1);
+                feedDlqService.recordPoison(
+                        message, root instanceof Exception ? root : ex, record, 1);
                 ack.acknowledge();
                 return;
             }

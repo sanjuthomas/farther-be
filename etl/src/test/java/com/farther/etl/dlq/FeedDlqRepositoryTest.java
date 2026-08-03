@@ -17,7 +17,21 @@ class FeedDlqRepositoryTest {
 
     @Test
     void insertWritesOpsFeedDlqRow() {
-        when(jdbc.update(contains("INSERT INTO ops.feed_dlq"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        when(jdbc.update(
+                        contains("INSERT INTO ops.feed_dlq"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
                 .thenReturn(1);
 
         repository.insert(

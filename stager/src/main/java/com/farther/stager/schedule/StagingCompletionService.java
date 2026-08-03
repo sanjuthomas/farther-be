@@ -18,8 +18,7 @@ public class StagingCompletionService {
     private final WebhookEventClaimRepository claimRepository;
 
     public StagingCompletionService(
-            FeedFileRepository feedFileRepository,
-            WebhookEventClaimRepository claimRepository) {
+            FeedFileRepository feedFileRepository, WebhookEventClaimRepository claimRepository) {
         this.feedFileRepository = feedFileRepository;
         this.claimRepository = claimRepository;
     }

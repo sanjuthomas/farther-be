@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import copy
+import json
 import time
 import zipfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Awaitable, Callable
 from uuid import uuid4
 
 import httpx
@@ -18,10 +21,14 @@ from app.evals.ops_probe import (
     wait_for_webhook_failed,
 )
 from app.evals.portfolio_probe import (
+    EntityVersion,
+    PortfolioVersionSnapshot,
     fetch_account_version,
     fetch_current_account,
+    fetch_current_holding,
+    fetch_duplicate_current_keys,
     fetch_holding_version,
-    fetch_security_version_by_cusip,
+    fetch_portfolio_version_snapshot,
     wait_for_account_holdings,
     wait_for_current_account,
     wait_for_current_advisor,
@@ -33,6 +40,7 @@ from app.evals.portfolio_probe import (
     wait_for_view_holdings,
 )
 from app.feed_generator import (
+    CASH_CUSIP,
     build_holding_snapshot_payload,
     generate_zip,
     new_run_id,
@@ -65,6 +73,8 @@ class EvalCase:
     name: str
     description: str
     run: Callable[[EvalCaseContext], Awaitable[None]]
+    # "integration" = happy-path / portfolio checks; "dlq" = cases that expect ops.feed_dlq rows.
+    section: str = "integration"
 
 
 def _require_ops_database_url(ctx: EvalCaseContext) -> str:
@@ -105,7 +115,9 @@ async def _post_accepted_webhook(
 
 async def _checksum_match(ctx: EvalCaseContext) -> None:
     await ctx.log("Generating zip for checksum match case (N=2)")
-    generated = generate_zip(2, ctx.output_dir / "evals" / "checksum_match")
+    # Unique run_id so accepted feed uses distinct CUSIPs (avoids parallel ETL
+    # races on security_current_cusip_ticker_uq when N>1 shares templates).
+    generated = generate_zip(2, ctx.output_dir / "evals" / "checksum_match", run_id=new_run_id())
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     await ctx.log(f"Created {absolute_path}")
@@ -251,13 +263,9 @@ async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
         raise AssertionError(f"Expected status=rejected, got {body}")
     message = body.get("message") or ""
     if "already registered" not in message.lower():
-        raise AssertionError(
-            f"Expected duplicate absolute_path message, got {body}"
-        )
+        raise AssertionError(f"Expected duplicate absolute_path message, got {body}")
     if "absolute_path" not in message:
-        raise AssertionError(
-            f"Expected message to mention absolute_path, got {body}"
-        )
+        raise AssertionError(f"Expected message to mention absolute_path, got {body}")
 
 
 async def _blank_event_id(ctx: EvalCaseContext) -> None:
@@ -302,9 +310,7 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
     await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
     await ctx.log(f"Computed SHA-256={checksum}")
 
-    event_id = await _post_accepted_webhook(
-        ctx, absolute_path=absolute_path, checksum=checksum
-    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
         "Polling farther_ops until webhook is FAILED after max unzip attempts "
         f"(event_id={event_id})..."
@@ -318,21 +324,16 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
         log=ctx.log,
     )
     if failed.attempt_count < 3:
-        raise AssertionError(
-            f"Expected attempt_count >= 3, got {failed.attempt_count}"
-        )
+        raise AssertionError(f"Expected attempt_count >= 3, got {failed.attempt_count}")
     if failed.feed_files != 0:
-        raise AssertionError(
-            f"Expected no feed_file rows for poison pill, got {failed.feed_files}"
-        )
+        raise AssertionError(f"Expected no feed_file rows for poison pill, got {failed.feed_files}")
     error = (failed.last_error or "").lower()
     if "escape" not in error and "zip" not in error:
         raise AssertionError(
             f"Expected unzip failure message, got last_error={failed.last_error!r}"
         )
     await ctx.log(
-        f"Poison pill ok: status=FAILED attempts={failed.attempt_count} "
-        f"error={failed.last_error!r}"
+        f"Poison pill ok: status=FAILED attempts={failed.attempt_count} error={failed.last_error!r}"
     )
 
 
@@ -341,18 +342,14 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     await ctx.log(f"Stager e2e: generating unique zip (N=1) run_id={run_id}")
-    generated = generate_zip(
-        1, ctx.output_dir / "evals" / "stager_e2e", run_id=run_id
-    )
+    generated = generate_zip(1, ctx.output_dir / "evals" / "stager_e2e", run_id=run_id)
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     client_id = generated.payloads[0]["client_id"]
     await ctx.log(f"Created {absolute_path}")
     await ctx.log(f"Computed SHA-256={checksum}")
 
-    event_id = await _post_accepted_webhook(
-        ctx, absolute_path=absolute_path, checksum=checksum
-    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
         "Polling farther_ops for stager claim/process "
         f"(event_id={event_id}, client_id={client_id})..."
@@ -366,11 +363,7 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
         poll_s=0.5,
         log=ctx.log,
     )
-    if (
-        stager_snap.claim_s is None
-        or stager_snap.process_s is None
-        or stager_snap.stager_s is None
-    ):
+    if stager_snap.claim_s is None or stager_snap.process_s is None or stager_snap.stager_s is None:
         raise AssertionError(
             "Stager timestamps incomplete after wait: "
             f"recorded_at={stager_snap.recorded_at} "
@@ -393,13 +386,9 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
 
     started = time.perf_counter()
     run_id = new_run_id()
-    await ctx.log(
-        f"E2E start: generating unique zip (N=1) run_id={run_id} for portfolio pipeline"
-    )
+    await ctx.log(f"E2E start: generating unique zip (N=1) run_id={run_id} for portfolio pipeline")
     t0 = time.perf_counter()
-    generated = generate_zip(
-        1, ctx.output_dir / "evals" / "pipeline_e2e", run_id=run_id
-    )
+    generated = generate_zip(1, ctx.output_dir / "evals" / "pipeline_e2e", run_id=run_id)
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     expected = generated.payloads[0]
@@ -407,9 +396,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     advisor_id = expected["advisor_id"]
     account_ids = [account["account_id"] for account in expected["accounts"]]
     cusips = [
-        holding["cusip"]
-        for account in expected["accounts"]
-        for holding in account["holdings"]
+        holding["cusip"] for account in expected["accounts"] for holding in account["holdings"]
     ]
     expected_holdings = len(cusips)
     expected_files = len(generated.payloads)
@@ -423,15 +410,12 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     await ctx.log(f"E2E stage generate: {generate_s:.2f}s")
 
     t0 = time.perf_counter()
-    event_id = await _post_accepted_webhook(
-        ctx, absolute_path=absolute_path, checksum=checksum
-    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     webhook_s = time.perf_counter() - t0
     await ctx.log(f"E2E stage webhook: {webhook_s:.2f}s")
 
     await ctx.log(
-        "Polling farther_ops for stager claim/process timestamps "
-        f"(event_id={event_id})..."
+        f"Polling farther_ops for stager claim/process timestamps (event_id={event_id})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -459,8 +443,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     )
 
     await ctx.log(
-        "Polling farther.portfolio.* for this run's advisor/client/account/"
-        "holding/security rows..."
+        "Polling farther.portfolio.* for this run's advisor/client/account/holding/security rows..."
     )
     t0 = time.perf_counter()
     snapshot = await wait_for_portfolio(
@@ -502,9 +485,7 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     client_count = 3
     run_id = new_run_id()
-    await ctx.log(
-        f"Multi-client e2e: generating unique zip N={client_count} run_id={run_id}"
-    )
+    await ctx.log(f"Multi-client e2e: generating unique zip N={client_count} run_id={run_id}")
     generated = generate_zip(
         client_count,
         ctx.output_dir / "evals" / "multi_client_pipeline",
@@ -515,12 +496,9 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
     await ctx.log(f"Created {absolute_path}")
     await ctx.log(f"Computed SHA-256={checksum}")
 
-    event_id = await _post_accepted_webhook(
-        ctx, absolute_path=absolute_path, checksum=checksum
-    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        "Polling farther_ops for stager "
-        f"(event_id={event_id}, expected_files={client_count})..."
+        f"Polling farther_ops for stager (event_id={event_id}, expected_files={client_count})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -538,13 +516,9 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
             f"claimed_at={stager_snap.claimed_at} "
             f"processed_at={stager_snap.processed_at}"
         )
-    await ctx.log(
-        f"Stager ready: {stager_snap.stager_s:.2f}s feed_files={stager_snap.feed_files}"
-    )
+    await ctx.log(f"Stager ready: {stager_snap.stager_s:.2f}s feed_files={stager_snap.feed_files}")
 
-    await ctx.log(
-        f"Polling farther.portfolio.* for run_id={run_id} N={client_count}..."
-    )
+    await ctx.log(f"Polling farther.portfolio.* for run_id={run_id} N={client_count}...")
     snapshot = await wait_for_run_portfolio(
         ctx.portfolio_database_url,
         run_id=run_id,
@@ -577,16 +551,20 @@ def _entity_ids_from_payload(payload: dict) -> tuple[str, str, list[str], list[s
 
 
 async def _entity_version_bump(ctx: EvalCaseContext) -> None:
-    """Reload the same feed IDs twice; assert versions for all portfolio entities."""
+    """Reload identical feed IDs twice; assert selective version policy.
+
+    Account + holding always version; advisor/client/security stay at v1 when unchanged.
+    """
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "entity_version_bump" / run_id
+    portfolio_url = ctx.portfolio_database_url
     await ctx.log(f"Entity version bump: first load run_id={run_id}")
 
-    t1 = datetime.now(timezone.utc)
+    t1 = datetime.now(UTC)
     first = generate_zip(1, out_dir / "v1", now=t1, run_id=run_id)
     first_path = str(first.zip_path.resolve())
     first_checksum = sha256_file(first.zip_path)
@@ -611,7 +589,7 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
         log=ctx.log,
     )
     version_1 = await wait_for_portfolio_versions(
-        ctx.portfolio_database_url,
+        portfolio_url,
         advisor_id=advisor_id,
         client_id=client_id,
         account_ids=account_ids,
@@ -626,18 +604,14 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
 
     # Second zip: same entity IDs (same run_id), new landing file + checksum.
     await ctx.log(f"Entity version bump: second load for client_id={client_id}")
-    second = generate_zip(
-        1, out_dir / "v2", now=t1 + timedelta(seconds=2), run_id=run_id
-    )
+    second = generate_zip(1, out_dir / "v2", now=t1 + timedelta(seconds=2), run_id=run_id)
     second_path = str(second.zip_path.resolve())
     second_checksum = sha256_file(second.zip_path)
     if second_path == first_path:
         raise AssertionError("Expected distinct zip paths for version bump loads")
     second_ids = _entity_ids_from_payload(second.payloads[0])
     if second_ids[:4] != (advisor_id, client_id, account_ids, cusips):
-        raise AssertionError(
-            f"Expected same entity IDs across loads, got {second_ids[:4]}"
-        )
+        raise AssertionError(f"Expected same entity IDs across loads, got {second_ids[:4]}")
     await ctx.log(f"Created {second_path}")
 
     event_id_2 = await _post_accepted_webhook(
@@ -652,33 +626,60 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
         poll_s=0.5,
         log=ctx.log,
     )
-    version_2 = await wait_for_portfolio_versions(
-        ctx.portfolio_database_url,
-        advisor_id=advisor_id,
-        client_id=client_id,
-        account_ids=account_ids,
-        cusips=cusips,
-        expected_holdings=holding_count,
-        min_version=2,
-        timeout_s=120.0,
-        poll_s=1.0,
-        log=ctx.log,
-    )
-    if not version_2.ready(
-        min_version=2,
-        expected_accounts=len(account_ids),
-        expected_securities=len(cusips),
-        expected_holdings=holding_count,
-    ):
-        raise AssertionError(
-            f"Expected all entities at version>=2 with closed prior, got {version_2.summary()}"
+
+    # Selective policy: accounts+holdings → v2; advisor/client/security stay v1.
+    deadline = time.monotonic() + 120.0
+    attempt = 0
+    last: PortfolioVersionSnapshot | None = None
+    while time.monotonic() < deadline:
+        attempt += 1
+        last = await fetch_portfolio_version_snapshot(
+            portfolio_url,
+            advisor_id=advisor_id,
+            client_id=client_id,
+            account_ids=account_ids,
+            cusips=cusips,
         )
-    await ctx.log(f"Entity version bump ok: {version_2.summary()}")
+        accounts_ok = len(last.accounts) >= len(account_ids) and all(
+            a.ready(min_version=2) for a in last.accounts
+        )
+        holdings_ok = len(last.holdings) >= holding_count and all(
+            h.ready(min_version=2) for h in last.holdings
+        )
+        identity_ok = (
+            last.advisor == EntityVersion(1, 0)
+            and last.client == EntityVersion(1, 0)
+            and len(last.securities) >= len(set(cusips))
+            and all(s == EntityVersion(1, 0) for s in last.securities)
+        )
+        if accounts_ok and holdings_ok and identity_ok:
+            await ctx.log(f"Entity version bump ok: {last.summary()}")
+            return
+        if attempt == 1 or attempt % 5 == 0:
+            await ctx.log(
+                f"Waiting for selective versions (attempt {attempt}): {last.summary()} "
+                f"(want account/holding>=2, advisor/client/security=1/0)"
+            )
+        await asyncio.sleep(1.0)
+
+    raise AssertionError(
+        "Timed out waiting for selective version policy after identical reload: "
+        f"{last.summary() if last else 'no snapshot'} "
+        "(account+holding should be v2 with closed prior; "
+        "advisor/client/security stay v1 with no closed prior)"
+    )
 
 
 def _as_of_date(payload: dict) -> str:
     """UTC calendar date of last_updated (matches ETL as_of_date)."""
     return str(payload["last_updated"])[:10]
+
+
+def _feed_cash_amount(account: dict) -> float:
+    for holding in account.get("holdings") or []:
+        if holding.get("cusip") == CASH_CUSIP:
+            return float(holding["market_value"])
+    return 0.0
 
 
 def _expected_view_keys(payload: dict) -> set[tuple[str, str]]:
@@ -767,7 +768,8 @@ async def _load_holding_snapshot(
         account_holding_offsets=account_holding_offsets,
     )
     account_id = payload["accounts"][0]["account_id"]
-    cusips = [h["cusip"] for h in payload["accounts"][0]["holdings"]]
+    # Security CUSIPs only — cash (CASHUSD001) is always present separately when cash_balance > 0.
+    cusips = [h["cusip"] for h in payload["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP]
     return account_id, cusips
 
 
@@ -827,7 +829,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_snapshot" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     # 1) Seed A,B
@@ -844,7 +846,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b},
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
         min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
@@ -864,7 +866,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b},
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
         min_versions={cusip_a: 2, cusip_b: 2},
         log=ctx.log,
     )
@@ -884,7 +886,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b, cusip_c},
+        expected_current_cusips={cusip_a, cusip_b, cusip_c, CASH_CUSIP},
         min_versions={cusip_a: 3, cusip_b: 3, cusip_c: 1},
         log=ctx.log,
     )
@@ -903,14 +905,12 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a},
+        expected_current_cusips={cusip_a, CASH_CUSIP},
         min_versions={cusip_a: 4},
         log=ctx.log,
     )
     for sold in (cusip_b, cusip_c):
-        await _assert_holding_closed(
-            portfolio_url, account_id=account_id, cusip=sold
-        )
+        await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=sold)
     await ctx.log("Soft delete B,C ok")
 
     # 5) Soft delete all: empty holdings
@@ -926,13 +926,11 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips=set(),
+        expected_current_cusips={CASH_CUSIP},
         log=ctx.log,
     )
     for sold in (cusip_a, cusip_b, cusip_c):
-        await _assert_holding_closed(
-            portfolio_url, account_id=account_id, cusip=sold
-        )
+        await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=sold)
     await ctx.log("Soft delete all ok")
 
     # 6) Re-add A,B after full sell
@@ -948,13 +946,11 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b},
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
         min_versions={cusip_a: 5, cusip_b: 4},
         log=ctx.log,
     )
-    await ctx.log(
-        "Holding snapshot ok: qty change, add, partial sell, full sell, re-add"
-    )
+    await ctx.log("Holding snapshot ok: qty change, add, partial sell, full sell, re-add")
 
 
 async def _assert_holding_closed(
@@ -963,13 +959,9 @@ async def _assert_holding_closed(
     account_id: str,
     cusip: str,
 ) -> None:
-    version = await fetch_holding_version(
-        portfolio_url, account_id=account_id, cusip=cusip
-    )
+    version = await fetch_holding_version(portfolio_url, account_id=account_id, cusip=cusip)
     if version.current_version != 0 or version.closed_versions < 1:
-        raise AssertionError(
-            f"Expected {cusip} closed with no current row, got {version}"
-        )
+        raise AssertionError(f"Expected {cusip} closed with no current row, got {version}")
 
 
 async def _holding_alternating(ctx: EvalCaseContext) -> None:
@@ -980,7 +972,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_alternating" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     # Day 1: A, B
@@ -997,7 +989,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b},
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
         min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
@@ -1017,7 +1009,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a},
+        expected_current_cusips={cusip_a, CASH_CUSIP},
         min_versions={cusip_a: 2},
         log=ctx.log,
     )
@@ -1038,7 +1030,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_b},
+        expected_current_cusips={cusip_b, CASH_CUSIP},
         min_versions={cusip_b: 2},
         log=ctx.log,
     )
@@ -1058,7 +1050,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip_a, cusip_b},
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
         min_versions={cusip_a: 3, cusip_b: 3},
         log=ctx.log,
     )
@@ -1073,7 +1065,7 @@ async def _client_profile_change(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "client_profile_change" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
     client_id = f"CLT-{run_id}-1"
 
@@ -1131,9 +1123,7 @@ async def _client_profile_change(ctx: EvalCaseContext) -> None:
         log=ctx.log,
     )
     if after.version_number < 2:
-        raise AssertionError(
-            f"Expected client version >= 2 after profile change, got {after}"
-        )
+        raise AssertionError(f"Expected client version >= 2 after profile change, got {after}")
     await ctx.log(
         "Client profile change ok: "
         f"{maiden_first} {maiden_last} <{maiden_email}> → "
@@ -1150,7 +1140,7 @@ async def _client_advisor_change(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "client_advisor_change" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -1177,9 +1167,7 @@ async def _client_advisor_change(ctx: EvalCaseContext) -> None:
         min_version=1,
         log=ctx.log,
     )
-    await wait_for_current_advisor(
-        portfolio_url, advisor_id=advisor_a, min_version=1, log=ctx.log
-    )
+    await wait_for_current_advisor(portfolio_url, advisor_id=advisor_a, min_version=1, log=ctx.log)
 
     advisor_b = f"ADV-{run_id}-2"
     day2 = build_holding_snapshot_payload(
@@ -1210,12 +1198,8 @@ async def _client_advisor_change(ctx: EvalCaseContext) -> None:
         min_version=2,
         log=ctx.log,
     )
-    await wait_for_current_advisor(
-        portfolio_url, advisor_id=advisor_a, min_version=1, log=ctx.log
-    )
-    await wait_for_current_advisor(
-        portfolio_url, advisor_id=advisor_b, min_version=1, log=ctx.log
-    )
+    await wait_for_current_advisor(portfolio_url, advisor_id=advisor_a, min_version=1, log=ctx.log)
+    await wait_for_current_advisor(portfolio_url, advisor_id=advisor_b, min_version=1, log=ctx.log)
     if after.advisor_id != advisor_b:
         raise AssertionError(
             f"Expected current client advisor_id={advisor_b}, got {after.advisor_id}"
@@ -1234,7 +1218,7 @@ async def _malformed_json_no_partial_write(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "malformed_json_no_partial_write" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -1317,9 +1301,7 @@ async def _malformed_json_no_partial_write(ctx: EvalCaseContext) -> None:
     )
     account_ver = await fetch_account_version(portfolio_url, account_id=account_id)
     if account_ver.current_version != 1 or account_ver.closed_versions != 0:
-        raise AssertionError(
-            f"Expected account untouched after malformed JSON, got {account_ver}"
-        )
+        raise AssertionError(f"Expected account untouched after malformed JSON, got {account_ver}")
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
@@ -1343,7 +1325,7 @@ async def _view_snapshot_matches_feed(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_snapshot_matches_feed" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     payload = await _load_snapshot_payload(
@@ -1369,13 +1351,12 @@ async def _view_snapshot_matches_feed(ctx: EvalCaseContext) -> None:
         client_id=payload["client_id"],
         as_of_date=_as_of_date(payload),
         expected_keys=_expected_view_keys(payload),
-        expected_count=3,
+        expected_count=len(_expected_view_keys(payload)),
         expected_quantities=_expected_view_quantities(payload),
         log=ctx.log,
     )
     await ctx.log(
-        f"View snapshot matches feed ok: rows={len(rows)} "
-        f"cusips={sorted(r.cusip for r in rows)}"
+        f"View snapshot matches feed ok: rows={len(rows)} cusips={sorted(r.cusip for r in rows)}"
     )
 
 
@@ -1387,7 +1368,7 @@ async def _view_no_cross_feed_security_blowup(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_no_cross_feed_security_blowup" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     noise_count = 12
@@ -1446,16 +1427,16 @@ async def _view_no_cross_feed_security_blowup(ctx: EvalCaseContext) -> None:
         client_id=target["client_id"],
         as_of_date=_as_of_date(target),
         expected_keys=_expected_view_keys(target),
-        expected_count=3,
+        expected_count=len(_expected_view_keys(target)),
         log=ctx.log,
     )
-    if len(rows) != 3:
+    if len(rows) != len(_expected_view_keys(target)):
         raise AssertionError(
-            f"Expected exactly 3 view rows after shared-CUSIP noise, got {len(rows)}"
+            f"Expected exactly {len(_expected_view_keys(target))} view rows "
+            f"after shared-CUSIP noise, got {len(rows)}"
         )
     await ctx.log(
-        f"View no cross-feed security blowup ok: rows={len(rows)} "
-        f"(noise_clients={noise_count})"
+        f"View no cross-feed security blowup ok: rows={len(rows)} (noise_clients={noise_count})"
     )
 
 
@@ -1467,7 +1448,7 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_as_of_date_isolation" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -1491,7 +1472,7 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
         client_id=day1["client_id"],
         as_of_date=_as_of_date(day1),
         expected_keys=_expected_view_keys(day1),
-        expected_count=2,
+        expected_count=len(_expected_view_keys(day1)),
         log=ctx.log,
     )
 
@@ -1515,7 +1496,7 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
         client_id=day2["client_id"],
         as_of_date=_as_of_date(day2),
         expected_keys=_expected_view_keys(day2),
-        expected_count=1,
+        expected_count=len(_expected_view_keys(day2)),
         log=ctx.log,
     )
     # Prior feed day must remain unchanged
@@ -1524,12 +1505,10 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
         client_id=day1["client_id"],
         as_of_date=_as_of_date(day1),
         expected_keys=_expected_view_keys(day1),
-        expected_count=2,
+        expected_count=len(_expected_view_keys(day1)),
         log=ctx.log,
     )
-    await ctx.log(
-        f"View as-of isolation ok: {_as_of_date(day1)}=AB, {_as_of_date(day2)}=A"
-    )
+    await ctx.log(f"View as-of isolation ok: {_as_of_date(day1)}=AB, {_as_of_date(day2)}=A")
 
 
 async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
@@ -1540,7 +1519,7 @@ async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_multi_account_grouping" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     payload = await _load_snapshot_payload(
@@ -1571,7 +1550,7 @@ async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
         client_id=payload["client_id"],
         as_of_date=_as_of_date(payload),
         expected_keys=_expected_view_keys(payload),
-        expected_count=3,
+        expected_count=len(_expected_view_keys(payload)),
         log=ctx.log,
     )
     by_account: dict[str, list] = {}
@@ -1579,20 +1558,21 @@ async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
         by_account.setdefault(row.account_id, []).append(row)
     if set(by_account) != {acc0["account_id"], acc1["account_id"]}:
         raise AssertionError(f"Unexpected accounts in view: {sorted(by_account)}")
-    if len(by_account[acc0["account_id"]]) != 2:
-        raise AssertionError(f"ACC-0 expected 2 holdings, got {by_account[acc0['account_id']]}")
-    if len(by_account[acc1["account_id"]]) != 1:
-        raise AssertionError(f"ACC-1 expected 1 holding, got {by_account[acc1['account_id']]}")
+    if len(by_account[acc0["account_id"]]) != 3:
+        raise AssertionError(
+            f"ACC-0 expected 3 holdings (2 + cash), got {by_account[acc0['account_id']]}"
+        )
+    if len(by_account[acc1["account_id"]]) != 2:
+        raise AssertionError(
+            f"ACC-1 expected 2 holdings (1 + cash), got {by_account[acc1['account_id']]}"
+        )
     cash0 = by_account[acc0["account_id"]][0].cash_balance
     cash1 = by_account[acc1["account_id"]][0].cash_balance
-    if abs(cash0 - float(acc0["cash_balance"])) > 0.001:
-        raise AssertionError(f"ACC-0 cash mismatch: view={cash0} feed={acc0['cash_balance']}")
-    if abs(cash1 - float(acc1["cash_balance"])) > 0.001:
-        raise AssertionError(f"ACC-1 cash mismatch: view={cash1} feed={acc1['cash_balance']}")
-    await ctx.log(
-        f"View multi-account grouping ok: "
-        f"{acc0['account_id']}=2, {acc1['account_id']}=1"
-    )
+    if abs(cash0 - _feed_cash_amount(acc0)) > 0.001:
+        raise AssertionError(f"ACC-0 cash mismatch: view={cash0} feed={_feed_cash_amount(acc0)}")
+    if abs(cash1 - _feed_cash_amount(acc1)) > 0.001:
+        raise AssertionError(f"ACC-1 cash mismatch: view={cash1} feed={_feed_cash_amount(acc1)}")
+    await ctx.log(f"View multi-account grouping ok: {acc0['account_id']}=3, {acc1['account_id']}=2")
 
 
 async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
@@ -1603,7 +1583,7 @@ async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_after_sell_and_readd" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     steps: list[tuple[str, list[int]]] = [
@@ -1636,7 +1616,7 @@ async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
             client_id=payload["client_id"],
             as_of_date=_as_of_date(payload),
             expected_keys=_expected_view_keys(payload),
-            expected_count=len(offsets),
+            expected_count=len(_expected_view_keys(payload)),
             log=ctx.log,
         )
         payloads.append(payload)
@@ -1647,26 +1627,24 @@ async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
         client_id=payloads[0]["client_id"],
         as_of_date=_as_of_date(payloads[0]),
         expected_keys=_expected_view_keys(payloads[0]),
-        expected_count=2,
+        expected_count=len(_expected_view_keys(payloads[0])),
         log=ctx.log,
     )
     await ctx.log(
         "View after sell and re-add ok: "
-        + " → ".join(
-            f"{_as_of_date(p)}={len(p['accounts'][0]['holdings'])}" for p in payloads
-        )
+        + " → ".join(f"{_as_of_date(p)}={len(p['accounts'][0]['holdings'])}" for p in payloads)
     )
 
 
 async def _view_empty_holdings_day(ctx: EvalCaseContext) -> None:
-    """Full sell-off day yields zero view rows for that as_of_date."""
+    """Full sell-off of securities leaves cash-only view rows for that as_of_date."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_empty_holdings_day" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -1689,7 +1667,7 @@ async def _view_empty_holdings_day(ctx: EvalCaseContext) -> None:
         portfolio_url,
         client_id=seeded["client_id"],
         as_of_date=_as_of_date(seeded),
-        expected_count=2,
+        expected_count=len(_expected_view_keys(seeded)),
         expected_keys=_expected_view_keys(seeded),
         log=ctx.log,
     )
@@ -1706,29 +1684,30 @@ async def _view_empty_holdings_day(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips=set(),
+        expected_current_cusips={h["cusip"] for h in empty["accounts"][0]["holdings"]},
         log=ctx.log,
     )
     await wait_for_view_holdings(
         portfolio_url,
         client_id=empty["client_id"],
         as_of_date=_as_of_date(empty),
-        expected_count=0,
-        expected_keys=set(),
+        expected_count=len(_expected_view_keys(empty)),
+        expected_keys=_expected_view_keys(empty),
         log=ctx.log,
     )
-    # Prior day still has holdings
+    # Prior day still has securities + cash
     await wait_for_view_holdings(
         portfolio_url,
         client_id=seeded["client_id"],
         as_of_date=_as_of_date(seeded),
-        expected_count=2,
+        expected_count=len(_expected_view_keys(seeded)),
         expected_keys=_expected_view_keys(seeded),
         log=ctx.log,
     )
     await ctx.log(
-        f"View empty holdings day ok: {_as_of_date(seeded)}=2, "
-        f"{_as_of_date(empty)}=0"
+        f"View empty holdings day ok: {_as_of_date(seeded)}="
+        f"{len(_expected_view_keys(seeded))}, "
+        f"{_as_of_date(empty)}={len(_expected_view_keys(empty))} (cash-only)"
     )
 
 
@@ -1764,7 +1743,7 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_status_lifecycle" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     # Soft holds keep the book; CLOSED is end-of-life (empty holdings expected).
@@ -1837,7 +1816,7 @@ async def _account_status_aliases(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_status_aliases" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     # (feed status string, expected DB canonical, label)
@@ -1883,8 +1862,7 @@ async def _account_status_aliases(ctx: EvalCaseContext) -> None:
         )
 
     await ctx.log(
-        "Account status aliases ok: "
-        "Active/Under Review/Account Updated/Restricted/Suspended/Closed"
+        "Account status aliases ok: Active/Under Review/Account Updated/Restricted/Suspended/Closed"
     )
 
 
@@ -1942,7 +1920,7 @@ async def _assert_poison_dlq_no_portfolio(
 
 async def _total_value_rejected(ctx: EvalCaseContext) -> None:
     """Bad total_value → ops.feed_dlq; no current portfolio rows for that client."""
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -1966,7 +1944,7 @@ async def _total_value_rejected(ctx: EvalCaseContext) -> None:
 
 async def _closed_with_holdings_dlq(ctx: EvalCaseContext) -> None:
     """CLOSED account with non-empty holdings → ops.feed_dlq; no portfolio write."""
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -1988,7 +1966,7 @@ async def _closed_with_holdings_dlq(ctx: EvalCaseContext) -> None:
 
 async def _unknown_account_status_dlq(ctx: EvalCaseContext) -> None:
     """Unrecognized account status → ops.feed_dlq; no portfolio write."""
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2008,15 +1986,290 @@ async def _unknown_account_status_dlq(ctx: EvalCaseContext) -> None:
     )
 
 
+async def _assert_account_immutable_dlq(
+    ctx: EvalCaseContext,
+    *,
+    case_dir: str,
+    mutate: Callable[[dict], None],
+    ok_message: str,
+) -> None:
+    """Seed a valid account, reload with an illegal immutable change → ACCOUNT_IMMUTABLE DLQ."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / case_dir / run_id
+    t0 = datetime.now(UTC)
+    portfolio_url = ctx.portfolio_database_url
+
+    seeded = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="seed_ok",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    account_id = seeded["accounts"][0]["account_id"]
+    cusips = {h["cusip"] for h in seeded["accounts"][0]["holdings"]}
+    seed_as_of = _as_of_date(seeded)
+    await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status="ACTIVE",
+        min_version=1,
+        as_of_date=seed_as_of,
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=cusips,
+        min_versions={c: 1 for c in cusips},
+        log=ctx.log,
+    )
+
+    bad = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 1],
+        now=t0 + timedelta(days=1),
+        first_name=seeded["first_name"],
+        last_name=seeded["last_name"],
+        email=seeded["email"],
+    )
+    mutate(bad)
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="immutable_poison",
+        payloads=[bad],
+        now=t0 + timedelta(days=1),
+    )
+    dlq = await wait_for_feed_dlq(
+        ops_database_url,
+        client_id=bad["client_id"],
+        error_code="ACCOUNT_IMMUTABLE",
+        log=ctx.log,
+    )
+
+    account_ver = await fetch_account_version(portfolio_url, account_id=account_id)
+    if account_ver.current_version != 1 or account_ver.closed_versions != 0:
+        raise AssertionError(
+            f"Expected account untouched after ACCOUNT_IMMUTABLE, got {account_ver}"
+        )
+    after = await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status="ACTIVE",
+        min_version=1,
+        as_of_date=seed_as_of,
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if after.version_number != 1:
+        raise AssertionError(f"Expected account version 1 after immutable reject, got {after}")
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=cusips,
+        min_versions={c: 1 for c in cusips},
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"{ok_message}: dlq_id={dlq.id} account={account_id} "
+        f"v{after.version_number} as_of={after.as_of_date} holdings unchanged"
+    )
+
+
+async def _account_opened_date_immutable_dlq(ctx: EvalCaseContext) -> None:
+    """Changing opened_date on an existing account → ACCOUNT_IMMUTABLE DLQ."""
+
+    def mutate(payload: dict) -> None:
+        payload["accounts"][0]["opened_date"] = "2099-01-01"
+
+    await _assert_account_immutable_dlq(
+        ctx,
+        case_dir="account_opened_date_immutable_dlq",
+        mutate=mutate,
+        ok_message="Opened-date immutable DLQ ok",
+    )
+
+
+async def _account_type_immutable_dlq(ctx: EvalCaseContext) -> None:
+    """Changing account_type on an existing account → ACCOUNT_IMMUTABLE DLQ."""
+
+    def mutate(payload: dict) -> None:
+        payload["accounts"][0]["account_type"] = "TRUST"
+
+    await _assert_account_immutable_dlq(
+        ctx,
+        case_dir="account_type_immutable_dlq",
+        mutate=mutate,
+        ok_message="Account-type immutable DLQ ok",
+    )
+
+
+async def _account_custodian_immutable_dlq(ctx: EvalCaseContext) -> None:
+    """Changing custodian on an existing account → ACCOUNT_IMMUTABLE DLQ."""
+
+    def mutate(payload: dict) -> None:
+        payload["accounts"][0]["custodian"] = "Other Custodian"
+
+    await _assert_account_immutable_dlq(
+        ctx,
+        case_dir="account_custodian_immutable_dlq",
+        mutate=mutate,
+        ok_message="Custodian immutable DLQ ok",
+    )
+
+
+async def _account_client_id_immutable_dlq(ctx: EvalCaseContext) -> None:
+    """Same account_id under a different client_id → ACCOUNT_IMMUTABLE DLQ."""
+
+    def mutate(payload: dict) -> None:
+        payload["client_id"] = f"{payload['client_id']}-OTHER"
+        payload["advisor_id"] = f"{payload['advisor_id']}-OTHER"
+        payload["email"] = f"other.{payload['email']}"
+
+    await _assert_account_immutable_dlq(
+        ctx,
+        case_dir="account_client_id_immutable_dlq",
+        mutate=mutate,
+        ok_message="Account client_id immutable DLQ ok",
+    )
+
+
+async def _missing_field_dlq(ctx: EvalCaseContext) -> None:
+    """Missing required total_value → ops.feed_dlq (MISSING_FIELD); no portfolio write."""
+    t0 = datetime.now(UTC)
+    run_id = new_run_id()
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0,
+    )
+    del payload["accounts"][0]["total_value"]
+    await _assert_poison_dlq_no_portfolio(
+        ctx,
+        case_dir="missing_field_dlq",
+        label="missing_total_value",
+        error_code="MISSING_FIELD",
+        payload=payload,
+        run_id=run_id,
+        now=t0,
+        ok_message="Missing field DLQ ok",
+    )
+
+
+async def _type_mismatch_dlq(ctx: EvalCaseContext) -> None:
+    """Non-numeric quantity → ops.feed_dlq (TYPE_MISMATCH); no portfolio write."""
+    t0 = datetime.now(UTC)
+    run_id = new_run_id()
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0,
+    )
+    # Corrupt a security holding quantity (not cash) so Jackson fails type coercion.
+    for holding in payload["accounts"][0]["holdings"]:
+        if holding["cusip"] != CASH_CUSIP:
+            holding["quantity"] = "not-a-number"
+            break
+    await _assert_poison_dlq_no_portfolio(
+        ctx,
+        case_dir="type_mismatch_dlq",
+        label="bad_quantity_type",
+        error_code="TYPE_MISMATCH",
+        payload=payload,
+        run_id=run_id,
+        now=t0,
+        ok_message="Type mismatch DLQ ok",
+    )
+
+
+async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
+    """Zip entry client_id ≠ JSON client_id → CLIENT_ID_MISMATCH DLQ; no portfolio write."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "client_id_mismatch_dlq" / run_id
+    t0 = datetime.now(UTC)
+    portfolio_url = ctx.portfolio_database_url
+
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0,
+    )
+    kafka_client_id = payload["client_id"]
+    json_client_id = f"{kafka_client_id}-JSON"
+    account_id = payload["accounts"][0]["account_id"]
+    mismatched = copy.deepcopy(payload)
+    mismatched["client_id"] = json_client_id
+
+    generated = write_raw_client_zip(
+        client_id=kafka_client_id,
+        body=json.dumps(mismatched, indent=2),
+        output_dir=out_dir / "mismatch",
+        now=t0,
+        run_id=run_id,
+        label="client_id_mismatch",
+    )
+    path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    await ctx.log(
+        f"Client-id mismatch zip: path={path} kafka={kafka_client_id} json={json_client_id}"
+    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id,
+        client_id=None,
+        expected_files=1,
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    dlq = await wait_for_feed_dlq(
+        ops_database_url,
+        client_id=kafka_client_id,
+        error_code="CLIENT_ID_MISMATCH",
+        log=ctx.log,
+    )
+    current = await fetch_current_account(portfolio_url, account_id=account_id)
+    if current is not None:
+        raise AssertionError(f"Expected no current account after CLIENT_ID_MISMATCH, got {current}")
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=set(),
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"Client-id mismatch DLQ ok: dlq_id={dlq.id} kafka={kafka_client_id} json={json_client_id}"
+    )
+
+
 async def _account_balances_update(ctx: EvalCaseContext) -> None:
-    """Reload same account with new cash/total/as_of; prior version closed."""
+    """Reload same account with new cash holding + as_of; prior account version closed."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_balances_update" / run_id
-    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -2034,9 +2287,13 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
         account_id=account_id,
         status="ACTIVE",
         min_version=1,
-        cash_balance=float(day1["accounts"][0]["cash_balance"]),
-        total_value=float(day1["accounts"][0]["total_value"]),
         as_of_date=_as_of_date(day1),
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in day1["accounts"][0]["holdings"]},
         log=ctx.log,
     )
 
@@ -2045,10 +2302,8 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
         holding_offsets=[0],
         now=t0 + timedelta(days=1),
         quantity_by_offset={0: 15.0},
+        cash_balance=2500.0,
     )
-    day2_payload["accounts"][0]["cash_balance"] = 2500.0
-    holdings_mv = sum(float(h["market_value"]) for h in day2_payload["accounts"][0]["holdings"])
-    day2_payload["accounts"][0]["total_value"] = round(2500.0 + holdings_mv, 2)
     await _stage_payloads(
         ctx,
         ops_database_url=ops_database_url,
@@ -2063,30 +2318,39 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
         account_id=account_id,
         status="ACTIVE",
         min_version=2,
-        cash_balance=2500.0,
-        total_value=float(day2_payload["accounts"][0]["total_value"]),
         as_of_date=_as_of_date(day2_payload),
         log=ctx.log,
     )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in day2_payload["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    cash_holding = await fetch_current_holding(
+        portfolio_url, account_id=account_id, cusip=CASH_CUSIP
+    )
+    if cash_holding is None or abs(cash_holding.quantity - 2500.0) > 0.001:
+        raise AssertionError(f"Expected cash holding qty=2500, got {cash_holding}")
     versions = await fetch_account_version(portfolio_url, account_id=account_id)
     if versions.closed_versions < 1 or versions.current_version < 2:
         raise AssertionError(f"Expected closed prior + current v>=2, got {versions}")
     await ctx.log(
-        f"Account balances update ok: cash={after.cash_balance} "
-        f"total={after.total_value} as_of={after.as_of_date} "
+        f"Account balances update ok: cash={cash_holding.quantity} "
+        f"total={day2_payload['accounts'][0]['total_value']} as_of={after.as_of_date} "
         f"v={versions.current_version}/{versions.closed_versions}"
     )
 
 
-async def _security_cusip_identity(ctx: EvalCaseContext) -> None:
-    """Same CUSIP with new ticker/description keeps security_id; version bumps."""
+async def _security_cusip_ticker_identity(ctx: EvalCaseContext) -> None:
+    """Same CUSIP with new ticker is a new security_id; old holding closes, new opens."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "security_cusip_identity" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -2098,14 +2362,14 @@ async def _security_cusip_identity(ctx: EvalCaseContext) -> None:
         holding_offsets=[0],
         now=t0,
     )
-    holding = day1["accounts"][0]["holdings"][0]
-    cusip = holding["cusip"]
-    original_ticker = holding["ticker"]
+    equity = next(h for h in day1["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP)
+    cusip = equity["cusip"]
+    original_ticker = equity["ticker"]
     account_id = day1["accounts"][0]["account_id"]
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip},
+        expected_current_cusips={cusip, CASH_CUSIP},
         log=ctx.log,
     )
     before = await wait_for_current_security(
@@ -2121,10 +2385,14 @@ async def _security_cusip_identity(ctx: EvalCaseContext) -> None:
         holding_offsets=[0],
         now=t0 + timedelta(seconds=5),
     )
-    day2["accounts"][0]["holdings"][0]["ticker"] = "REBRAND"
-    day2["accounts"][0]["holdings"][0]["description"] = f"Rebranded security ({run_id})"
-    # Keep CUSIP identity from day1
-    day2["accounts"][0]["holdings"][0]["cusip"] = cusip
+    equity2 = next(h for h in day2["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP)
+    equity2["ticker"] = "REBRAND"
+    equity2["description"] = f"Rebranded security ({run_id})"
+    equity2["cusip"] = cusip
+    day2["accounts"][0]["total_value"] = round(
+        sum(float(h["market_value"]) for h in day2["accounts"][0]["holdings"]),
+        2,
+    )
     await _stage_payloads(
         ctx,
         ops_database_url=ops_database_url,
@@ -2139,28 +2407,22 @@ async def _security_cusip_identity(ctx: EvalCaseContext) -> None:
         cusip=cusip,
         ticker="REBRAND",
         description=f"Rebranded security ({run_id})",
-        min_version=2,
-        security_id=before.security_id,
+        min_version=1,
         log=ctx.log,
     )
-    versions = await fetch_security_version_by_cusip(portfolio_url, cusip=cusip)
-    if versions.closed_versions < 1 or after.security_id != before.security_id:
+    if after.security_id == before.security_id:
         raise AssertionError(
-            f"Expected stable security_id={before.security_id} with closed prior, "
-            f"got id={after.security_id} "
-            f"v={versions.current_version}/{versions.closed_versions}"
+            f"Expected new security_id for ticker change, both={after.security_id}"
         )
     await wait_for_account_holdings(
         portfolio_url,
         account_id=account_id,
-        expected_current_cusips={cusip},
-        min_versions={cusip: 2},
+        expected_current_cusips={cusip, CASH_CUSIP},
         log=ctx.log,
     )
     await ctx.log(
-        f"Security CUSIP identity ok: security_id={after.security_id} "
-        f"{original_ticker}→REBRAND "
-        f"v={versions.current_version}/{versions.closed_versions}"
+        f"Security CUSIP+ticker identity ok: "
+        f"{before.security_id}/{original_ticker} → {after.security_id}/REBRAND"
     )
 
 
@@ -2172,7 +2434,7 @@ async def _holding_cross_account_isolation(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_cross_account_isolation" / run_id
-    t0 = datetime.now(timezone.utc)
+    t0 = datetime.now(UTC)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -2190,13 +2452,13 @@ async def _holding_cross_account_isolation(ctx: EvalCaseContext) -> None:
     await wait_for_account_holdings(
         portfolio_url,
         account_id=acc0,
-        expected_current_cusips={cusip},
+        expected_current_cusips={cusip, CASH_CUSIP},
         log=ctx.log,
     )
     await wait_for_account_holdings(
         portfolio_url,
         account_id=acc1,
-        expected_current_cusips={cusip},
+        expected_current_cusips={cusip, CASH_CUSIP},
         log=ctx.log,
     )
 
@@ -2209,16 +2471,17 @@ async def _holding_cross_account_isolation(ctx: EvalCaseContext) -> None:
         account_holding_offsets=[[], [0]],
         now=t0 + timedelta(seconds=5),
     )
+    # ACC-0 sold the equity but keeps the cash holding.
     await wait_for_account_holdings(
         portfolio_url,
         account_id=acc0,
-        expected_current_cusips=set(),
+        expected_current_cusips={CASH_CUSIP},
         log=ctx.log,
     )
     await wait_for_account_holdings(
         portfolio_url,
         account_id=acc1,
-        expected_current_cusips={cusip},
+        expected_current_cusips={cusip, CASH_CUSIP},
         log=ctx.log,
     )
     closed = await fetch_holding_version(portfolio_url, account_id=acc0, cusip=cusip)
@@ -2230,13 +2493,297 @@ async def _holding_cross_account_isolation(ctx: EvalCaseContext) -> None:
     still = await fetch_holding_version(portfolio_url, account_id=acc1, cusip=cusip)
     if still.current_version < 1:
         raise AssertionError(
-            f"ACC-1 expected current holding, got "
-            f"v={still.current_version}/{still.closed_versions}"
+            f"ACC-1 expected current holding, got v={still.current_version}/{still.closed_versions}"
         )
     await ctx.log(
         f"Holding cross-account isolation ok: sold {cusip} from {acc0}; "
         f"{acc1} still current v{still.current_version}"
     )
+
+
+async def _partial_account_feed_dlq(ctx: EvalCaseContext) -> None:
+    """Day1 ACC-0+ACC-1; day2 only ACC-0 → PARTIAL_ACCOUNT_FEED DLQ; seeded rows unchanged."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "partial_account_feed_dlq" / run_id
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    day1 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day1_both_accounts",
+        account_holding_offsets=[[0], [1]],
+        now=t0,
+    )
+    client_id = day1["client_id"]
+    acc0 = day1["accounts"][0]["account_id"]
+    acc1 = day1["accounts"][1]["account_id"]
+    cusip0 = next(h["cusip"] for h in day1["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP)
+    cusip1 = next(h["cusip"] for h in day1["accounts"][1]["holdings"] if h["cusip"] != CASH_CUSIP)
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc0,
+        expected_current_cusips={cusip0, CASH_CUSIP},
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc1,
+        expected_current_cusips={cusip1, CASH_CUSIP},
+        log=ctx.log,
+    )
+    before_acc0 = await wait_for_current_account(
+        portfolio_url,
+        account_id=acc0,
+        status="ACTIVE",
+        min_version=1,
+        as_of_date=_as_of_date(day1),
+        log=ctx.log,
+    )
+    before_acc1 = await wait_for_current_account(
+        portfolio_url,
+        account_id=acc1,
+        status="ACTIVE",
+        min_version=1,
+        as_of_date=_as_of_date(day1),
+        log=ctx.log,
+    )
+
+    # Poison: omit ACC-1 while it is still open (non-CLOSED).
+    day2 = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0 + timedelta(days=1),
+        quantity_by_offset={0: 42.0},
+    )
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day2_acc0_only",
+        payloads=[day2],
+        now=t0 + timedelta(days=1),
+    )
+    dlq = await wait_for_feed_dlq(
+        ops_database_url,
+        client_id=client_id,
+        error_code="PARTIAL_ACCOUNT_FEED",
+        log=ctx.log,
+    )
+
+    after_acc0 = await wait_for_current_account(
+        portfolio_url,
+        account_id=acc0,
+        status="ACTIVE",
+        min_version=1,
+        as_of_date=_as_of_date(day1),
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    after_acc1 = await fetch_current_account(portfolio_url, account_id=acc1)
+    if after_acc0.version_number != before_acc0.version_number:
+        raise AssertionError(
+            f"Expected ACC-0 untouched after PARTIAL_ACCOUNT_FEED, "
+            f"got v{before_acc0.version_number}→{after_acc0.version_number}"
+        )
+    if after_acc1 is None or after_acc1.version_number != before_acc1.version_number:
+        raise AssertionError(
+            f"Expected ACC-1 untouched after PARTIAL_ACCOUNT_FEED, got {after_acc1}"
+        )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc0,
+        expected_current_cusips={cusip0, CASH_CUSIP},
+        min_versions={cusip0: 1},
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc1,
+        expected_current_cusips={cusip1, CASH_CUSIP},
+        min_versions={cusip1: 1},
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"Partial account feed DLQ ok: dlq_id={dlq.id} omitted={acc1} seeded accounts unchanged"
+    )
+
+
+async def _duplicate_holding_cusip_in_account(ctx: EvalCaseContext) -> None:
+    """Two holdings with the same CUSIP in one account → last-wins quantity."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "duplicate_holding_cusip_in_account" / run_id
+    t0 = datetime.now(UTC)
+    portfolio_url = ctx.portfolio_database_url
+
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0,
+        quantity_by_offset={0: 10.0},
+    )
+    # holdings are [equity, cash]; duplicate the equity line (last-wins after validate)
+    equity = next(h for h in payload["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP)
+    cash = next(h for h in payload["accounts"][0]["holdings"] if h["cusip"] == CASH_CUSIP)
+    cusip = equity["cusip"]
+    price = float(equity["price"])
+    second = {
+        **equity,
+        "quantity": 25.0,
+        "market_value": round(25.0 * price, 2),
+        "cost_basis": round(25.0 * price * 0.9, 2),
+    }
+    payload["accounts"][0]["holdings"] = [equity, second, cash]
+    payload["accounts"][0]["total_value"] = round(
+        sum(float(h["market_value"]) for h in payload["accounts"][0]["holdings"]),
+        2,
+    )
+    account_id = payload["accounts"][0]["account_id"]
+
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="duplicate_cusip",
+        payloads=[payload],
+        now=t0,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip, CASH_CUSIP},
+        log=ctx.log,
+    )
+    holding = await fetch_current_holding(portfolio_url, account_id=account_id, cusip=cusip)
+    if holding is None:
+        raise AssertionError(f"Expected current holding for {account_id}/{cusip}")
+    if abs(holding.quantity - 25.0) > 1e-6:
+        raise AssertionError(f"Expected last-wins quantity=25.0, got {holding.quantity}")
+    # Same-feed duplicates are collapsed before insert — one current row, no version bump.
+    versions = await fetch_holding_version(portfolio_url, account_id=account_id, cusip=cusip)
+    if versions.current_version != 1 or versions.closed_versions != 0:
+        raise AssertionError(
+            f"Expected single insert after same-feed last-wins, got "
+            f"v={versions.current_version}/{versions.closed_versions}"
+        )
+    await ctx.log(
+        f"Duplicate holding CUSIP ok: account={account_id} cusip={cusip} "
+        f"qty={holding.quantity} (last-wins) "
+        f"v={versions.current_version}/{versions.closed_versions}"
+    )
+
+
+async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
+    """After multi-step reload, each client/account/holding key has one current row."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "at_most_one_current_row" / run_id
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    day1 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day1_ab",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    client_id = day1["client_id"]
+    account_id = day1["accounts"][0]["account_id"]
+    equities = [h for h in day1["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP]
+    cusip_a = equities[0]["cusip"]
+    cusip_b = equities[1]["cusip"]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
+        log=ctx.log,
+    )
+
+    await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day2_a_only",
+        holding_offsets=[0],
+        now=t0 + timedelta(days=1),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, CASH_CUSIP},
+        min_versions={cusip_a: 2},
+        log=ctx.log,
+    )
+
+    await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day3_ab",
+        holding_offsets=[0, 1],
+        now=t0 + timedelta(days=2),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
+        min_versions={cusip_a: 3, cusip_b: 2},
+        log=ctx.log,
+    )
+    # Unchanged client profile does not version across identical reloads.
+    await wait_for_current_client(
+        portfolio_url,
+        client_id=client_id,
+        first_name=day1["first_name"],
+        last_name=day1["last_name"],
+        email=day1["email"],
+        min_version=1,
+        log=ctx.log,
+    )
+    await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status="ACTIVE",
+        min_version=3,
+        log=ctx.log,
+    )
+
+    dupes = await fetch_duplicate_current_keys(portfolio_url, client_id=client_id)
+    if dupes:
+        raise AssertionError(f"Expected at most one current row per business key, found: {dupes}")
+    await ctx.log(
+        f"At-most-one current row ok: client={client_id} account={account_id} after AB→A→AB reload"
+    )
+
+
+def cases_for_section(section: str) -> list[EvalCase]:
+    """Return golden cases for a UI suite section (`integration` or `dlq`)."""
+    return [case for case in GOLDEN_CASES if case.section == section]
 
 
 GOLDEN_CASES: list[EvalCase] = [
@@ -2322,8 +2869,8 @@ GOLDEN_CASES: list[EvalCase] = [
         name="Reload bumps entity versions",
         description=(
             "Load the same advisor/client/account/security/holding IDs twice via "
-            "distinct zips; assert each entity's current version_number is 2 and "
-            "a closed prior version exists."
+            "distinct zips; account+holding current versions become 2 with a closed "
+            "prior, while unchanged advisor/client/security stay at version 1."
         ),
         run=_entity_version_bump,
     ),
@@ -2366,15 +2913,6 @@ GOLDEN_CASES: list[EvalCase] = [
         run=_client_advisor_change,
     ),
     EvalCase(
-        case_id="malformed_json_no_partial_write",
-        name="Malformed JSON does not partial-write",
-        description=(
-            "After a valid seed load, truncated/invalid client JSON writes ops.feed_dlq "
-            "(MALFORMED_JSON) and leaves the seeded portfolio rows unchanged."
-        ),
-        run=_malformed_json_no_partial_write,
-    ),
-    EvalCase(
         case_id="view_snapshot_matches_feed",
         name="View rows match feed snapshot",
         description=(
@@ -2407,7 +2945,7 @@ GOLDEN_CASES: list[EvalCase] = [
         name="View groups holdings by account",
         description=(
             "One client with ACC-0 (A,B) and ACC-1 (C); view has 3 rows split by "
-            "account_id with matching per-account cash_balance."
+            "account_id with matching per-account cash holding (asset_class=CASH)."
         ),
         run=_view_multi_account_grouping,
     ),
@@ -2424,8 +2962,8 @@ GOLDEN_CASES: list[EvalCase] = [
         case_id="view_empty_holdings_day",
         name="View empty after full sell-off",
         description=(
-            "Seed A,B then load empty holdings; sell-off as_of_date has 0 view "
-            "rows while the prior day still shows A,B."
+            "Seed A,B (+ cash) then sell securities; sell-off as_of_date keeps "
+            "cash-only view rows while the prior day still shows A,B + cash."
         ),
         run=_view_empty_holdings_day,
     ),
@@ -2448,6 +2986,71 @@ GOLDEN_CASES: list[EvalCase] = [
         run=_account_status_aliases,
     ),
     EvalCase(
+        case_id="account_balances_update",
+        name="Account cash and total_value update",
+        description=(
+            "Reload the same account with new cash holding amount, total_value checksum, and as_of_date; "
+            "current row matches and a closed prior version exists."
+        ),
+        run=_account_balances_update,
+    ),
+    EvalCase(
+        case_id="security_cusip_identity",
+        name="CUSIP+ticker identity (ticker change = new security)",
+        description=(
+            "Same CUSIP with a new ticker allocates a new security_id; prior holding "
+            "closes and a new holding opens on the new security."
+        ),
+        run=_security_cusip_ticker_identity,
+    ),
+    EvalCase(
+        case_id="holding_cross_account_isolation",
+        name="Holding sell is per-account",
+        description=(
+            "ACC-0 and ACC-1 both hold CUSIP X; sell from ACC-0 only; ACC-1 holding stays current."
+        ),
+        run=_holding_cross_account_isolation,
+    ),
+    EvalCase(
+        case_id="duplicate_holding_cusip_in_account",
+        name="Duplicate holding CUSIP last-wins",
+        description=(
+            "Two holdings with the same CUSIP in one account: ETL keeps last quantity "
+            "via same-feed collapse (single insert, no version bump)."
+        ),
+        run=_duplicate_holding_cusip_in_account,
+    ),
+    EvalCase(
+        case_id="at_most_one_current_row",
+        name="At most one current row per key",
+        description=(
+            "After AB→A→AB reload, unchanged client stays v1; account/holdings version; "
+            "each business key still has exactly one current row."
+        ),
+        run=_at_most_one_current_row,
+    ),
+    # --- DLQ section (expect ops.feed_dlq; no successful portfolio write for poison payload) ---
+    EvalCase(
+        case_id="partial_account_feed_dlq",
+        name="Partial client feed goes to DLQ",
+        description=(
+            "Day1 ACC-0+ACC-1; day2 only ACC-0 omits an open account → ops.feed_dlq "
+            "(PARTIAL_ACCOUNT_FEED); seeded accounts/holdings unchanged."
+        ),
+        run=_partial_account_feed_dlq,
+        section="dlq",
+    ),
+    EvalCase(
+        case_id="malformed_json_no_partial_write",
+        name="Malformed JSON does not partial-write",
+        description=(
+            "After a valid seed load, truncated/invalid client JSON writes ops.feed_dlq "
+            "(MALFORMED_JSON) and leaves the seeded portfolio rows unchanged."
+        ),
+        run=_malformed_json_no_partial_write,
+        section="dlq",
+    ),
+    EvalCase(
         case_id="total_value_rejected",
         name="Total value mismatch goes to DLQ",
         description=(
@@ -2455,6 +3058,7 @@ GOLDEN_CASES: list[EvalCase] = [
             "(TOTAL_VALUE) and creates no current account/holding rows."
         ),
         run=_total_value_rejected,
+        section="dlq",
     ),
     EvalCase(
         case_id="closed_with_holdings_dlq",
@@ -2464,6 +3068,7 @@ GOLDEN_CASES: list[EvalCase] = [
             "(CLOSED_WITH_HOLDINGS) and creates no current portfolio rows."
         ),
         run=_closed_with_holdings_dlq,
+        section="dlq",
     ),
     EvalCase(
         case_id="unknown_account_status_dlq",
@@ -2473,32 +3078,76 @@ GOLDEN_CASES: list[EvalCase] = [
             "(UNKNOWN_STATUS) and creates no current portfolio rows."
         ),
         run=_unknown_account_status_dlq,
+        section="dlq",
     ),
     EvalCase(
-        case_id="account_balances_update",
-        name="Account cash and total_value update",
+        case_id="account_opened_date_immutable_dlq",
+        name="Opened-date change goes to DLQ",
         description=(
-            "Reload the same account with new cash_balance, total_value, and as_of_date; "
-            "current row matches and a closed prior version exists."
+            "After a valid seed, changing account opened_date writes ops.feed_dlq "
+            "(ACCOUNT_IMMUTABLE) and leaves the seeded account/holdings unchanged."
         ),
-        run=_account_balances_update,
+        run=_account_opened_date_immutable_dlq,
+        section="dlq",
     ),
     EvalCase(
-        case_id="security_cusip_identity",
-        name="CUSIP identity survives ticker rebrand",
+        case_id="account_type_immutable_dlq",
+        name="Account-type change goes to DLQ",
         description=(
-            "Same CUSIP with changed ticker/description keeps one security_id, bumps "
-            "security version, and holdings still reference it."
+            "Changing immutable account_type on an existing account_id writes "
+            "ops.feed_dlq (ACCOUNT_IMMUTABLE); seeded rows stay at version 1."
         ),
-        run=_security_cusip_identity,
+        run=_account_type_immutable_dlq,
+        section="dlq",
     ),
     EvalCase(
-        case_id="holding_cross_account_isolation",
-        name="Holding sell is per-account",
+        case_id="account_custodian_immutable_dlq",
+        name="Custodian change goes to DLQ",
         description=(
-            "ACC-0 and ACC-1 both hold CUSIP X; sell from ACC-0 only; ACC-1 holding "
-            "stays current."
+            "Changing immutable custodian on an existing account_id writes "
+            "ops.feed_dlq (ACCOUNT_IMMUTABLE); seeded rows stay at version 1."
         ),
-        run=_holding_cross_account_isolation,
+        run=_account_custodian_immutable_dlq,
+        section="dlq",
+    ),
+    EvalCase(
+        case_id="account_client_id_immutable_dlq",
+        name="Account client reassignment goes to DLQ",
+        description=(
+            "Same account_id under a different client_id writes ops.feed_dlq "
+            "(ACCOUNT_IMMUTABLE); original account ownership stays unchanged."
+        ),
+        run=_account_client_id_immutable_dlq,
+        section="dlq",
+    ),
+    EvalCase(
+        case_id="missing_field_dlq",
+        name="Missing total_value goes to DLQ",
+        description=(
+            "Account missing required total_value writes ops.feed_dlq "
+            "(MISSING_FIELD) and creates no current portfolio rows."
+        ),
+        run=_missing_field_dlq,
+        section="dlq",
+    ),
+    EvalCase(
+        case_id="type_mismatch_dlq",
+        name="Type mismatch goes to DLQ",
+        description=(
+            "Non-numeric holding quantity writes ops.feed_dlq (TYPE_MISMATCH) "
+            "and creates no current portfolio rows."
+        ),
+        run=_type_mismatch_dlq,
+        section="dlq",
+    ),
+    EvalCase(
+        case_id="client_id_mismatch_dlq",
+        name="Kafka vs JSON client_id mismatch goes to DLQ",
+        description=(
+            "Zip entry name client_id differing from JSON client_id writes "
+            "ops.feed_dlq (CLIENT_ID_MISMATCH) and creates no portfolio rows."
+        ),
+        run=_client_id_mismatch_dlq,
+        section="dlq",
     ),
 ]

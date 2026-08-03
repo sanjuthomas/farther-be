@@ -5,11 +5,7 @@ const coverage = {
   provider: "v8" as const,
   reporter: ["text", "lcov"] as string[],
   include: ["src/**/*.{ts,tsx}"],
-  exclude: [
-    "src/server/index.ts",
-    "src/client/main.tsx",
-    "src/shared/types.ts",
-  ],
+  exclude: ["src/server/index.ts", "src/client/main.tsx", "src/shared/types.ts"],
   thresholds: {
     lines: 80,
     functions: 80,

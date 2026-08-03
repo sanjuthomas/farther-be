@@ -11,7 +11,8 @@ abstract class FeedVerificationException extends RuntimeException {
         this.status = status;
     }
 
-    protected FeedVerificationException(String eventId, String status, String message, Throwable cause) {
+    protected FeedVerificationException(
+            String eventId, String status, String message, Throwable cause) {
         super(message, cause);
         this.eventId = eventId;
         this.status = status;

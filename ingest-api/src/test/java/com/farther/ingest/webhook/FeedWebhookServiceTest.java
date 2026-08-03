@@ -18,9 +18,9 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -29,20 +29,25 @@ import org.springframework.dao.EmptyResultDataAccessException;
 
 class FeedWebhookServiceTest {
 
-    private final WebhookEventRepository webhookEventRepository = Mockito.mock(WebhookEventRepository.class);
-    private final Retry dbRetry = Retry.of(
-            "dbRetry",
-            RetryConfig.custom()
-                    .maxAttempts(3)
-                    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(1), 1.0))
-                    .retryExceptions(DataAccessResourceFailureException.class)
-                    .ignoreExceptions(
-                            DataIntegrityViolationException.class, EmptyResultDataAccessException.class)
-                    .build());
-    private final FeedWebhookService service = new FeedWebhookService(webhookEventRepository, dbRetry);
+    private final WebhookEventRepository webhookEventRepository =
+            Mockito.mock(WebhookEventRepository.class);
+    private final Retry dbRetry =
+            Retry.of(
+                    "dbRetry",
+                    RetryConfig.custom()
+                            .maxAttempts(3)
+                            .intervalFunction(
+                                    IntervalFunction.ofExponentialBackoff(
+                                            Duration.ofMillis(1), 1.0))
+                            .retryExceptions(DataAccessResourceFailureException.class)
+                            .ignoreExceptions(
+                                    DataIntegrityViolationException.class,
+                                    EmptyResultDataAccessException.class)
+                            .build());
+    private final FeedWebhookService service =
+            new FeedWebhookService(webhookEventRepository, dbRetry);
 
-    @TempDir
-    Path tempDir;
+    @TempDir Path tempDir;
 
     @BeforeEach
     void resetMocks() {
@@ -78,7 +83,13 @@ class FeedWebhookServiceTest {
 
     @Test
     void acceptDoesNotPersistWhenFileMissing() {
-        assertThatThrownBy(() -> service.accept(request(tempDir.resolve("missing.zip").toString(), "abc", "SHA-256")))
+        assertThatThrownBy(
+                        () ->
+                                service.accept(
+                                        request(
+                                                tempDir.resolve("missing.zip").toString(),
+                                                "abc",
+                                                "SHA-256")))
                 .isInstanceOf(FeedFileNotFoundException.class)
                 .extracting(ex -> ((FeedFileNotFoundException) ex).status())
                 .isEqualTo("rejected");
@@ -144,14 +155,15 @@ class FeedWebhookServiceTest {
         Files.writeString(zip, "portfolio-bytes");
         String checksum = sha256(Files.readAllBytes(zip));
         FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
-        Mockito.doThrow(new DataIntegrityViolationException(
-                        "duplicate",
-                        new RuntimeException(
-                                "ERROR: duplicate key value violates unique constraint "
-                                        + "\"webhook_event_absolute_path_uq\" "
-                                        + "Detail: Key (absolute_path)=("
-                                        + zip
-                                        + ") already exists.")))
+        Mockito.doThrow(
+                        new DataIntegrityViolationException(
+                                "duplicate",
+                                new RuntimeException(
+                                        "ERROR: duplicate key value violates unique constraint "
+                                                + "\"webhook_event_absolute_path_uq\" "
+                                                + "Detail: Key (absolute_path)=("
+                                                + zip
+                                                + ") already exists.")))
                 .when(webhookEventRepository)
                 .saveAccepted(request);
 
@@ -168,11 +180,12 @@ class FeedWebhookServiceTest {
         Files.writeString(zip, "portfolio-bytes");
         String checksum = sha256(Files.readAllBytes(zip));
         FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
-        Mockito.doThrow(new DataIntegrityViolationException(
-                        "duplicate",
-                        new RuntimeException(
-                                "ERROR: duplicate key value violates unique constraint "
-                                        + "\"webhook_event_event_id_uq\"")))
+        Mockito.doThrow(
+                        new DataIntegrityViolationException(
+                                "duplicate",
+                                new RuntimeException(
+                                        "ERROR: duplicate key value violates unique constraint "
+                                                + "\"webhook_event_event_id_uq\"")))
                 .when(webhookEventRepository)
                 .saveAccepted(request);
 

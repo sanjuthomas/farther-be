@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  accessTokenExpired,
   beginLogin,
   clearTokens,
   completeLoginIfNeeded,
+  ensureFreshTokens,
   loadTokens,
   logout,
   saveTokens,
@@ -129,5 +131,80 @@ describe("completeLoginIfNeeded", () => {
     stubLocation("http://localhost:8085/?code=abc");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400 }));
     await expect(completeLoginIfNeeded(config)).rejects.toThrow("Token exchange failed");
+  });
+});
+
+describe("ensureFreshTokens", () => {
+  it("returns current tokens when not near expiry", async () => {
+    saveTokens({
+      accessToken: "live",
+      refreshToken: "r",
+      expiresAt: Date.now() + 60_000,
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(ensureFreshTokens(config)).resolves.toMatchObject({ accessToken: "live" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes once when expired and shares in-flight work", async () => {
+    saveTokens({
+      accessToken: "old",
+      refreshToken: "r1",
+      expiresAt: Date.now() - 1_000,
+    });
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = ensureFreshTokens(config);
+    const second = ensureFreshTokens(config);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch({
+      ok: true,
+      json: async () => ({
+        access_token: "fresh",
+        refresh_token: "r2",
+        expires_in: 1800,
+      }),
+    });
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.accessToken).toBe("fresh");
+    expect(b.accessToken).toBe("fresh");
+    expect(loadTokens()?.refreshToken).toBe("r2");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = String(fetchMock.mock.calls[0][1].body);
+    expect(body).toContain("grant_type=refresh_token");
+  });
+
+  it("clears session when refresh fails or refresh token missing", async () => {
+    saveTokens({ accessToken: "old", expiresAt: Date.now() - 1 });
+    await expect(ensureFreshTokens(config)).rejects.toThrow("unauthorized");
+    expect(loadTokens()).toBeNull();
+
+    saveTokens({
+      accessToken: "old",
+      refreshToken: "r",
+      expiresAt: Date.now() - 1,
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    await expect(ensureFreshTokens(config)).rejects.toThrow("unauthorized");
+    expect(loadTokens()).toBeNull();
+  });
+
+  it("detects expiry with skew", () => {
+    const now = 1_000_000;
+    expect(accessTokenExpired({ accessToken: "a", expiresAt: now + 10_000 }, 30_000, now)).toBe(
+      true,
+    );
+    expect(accessTokenExpired({ accessToken: "a", expiresAt: now + 60_000 }, 30_000, now)).toBe(
+      false,
+    );
   });
 });

@@ -32,10 +32,7 @@ export function computePublishLag(
   return Math.min(offsetLag, countLag);
 }
 
-export function computePartitionLag(
-  endOffset: bigint,
-  committedOffset: bigint | null,
-): number {
+export function computePartitionLag(endOffset: bigint, committedOffset: bigint | null): number {
   if (committedOffset === null) {
     return Number(endOffset);
   }

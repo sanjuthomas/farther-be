@@ -29,7 +29,8 @@ class WiringConfigTest {
         DataSource portfolio =
                 config.dataSource("jdbc:postgresql://127.0.0.1:1/farther", "farther", "farther");
         DataSource ops =
-                config.opsDataSource("jdbc:postgresql://127.0.0.1:1/farther_ops", "farther", "farther");
+                config.opsDataSource(
+                        "jdbc:postgresql://127.0.0.1:1/farther_ops", "farther", "farther");
 
         assertThat(portfolio).isInstanceOf(HikariDataSource.class);
         assertThat(ops).isInstanceOf(HikariDataSource.class);
@@ -45,8 +46,10 @@ class WiringConfigTest {
         assertThat(((HikariDataSource) ops).getPassword()).isEqualTo("farther");
         assertThat(config.jdbcTemplate(portfolio)).isInstanceOf(JdbcTemplate.class);
         assertThat(config.opsJdbcTemplate(ops)).isInstanceOf(JdbcTemplate.class);
-        assertThat(config.transactionManager(portfolio)).isInstanceOf(PlatformTransactionManager.class);
-        assertThat(config.opsTransactionManager(ops)).isInstanceOf(PlatformTransactionManager.class);
+        assertThat(config.transactionManager(portfolio))
+                .isInstanceOf(PlatformTransactionManager.class);
+        assertThat(config.opsTransactionManager(ops))
+                .isInstanceOf(PlatformTransactionManager.class);
 
         ((HikariDataSource) portfolio).close();
         ((HikariDataSource) ops).close();

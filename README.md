@@ -2,29 +2,6 @@
 
 Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager → Kafka JDBC → ETL into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
-## Quick start
-
-```bash
-docker compose up --build
-# Scaled workers (default in compose deploy / typical local):
-#   docker compose up --build --scale stager=2 --scale etl=4
-```
-
-| URL / host | Service | User interface |
-|---|---|---|
-| http://localhost:8081 | Harness | **Yes** — login `admin` / `admin` |
-| http://localhost:8085 | Ops Console | **Yes** — login `admin` / `admin` |
-| http://localhost:8095 | Portfolio UI | **Yes** — login `admin` / `admin` (client + as-of date → holdings) |
-| http://localhost:8083 | Keycloak | **Yes** — app user `admin` / `admin` (realm role `admin`); Keycloak admin console also on this port |
-| http://localhost:8080/actuator/health | ingest-api | No |
-| http://localhost:8090–8091/actuator/health | stager (×2) | No |
-| http://localhost:8086–8089/actuator/health | etl (×4) | No |
-| http://localhost:8084 | Kafka Connect REST | No |
-| `localhost:9092` | Kafka (KRaft) | No |
-| `localhost:5433` | Postgres (`farther` + `farther_ops`) | No — CLI: `farther` / `farther` |
-
-Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
-
 ## End-to-end data flow
 
 ```mermaid
@@ -101,17 +78,30 @@ flowchart LR
   U -->|query| V
 ```
 
-**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 and inserts `ACCEPTED` → stager claims, unzips, writes `feed_file` rows, marks `PROCESSED` → JDBC publishes coordinates to `portfolio` → etl loads versioned portfolio rows (per-account holdings are a full snapshot: absent positions are closed by updating `"out"` only) and acks the offset → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date.
+**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 and inserts `ACCEPTED` → stager claims, unzips, writes `feed_file` rows, marks `PROCESSED` → Kafka source connector publishes coordinates to portfolio Kafka topic named `portfolio` → etl loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed) and acks the offset → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date.
 
-## Portfolio read UI
+## Quick start
 
-Not part of the ops console. After feeds have loaded:
+```bash
+docker compose up --build
+# Scaled workers (default in compose deploy / typical local):
+#   docker compose up --build --scale stager=2 --scale etl=4
+```
 
-1. Open http://localhost:8095 and sign in (`admin` / `admin`)
-2. Pick a **client** and **as-of date**
-3. Click **Load** to show holdings for that feed day
+| URL / host | Service | User interface |
+|---|---|---|
+| http://localhost:8081 | Harness | **Yes** — login `admin` / `admin` |
+| http://localhost:8085 | Ops Console | **Yes** — login `admin` / `admin` |
+| http://localhost:8095 | Portfolio UI | **Yes** — login `admin` / `admin` (client + as-of date → holdings) |
+| http://localhost:8083 | Keycloak | **Yes** — app user `admin` / `admin` (realm role `admin`); Keycloak admin console also on this port |
+| http://localhost:8080/actuator/health | ingest-api | No |
+| http://localhost:8090–8091/actuator/health | stager (×2) | No |
+| http://localhost:8086–8089/actuator/health | etl (×4) | No |
+| http://localhost:8084 | Kafka Connect REST | No |
+| `localhost:9092` | Kafka (KRaft) | No |
+| `localhost:5433` | Postgres (`farther` + `farther_ops`) | No — CLI: `farther` / `farther` |
 
-Read model: view `portfolio.v_client_holding` (denormalized account/holding/security/client rows aligned to each account snapshot window). Details: [portfolio-ui/README.md](portfolio-ui/README.md), [postgres/README.md](postgres/README.md).
+Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
 
 ## Deep dive
 

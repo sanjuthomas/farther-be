@@ -10,3 +10,4 @@
 **/.venv/
 **/venv/
 *.log
+**/coverage.xml
