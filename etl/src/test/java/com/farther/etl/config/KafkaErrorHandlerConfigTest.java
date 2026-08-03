@@ -10,26 +10,55 @@ import com.farther.etl.dlq.FeedDlqService;
 import com.farther.etl.dlq.FeedErrorCode;
 import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.load.ConcurrentVersionException;
+import java.lang.reflect.Field;
+import java.util.function.BiFunction;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.kafka.listener.ConsumerRecordRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.listener.FailedRecordProcessor;
 import org.springframework.util.backoff.BackOff;
 import org.springframework.util.backoff.FixedBackOff;
 
 class KafkaErrorHandlerConfigTest {
 
     @Test
-    void buildsHandlerWithNotRetryablePoisonTypes() {
+    void buildsHandlerWithNotRetryablePoisonTypes() throws Exception {
         FeedDlqService feedDlqService = Mockito.mock(FeedDlqService.class);
         EtlProperties properties = new EtlProperties();
-        properties.getUnknownRetry().setMaxAttempts(3);
-        properties.getUnknownRetry().setInitialIntervalMs(10L);
+        properties.getUnknownRetry().setMaxAttempts(5);
+        properties.getUnknownRetry().setInitialIntervalMs(25L);
+        properties.getDbRetry().setInitialIntervalMs(7L);
 
         DefaultErrorHandler handler =
                 new KafkaErrorHandlerConfig().kafkaErrorHandler(feedDlqService, properties);
         assertThat(handler).isNotNull();
+
+        Field userBackOffField = FailedRecordProcessor.class.getDeclaredField("userBackOffFunction");
+        userBackOffField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        BiFunction<ConsumerRecord<?, ?>, Exception, BackOff> userBackOff =
+                (BiFunction<ConsumerRecord<?, ?>, Exception, BackOff>) userBackOffField.get(handler);
+        assertThat(userBackOff).isNotNull();
+        BackOff poisonBackOff =
+                userBackOff.apply(null, new PoisonFeedException(FeedErrorCode.TOTAL_VALUE, "bad"));
+        assertThat(poisonBackOff).isInstanceOf(FixedBackOff.class);
+        assertThat(((FixedBackOff) poisonBackOff).getMaxAttempts()).isZero();
+
+        assertThat(handler.removeClassification(IllegalArgumentException.class)).isFalse();
+        DefaultErrorHandler retryProbe =
+                new KafkaErrorHandlerConfig().kafkaErrorHandler(feedDlqService, properties);
+        assertThat(retryProbe.removeClassification(IllegalStateException.class)).isNull();
+
+        Field trackerField = FailedRecordProcessor.class.getDeclaredField("failureTracker");
+        trackerField.setAccessible(true);
+        Object tracker = trackerField.get(handler);
+        Field defaultBackOffField = tracker.getClass().getDeclaredField("backOff");
+        defaultBackOffField.setAccessible(true);
+        FixedBackOff defaultBackOff = (FixedBackOff) defaultBackOffField.get(tracker);
+        assertThat(defaultBackOff.getInterval()).isEqualTo(25L);
+        assertThat(defaultBackOff.getMaxAttempts()).isEqualTo(4L);
     }
 
     @Test

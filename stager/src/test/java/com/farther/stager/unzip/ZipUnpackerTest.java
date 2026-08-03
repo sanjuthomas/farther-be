@@ -97,5 +97,7 @@ class ZipUnpackerTest {
     void clientIdFromFileNameStripsExtensionAndPath() {
         assertThat(ZipUnpacker.clientIdFromFileName("CLT-1.json")).isEqualTo("CLT-1");
         assertThat(ZipUnpacker.clientIdFromFileName("nested/CLT-2.json")).isEqualTo("CLT-2");
+        // leading-dot names: lastIndexOf('.') == 0 must keep the full name (not strip to "")
+        assertThat(ZipUnpacker.clientIdFromFileName(".json")).isEqualTo(".json");
     }
 }

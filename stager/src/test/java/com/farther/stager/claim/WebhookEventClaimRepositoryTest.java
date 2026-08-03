@@ -10,17 +10,28 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class WebhookEventClaimRepositoryTest {
 
     private final JdbcTemplate jdbcTemplate = Mockito.mock(JdbcTemplate.class);
-    private final WebhookEventClaimRepository repository = new WebhookEventClaimRepository(jdbcTemplate);
+    private final PlatformTransactionManager txManager = Mockito.mock(PlatformTransactionManager.class);
+    private final WebhookEventClaimRepository repository =
+            new WebhookEventClaimRepository(jdbcTemplate, txManager);
+
+    @BeforeEach
+    void bindTransaction() {
+        when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+    }
 
     @Test
     void claimNextAcceptedReturnsMappedRow() {
@@ -68,6 +79,22 @@ class WebhookEventClaimRepositoryTest {
     }
 
     @Test
+    void releaseToAcceptedKeepsMessageAtExactMaxLength() {
+        String exact = "x".repeat(2000);
+        repository.releaseToAccepted(3L, "stager-1", exact);
+
+        verify(jdbcTemplate).update(contains("ACCEPTED"), eq(exact), eq(3L), eq("stager-1"));
+    }
+
+    @Test
+    void releaseToAcceptedTruncatesMessageAboveMaxLength() {
+        String tooLong = "y".repeat(2001);
+        repository.releaseToAccepted(3L, "stager-1", tooLong);
+
+        verify(jdbcTemplate).update(contains("ACCEPTED"), eq("y".repeat(2000)), eq(3L), eq("stager-1"));
+    }
+
+    @Test
     void incrementUnzipAttemptReturnsNewCount() {
         when(jdbcTemplate.queryForObject(contains("attempt_count"), eq(Integer.class), eq("boom"), eq(3L), eq("stager-1")))
                 .thenReturn(2);
@@ -91,5 +118,57 @@ class WebhookEventClaimRepositoryTest {
         assertThatThrownBy(() -> repository.markFailed(3L, "stager-1", "corrupt"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("FAILED");
+    }
+
+    @Test
+    void reclaimStaleProcessingClaimsReturnsIds() {
+        when(jdbcTemplate.query(
+                        contains("claimed_at < NOW()"),
+                        any(RowMapper.class),
+                        contains("Reclaimed stale"),
+                        eq(300)))
+                .thenReturn(List.of(7L, 8L));
+
+        assertThat(repository.reclaimStaleProcessingClaims(300L)).containsExactly(7L, 8L);
+    }
+
+    @Test
+    void reclaimStaleProcessingClaimsClampsLeaseToAtLeastOneSecond() {
+        when(jdbcTemplate.query(
+                        contains("make_interval"),
+                        any(RowMapper.class),
+                        any(),
+                        eq(1)))
+                .thenReturn(List.of());
+
+        assertThat(repository.reclaimStaleProcessingClaims(0L)).isEmpty();
+    }
+
+    @Test
+    void tryReclaimStaleProcessingClaimsReturnsEmptyWhenLockNotAcquired() {
+        when(jdbcTemplate.queryForObject(
+                        contains("pg_try_advisory_xact_lock"),
+                        eq(Boolean.class),
+                        eq(WebhookEventClaimRepository.STALE_CLAIM_SWEEP_LOCK_KEY)))
+                .thenReturn(false);
+
+        assertThat(repository.tryReclaimStaleProcessingClaims(300L)).isEmpty();
+    }
+
+    @Test
+    void tryReclaimStaleProcessingClaimsReclaimsWhenLockAcquired() {
+        when(jdbcTemplate.queryForObject(
+                        contains("pg_try_advisory_xact_lock"),
+                        eq(Boolean.class),
+                        eq(WebhookEventClaimRepository.STALE_CLAIM_SWEEP_LOCK_KEY)))
+                .thenReturn(true);
+        when(jdbcTemplate.query(
+                        contains("claimed_at < NOW()"),
+                        any(RowMapper.class),
+                        contains("Reclaimed stale"),
+                        eq(300)))
+                .thenReturn(List.of(9L));
+
+        assertThat(repository.tryReclaimStaleProcessingClaims(300L)).contains(List.of(9L));
     }
 }

@@ -1,10 +1,13 @@
 package com.farther.stager.claim;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Repository
 public class WebhookEventClaimRepository {
@@ -73,10 +76,36 @@ public class WebhookEventClaimRepository {
               AND status = 'PROCESSING'::ops.webhook_event_status
             """;
 
-    private final JdbcTemplate jdbcTemplate;
+    private static final String RECLAIM_STALE_PROCESSING = """
+            UPDATE ops.webhook_event
+            SET status = 'ACCEPTED'::ops.webhook_event_status,
+                owner = NULL,
+                claimed_at = NULL,
+                last_error = ?
+            WHERE status = 'PROCESSING'::ops.webhook_event_status
+              AND claimed_at IS NOT NULL
+              AND claimed_at < NOW() - make_interval(secs => ?)
+            RETURNING id
+            """;
 
-    public WebhookEventClaimRepository(JdbcTemplate jdbcTemplate) {
+    private static final String STALE_RECLAIM_ERROR =
+            "Reclaimed stale PROCESSING claim after lease expiry";
+
+    /**
+     * Transaction-scoped advisory lock key for the stale-claim sweeper (stable across replicas).
+     * Must be acquired with {@code pg_try_advisory_xact_lock} inside an open transaction.
+     */
+    static final long STALE_CLAIM_SWEEP_LOCK_KEY = 802_260_803_000_001L;
+
+    private static final String TRY_ADVISORY_XACT_LOCK = "SELECT pg_try_advisory_xact_lock(?)";
+
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
+
+    public WebhookEventClaimRepository(
+            JdbcTemplate jdbcTemplate, PlatformTransactionManager transactionManager) {
         this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public Optional<ClaimedWebhookEvent> claimNextAccepted(String owner) {
@@ -136,6 +165,41 @@ public class WebhookEventClaimRepository {
             throw new IllegalStateException(
                     "Failed to mark webhook_event id=" + id + " FAILED for owner=" + owner);
         }
+    }
+
+    /**
+     * Returns stale {@code PROCESSING} rows to {@code ACCEPTED} so they can be claimed again.
+     *
+     * <p>Does not bump {@code attempt_count} (lease expiry is not an unzip failure). Clears
+     * {@code owner}/{@code claimed_at} and records a reclaim reason in {@code last_error}.
+     *
+     * @param maxClaimAgeSeconds claims with {@code claimed_at} older than this are reclaimed
+     * @return ids that were reclaimed (empty if none)
+     */
+    public List<Long> reclaimStaleProcessingClaims(long maxClaimAgeSeconds) {
+        long leaseSeconds = Math.max(1L, maxClaimAgeSeconds);
+        return jdbcTemplate.query(
+                RECLAIM_STALE_PROCESSING,
+                (rs, rowNum) -> rs.getLong("id"),
+                STALE_RECLAIM_ERROR,
+                (int) Math.min(Integer.MAX_VALUE, leaseSeconds));
+    }
+
+    /**
+     * Acquires a transaction-scoped advisory lock, then reclaims stale claims in the same TX.
+     *
+     * <p>Returns empty when another replica already holds the lock (this tick is skipped). A
+     * present empty list means the lock was held and nothing was stale.
+     */
+    public Optional<List<Long>> tryReclaimStaleProcessingClaims(long maxClaimAgeSeconds) {
+        return transactionTemplate.execute(status -> {
+            Boolean acquired = jdbcTemplate.queryForObject(
+                    TRY_ADVISORY_XACT_LOCK, Boolean.class, STALE_CLAIM_SWEEP_LOCK_KEY);
+            if (!Boolean.TRUE.equals(acquired)) {
+                return Optional.empty();
+            }
+            return Optional.of(reclaimStaleProcessingClaims(maxClaimAgeSeconds));
+        });
     }
 
     private static String truncate(String message) {

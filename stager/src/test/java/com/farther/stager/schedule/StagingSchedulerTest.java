@@ -39,6 +39,8 @@ class StagingSchedulerTest {
             Path.of("/farther-feed/staging"),
             5000L,
             3,
+            300_000L,
+            300_000L,
             new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
     private final Retry retry = Retry.of(
             "dbRetry",
@@ -117,6 +119,23 @@ class StagingSchedulerTest {
 
         verify(claimRepository).markFailed(9L, "stager-1", "corrupt");
         verify(claimRepository, never()).releaseToAccepted(anyLong(), any(), any());
+        verify(completionService, never()).recordCoordinatesAndMarkProcessed(any(), any(), any());
+    }
+
+    @Test
+    void pollReleasesClaimWhenIncrementUnzipAttemptReturnsZero() throws Exception {
+        Path zip = Path.of("/farther-feed/landing/feed.zip");
+        ClaimedWebhookEvent claimed = new ClaimedWebhookEvent(9L, "evt-1", zip, "stager-1", 0);
+        when(claimRepository.claimNextAccepted("stager-1")).thenReturn(Optional.of(claimed));
+        when(zipUnpacker.unpack(eq(zip), any()))
+                .thenThrow(new java.io.IOException("boom", new IllegalStateException("root-cause")));
+        when(claimRepository.incrementUnzipAttempt(9L, "stager-1", "root-cause")).thenReturn(0);
+
+        scheduler.pollAndStage();
+
+        verify(claimRepository).incrementUnzipAttempt(9L, "stager-1", "root-cause");
+        verify(claimRepository).releaseToAccepted(9L, "stager-1", "root-cause");
+        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
         verify(completionService, never()).recordCoordinatesAndMarkProcessed(any(), any(), any());
     }
 

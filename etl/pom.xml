@@ -172,6 +172,8 @@
                     </outputFormats>
                     <threads>4</threads>
                     <timestampedReports>false</timestampedReports>
+                    <mutationThreshold>80</mutationThreshold>
+                    <coverageThreshold>80</coverageThreshold>
                 </configuration>
             </plugin>
         </plugins>

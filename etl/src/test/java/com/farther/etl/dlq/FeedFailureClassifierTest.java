@@ -3,8 +3,10 @@ package com.farther.etl.dlq;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.farther.etl.load.ConcurrentVersionException;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.nio.file.NoSuchFileException;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -44,6 +46,21 @@ class FeedFailureClassifierTest {
         assertThat(FeedFailureClassifier.isPoison(wrapped)).isTrue();
         assertThat(FeedFailureClassifier.errorCode(wrapped))
                 .isEqualTo(FeedErrorCode.CLOSED_WITH_HOLDINGS);
+    }
+
+    @Test
+    void rootUnwrapsExecutionAndUndeclaredThrowableWrappers() {
+        IllegalArgumentException cause = new IllegalArgumentException("client_id is required");
+        assertThat(FeedFailureClassifier.root(new ExecutionException(cause))).isSameAs(cause);
+        assertThat(FeedFailureClassifier.root(new UndeclaredThrowableException(cause))).isSameAs(cause);
+    }
+
+    @Test
+    void rootWalksMeaningfulCauseChain() {
+        IllegalArgumentException inner = new IllegalArgumentException("total_value mismatch");
+        Throwable wrapped = new RuntimeException(inner);
+        assertThat(FeedFailureClassifier.root(wrapped)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(FeedFailureClassifier.errorCode(wrapped)).isEqualTo(FeedErrorCode.TOTAL_VALUE);
     }
 
     @Test

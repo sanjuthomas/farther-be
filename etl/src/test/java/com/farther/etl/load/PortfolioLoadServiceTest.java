@@ -1,5 +1,6 @@
 package com.farther.etl.load;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -24,6 +25,7 @@ import com.farther.etl.kafka.FeedFileMessage;
 import com.farther.etl.versioning.CurrentHolding;
 import com.farther.etl.versioning.CurrentSecurity;
 import com.farther.etl.versioning.CurrentVersion;
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -164,6 +166,20 @@ class PortfolioLoadServiceTest {
                         eq(NOW));
         verify(securityRepository, never()).nextSecurityId();
         verify(accountRepository).closeCurrent("ACC-1", 4, NOW);
+        verify(accountRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq("CLT-10001"),
+                        eq(5),
+                        eq("INDIVIDUAL"),
+                        eq("Apex"),
+                        eq(LocalDate.of(2023, 3, 15)),
+                        eq("ACTIVE"),
+                        eq(new BigDecimal("1000.00")),
+                        eq(new BigDecimal("12500.00")),
+                        eq(LocalDate.of(2025, 3, 2)),
+                        eq(EVENT),
+                        eq(NOW));
         verify(holdingRepository).closeCurrent("ACC-1", 7L, 6, NOW);
         verify(holdingRepository)
                 .insert(
@@ -231,6 +247,75 @@ class PortfolioLoadServiceTest {
 
         verify(feedParser).parseFile(file);
         verify(clientRepository).insert(eq("CLT-10001"), eq(1), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void loadFeedFileRejectsMissingStagingFile(@TempDir Path dir) throws Exception {
+        FeedFileMessage message = new FeedFileMessage();
+        message.setAbsolutePath(dir.resolve("missing.json").toString());
+
+        assertThatThrownBy(() -> service.loadFeedFile(message))
+                .isInstanceOf(PoisonFeedException.class)
+                .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
+                .isEqualTo(FeedErrorCode.STAGING_FILE_MISSING);
+        verify(feedParser, never()).parseFile(any());
+    }
+
+    @Test
+    void loadFeedFileRejectsClientIdMismatch(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("CLT-10001.json");
+        Files.writeString(file, "{}");
+        FeedFileMessage message = new FeedFileMessage();
+        message.setClientId("CLT-OTHER");
+        message.setAbsolutePath(file.toString());
+        when(feedParser.parseFile(file)).thenReturn(samplePortfolio());
+
+        assertThatThrownBy(() -> service.loadFeedFile(message))
+                .isInstanceOf(PoisonFeedException.class)
+                .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
+                .isEqualTo(FeedErrorCode.CLIENT_ID_MISMATCH);
+        verify(clientRepository, never()).insert(anyString(), anyInt(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void loadFeedFileSkipsClientIdCheckWhenBlank(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("CLT-10001.json");
+        Files.writeString(file, "{}");
+        FeedFileMessage message = new FeedFileMessage();
+        message.setClientId("   ");
+        message.setAbsolutePath(file.toString());
+        when(feedParser.parseFile(file)).thenReturn(samplePortfolio());
+
+        service.loadFeedFile(message);
+
+        verify(clientRepository).insert(eq("CLT-10001"), eq(1), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void upsertSecuritySetsSecurityIdOnEntity() throws Exception {
+        Security security = new Security();
+        security.setTicker("AAPL");
+        security.setCusip("037833100");
+        security.setDescription("Apple Inc");
+        security.setAssetClass("US_EQUITY");
+
+        Method upsertSecurity =
+                PortfolioLoadService.class.getDeclaredMethod("upsertSecurity", Security.class, Instant.class, Instant.class);
+        upsertSecurity.setAccessible(true);
+        long securityId = (long) upsertSecurity.invoke(service, security, EVENT, NOW);
+
+        assertThat(securityId).isEqualTo(42L);
+        assertThat(security.getSecurityId()).isEqualTo(42L);
+        verify(securityRepository)
+                .insert(
+                        eq(42L),
+                        eq(1),
+                        eq("AAPL"),
+                        eq("037833100"),
+                        eq("Apple Inc"),
+                        eq("US_EQUITY"),
+                        eq(EVENT),
+                        eq(NOW));
     }
 
     @Test

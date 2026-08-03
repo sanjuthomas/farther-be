@@ -114,7 +114,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 
 - **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [postgres/README.md](postgres/README.md).
 - **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Tables: `ops.webhook_event`, `ops.feed_file`, `ops.feed_dlq` (ETL poison / exhausted-unknown dead letters).
-- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one scheduler tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace.
+- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), JVM `synchronized` so only one poll tick runs at a time per process, unzips to `/farther-feed/staging/{zip-file-name}/` (replaces prior extract dir), inserts `ops.feed_file` coordinates (unique on `zip_file_name` + `file_name`, `ON CONFLICT DO NOTHING`) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED` (ops console; vendor must send a new file). All DB units of work use Resilience4j retry (backoff + jitter); completion exhaustion releases back to `ACCEPTED` without burning unzip attempts so the next claim can re-unzip/replace. A **stale-claim sweeper** (every 5 min, scheduling pool size 2) returns `PROCESSING` rows with `claimed_at` older than 5 min to `ACCEPTED` (no `attempt_count` bump) so crash/hung claims cannot stick forever.
 - **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
 - **Kafka JDBC Source:** connector `feed-file-connector` polls new `ops.feed_file` rows (`incrementing` on `id`) → topic `portfolio` with key `client_id`. Topic has **4 partitions** (`kafka-init`). Config in `kafka/connectors/feed-file.json`.
 - **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ cash + holdings (±0.02), then in **one transaction** upserts advisor → client → securities (by CUSIP) → accounts → holdings. Per account, feed holdings are a **full snapshot**: after upserting present positions, any current holding whose security is **absent** from the feed is closed (`out = now`) with no replacement row. **Poison** failures (bad JSON, missing fields, type mismatch, total_value, unknown status, `CLOSED`+holdings, …) insert `ops.feed_dlq` then ack — never skip without DLQ. Transient DB/version conflicts retry. Unknown errors retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` (default 3) then DLQ. Portfolio datasource is **`farther`**; DLQ datasource is **`farther_ops`**. Staging mount is read-only.
@@ -155,19 +155,22 @@ farther-be/
   - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
   - `portfolio-ui` (Vitest / v8) — includes server and client/UI code
 - New apps should ship with the same **≥ 80%** gate before merge.
-- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce the coverage gate on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
+- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce the line-coverage gate on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
   - Java: `mvn -B verify` (JaCoCo check in `verify`)
   - Harness: `pytest` (`--cov-fail-under=80`)
   - Ops console / portfolio-ui: `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
-- **Mutation testing (Pitest)** is configured on the three Java apps (`pitest-maven` + `pitest-junit5-plugin`). Not a CI gate yet — run manually:
+- **Mutation testing (Pitest)** for `ingest-api`, `stager`, and `etl`: mutation score **≥ 80%**.
+  - Configured via `pitest-maven` + `pitest-junit5-plugin` in each module’s `pom.xml`.
+  - **Before commit or push** of changes under those modules, run Pitest for every touched Java app and ensure the mutation gate passes (do not commit/push on a failing score):
 
 ```bash
-cd ingest-api && mvn org.pitest:pitest-maven:mutationCoverage
-cd stager && mvn org.pitest:pitest-maven:mutationCoverage
-cd etl && mvn org.pitest:pitest-maven:mutationCoverage
+cd ingest-api && mvn -q org.pitest:pitest-maven:mutationCoverage
+cd stager && mvn -q org.pitest:pitest-maven:mutationCoverage
+cd etl && mvn -q org.pitest:pitest-maven:mutationCoverage
 ```
 
-HTML reports land in each module’s `target/pit-reports/`.
+  - HTML reports: each module’s `target/pit-reports/`.
+  - Still optional in GitHub Actions CI; the pre-commit/push agent check is mandatory for Java module changes.
 
 ## Out of scope (later)
 

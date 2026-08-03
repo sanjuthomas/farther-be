@@ -82,6 +82,54 @@ class FeedParserTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void rejectsNullAccountsList() {
+        assertThatThrownBy(() -> parser.parseJson("""
+                {"client_id":"CLT-1","advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":null}
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("accounts must be non-empty");
+    }
+
+    @Test
+    void hydratesNullHoldingsWithoutError() {
+        ClientPortfolio portfolio = parser.parseJson("""
+                {
+                  "client_id": "CLT-1",
+                  "advisor_id": "ADV-1",
+                  "last_updated": "2025-03-02T14:30:00Z",
+                  "accounts": [
+                    {
+                      "account_id": "ACC-1",
+                      "account_type": "INDIVIDUAL",
+                      "custodian": "Apex",
+                      "opened_date": "2023-03-15",
+                      "status": "ACTIVE",
+                      "cash_balance": 100.00,
+                      "total_value": 100.00,
+                      "holdings": null
+                    }
+                  ]
+                }
+                """);
+
+        assertThat(portfolio.getAccounts().getFirst().getHoldings()).isNull();
+    }
+
+    @Test
+    void validationErrorsIncludeFilePath(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("bad.json");
+        Files.writeString(
+                file,
+                """
+                {"advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[{"account_id":"A"}]}
+                """);
+
+        assertThatThrownBy(() -> parser.parseFile(file))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("client_id is required in " + file);
+    }
+
     private static String sampleJson() {
         return """
                 {

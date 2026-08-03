@@ -11,7 +11,8 @@ spring:
   task:
     scheduling:
       pool:
-        size: 1
+        # Poller + stale-claim sweeper must not share a single thread (hung unzip would block reclaim).
+        size: 2
 
 stager:
   # Prefer explicit STAGER_INSTANCE_ID; otherwise Docker hostname (unique per replica).
@@ -19,6 +20,9 @@ stager:
   staging-dir: ${STAGER_STAGING_DIR:/farther-feed/staging}
   fixed-delay-ms: ${STAGER_FIXED_DELAY_MS:2500}
   max-unzip-attempts: ${STAGER_MAX_UNZIP_ATTEMPTS:3}
+  # PROCESSING claims older than this are returned to ACCEPTED (no attempt_count bump).
+  claim-lease-ms: ${STAGER_CLAIM_LEASE_MS:300000}
+  stale-claim-sweep-ms: ${STAGER_STALE_CLAIM_SWEEP_MS:300000}
   db-retry:
     max-attempts: ${STAGER_DB_RETRY_MAX_ATTEMPTS:3}
     initial-interval-ms: ${STAGER_DB_RETRY_INITIAL_MS:200}

@@ -46,6 +46,9 @@ CREATE INDEX webhook_event_processed_at_idx ON ops.webhook_event (processed_at D
 CREATE INDEX webhook_event_failed_at_idx
     ON ops.webhook_event (failed_at DESC)
     WHERE status = 'FAILED';
+CREATE INDEX webhook_event_processing_claimed_at_idx
+    ON ops.webhook_event (claimed_at ASC)
+    WHERE status = 'PROCESSING';
 
 COMMENT ON TABLE ops.webhook_event IS
   'Webhook receipts persisted only after checksum verification succeeds, before 202 is returned.';
@@ -56,13 +59,13 @@ COMMENT ON COLUMN ops.webhook_event.status IS
 COMMENT ON COLUMN ops.webhook_event.owner IS
   'Stager/scheduler instance id that claimed the row for PROCESSING.';
 COMMENT ON COLUMN ops.webhook_event.claimed_at IS
-  'When the stager claimed this row (status moved to PROCESSING).';
+  'When the stager claimed this row (status moved to PROCESSING). Sweeper returns rows to ACCEPTED when claimed_at is older than the claim lease.';
 COMMENT ON COLUMN ops.webhook_event.processed_at IS
   'When the stager finished unzip + feed_file inserts (status moved to PROCESSED).';
 COMMENT ON COLUMN ops.webhook_event.attempt_count IS
   'Count of unzip/validation failures for this webhook_event. DB/transient failures do not increment.';
 COMMENT ON COLUMN ops.webhook_event.last_error IS
-  'Most recent staging error message (unzip or release-after-DB-failure context).';
+  'Most recent staging error message (unzip, release-after-DB-failure, or stale-claim reclaim).';
 COMMENT ON COLUMN ops.webhook_event.failed_at IS
   'When status moved to FAILED (terminal).';
 COMMENT ON COLUMN ops.webhook_event.recorded_at IS

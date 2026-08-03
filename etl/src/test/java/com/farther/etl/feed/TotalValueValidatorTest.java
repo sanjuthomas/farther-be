@@ -47,6 +47,22 @@ class TotalValueValidatorTest {
     }
 
     @Test
+    void acceptsDifferenceExactlyAtTolerance() {
+        Account account = account("100.00", "150.02", holding("50.00"));
+
+        assertThatCode(() -> validator.validate(account)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsDifferenceJustBeyondTolerance() {
+        Account account = account("100.00", "150.03", holding("50.00"));
+
+        assertThatThrownBy(() -> validator.validate(account))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("total_value mismatch");
+    }
+
+    @Test
     void treatsNullHoldingsAsEmpty() {
         Account account = new Account();
         account.setAccountId("ACC-1");

@@ -9,6 +9,10 @@ public record StagerProperties(
         Path stagingDir,
         long fixedDelayMs,
         int maxUnzipAttempts,
+        /** Max age of a PROCESSING claim before the sweeper returns it to ACCEPTED. */
+        long claimLeaseMs,
+        /** How often the stale-claim sweeper runs. */
+        long staleClaimSweepMs,
         DbRetry dbRetry
 ) {
     public record DbRetry(
@@ -17,5 +21,9 @@ public record StagerProperties(
             double multiplier,
             double randomizationFactor
     ) {
+    }
+
+    public long claimLeaseSeconds() {
+        return Math.max(1L, claimLeaseMs / 1000L);
     }
 }

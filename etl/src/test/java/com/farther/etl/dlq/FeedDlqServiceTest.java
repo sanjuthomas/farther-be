@@ -124,6 +124,30 @@ class FeedDlqServiceTest {
     }
 
     @Test
+    void recordKeepsDetailAtExactTruncateBoundary() {
+        String exact = "x".repeat(4000);
+        service.record(null, null, FeedErrorCode.UNKNOWN, exact, "t", 0, 1L, 1);
+
+        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
+        verify(repository)
+                .insert(
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        eq(FeedErrorCode.UNKNOWN),
+                        detail.capture(),
+                        eq("t"),
+                        eq(0),
+                        eq(1L),
+                        eq(1));
+        assertThat(detail.getValue()).isSameAs(exact);
+    }
+
+    @Test
     void recordPoisonReadsClientPayload(@TempDir Path tempDir) throws Exception {
         Path payloadFile = tempDir.resolve("CLT-1.json");
         Files.writeString(payloadFile, "{\"bad\":true}");
