@@ -224,11 +224,13 @@ def test_golden_cases_include_expected_ids() -> None:
         "unsupported_checksum_algorithm",
         "blank_event_id",
         "duplicate_absolute_path",
+        "duplicate_event_id_idempotent",
         "poison_pill_zip",
         "stager_e2e",
         "pipeline_e2e",
         "multi_client_pipeline",
         "entity_version_bump",
+        "duplicate_payload_checksum_skip",
         "holding_snapshot",
         "holding_alternating",
         "client_profile_change",
@@ -516,6 +518,121 @@ async def test_entity_version_bump_passes(tmp_path: Path, monkeypatch) -> None:
     assert done["payload"]["summary"]["passed"] == 1
     assert any(
         event["type"] == "log" and "Entity version bump ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_duplicate_payload_checksum_skip_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta
+
+    from app.evals.ops_probe import (
+        FeedFileProcessedSnapshot,
+        FeedPayloadAppliedRow,
+        StagerSnapshot,
+    )
+    from app.evals.portfolio_probe import EntityVersion, PortfolioVersionSnapshot
+
+    event_ids = {"n": 0}
+    outbox_ids = {"n": 0}
+
+    def _next_event_id() -> str:
+        event_ids["n"] += 1
+        return f"evt-dedupe-{event_ids['n']}"
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        side_effect=lambda request: httpx.Response(
+            202,
+            json={"event_id": _next_event_id(), "status": "accepted", "message": None},
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_feed_processed(*_args, **kwargs) -> FeedFileProcessedSnapshot:
+        outbox_ids["n"] += 1
+        return FeedFileProcessedSnapshot(
+            feed_file_id=outbox_ids["n"],
+            event_id=str(kwargs.get("event_id") or f"evt-{outbox_ids['n']}"),
+            client_id=str(kwargs.get("client_id") or "CLT"),
+            processed_at=recorded + timedelta(seconds=2.0),
+            attempt_count=0,
+        )
+
+    async def first_versions(*_args, **kwargs) -> PortfolioVersionSnapshot:
+        account_ids = list(kwargs.get("account_ids") or ["ACC"])
+        cusips = list(kwargs.get("cusips") or ["CUSIP"])
+        holding_n = int(kwargs.get("expected_holdings") or 1)
+        identity = EntityVersion(1, 0)
+        return PortfolioVersionSnapshot(
+            advisor=identity,
+            client=identity,
+            accounts=tuple(identity for _ in account_ids),
+            securities=tuple(identity for _ in cusips),
+            holdings=tuple(identity for _ in range(holding_n)),
+        )
+
+    async def stable_snapshot(*_args, **kwargs) -> PortfolioVersionSnapshot:
+        account_ids = list(kwargs.get("account_ids") or ["ACC"])
+        cusips = list(kwargs.get("cusips") or ["CUSIP"])
+        # Snapshot builder uses holding_offsets=[0,1] → 2 securities + cash → 3 holdings.
+        holding_n = max(1, len(account_ids) * 3)
+        identity = EntityVersion(1, 0)
+        return PortfolioVersionSnapshot(
+            advisor=identity,
+            client=identity,
+            accounts=tuple(identity for _ in account_ids),
+            securities=tuple(identity for _ in cusips),
+            holdings=tuple(identity for _ in range(holding_n)),
+        )
+
+    applied_calls = {"n": 0}
+
+    async def payload_applied(*_args, **_kwargs) -> FeedPayloadAppliedRow:
+        applied_calls["n"] += 1
+        return FeedPayloadAppliedRow(
+            checksum="abc",
+            checksum_algorithm="SHA-256",
+            feed_file_id=1,
+            client_id="CLT",
+        )
+
+    async def no_dlq(*_args, **_kwargs) -> int:
+        return 0
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_file_processed", immediate_feed_processed)
+    monkeypatch.setattr("app.evals.cases.wait_for_portfolio_versions", first_versions)
+    monkeypatch.setattr("app.evals.cases.fetch_portfolio_version_snapshot", stable_snapshot)
+    monkeypatch.setattr("app.evals.cases.fetch_payload_applied", payload_applied)
+    monkeypatch.setattr("app.evals.cases.count_feed_dlq_for_client", no_dlq)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "duplicate_payload_checksum_skip"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert applied_calls["n"] >= 2
+    assert any(
+        event["type"] == "log"
+        and "Duplicate payload checksum skip ok:" in event["payload"]["message"]
         for event in events
     )
 

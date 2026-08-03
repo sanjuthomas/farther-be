@@ -11,6 +11,8 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 
 - [x] `pipeline_e2e` / `multi_client_pipeline` — happy-path load
 - [x] `entity_version_bump` — reload bumps account+holding versions; unchanged advisor/client/security stay v1
+- [x] `duplicate_payload_checksum_skip` — identical client JSON SHA-256 twice; second outbox processed, no DLQ, no portfolio re-apply
+- [x] `duplicate_event_id_idempotent` — re-POST same event_id + path → 202 accepted
 - [x] `holding_snapshot` — update, add, partial sell, full sell, re-add
 - [x] `holding_alternating` — AB → A → B → AB (swap + dual re-open)
 - [x] `client_profile_change` — last name + email change on same `client_id`
@@ -21,7 +23,7 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `view_as_of_date_isolation` — day1 AB / day2 A stay isolated in the view
 - [x] `view_multi_account_grouping` — two accounts, counts + cash per account
 - [x] `view_after_sell_and_readd` — AB→A→B→AB reflected per `as_of_date`
-- [x] `view_empty_holdings_day` — sell-all day has 0 view rows; prior day intact
+- [x] `view_empty_holdings_day` — sell-all of securities → cash-only view rows that day; prior day intact
 - [x] `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep AB; CLOSED clears
 - [x] `account_status_aliases` — Under Review / Account Updated / Restricted / … → canonical enum
 - [x] `total_value_rejected` — bad total_value → `ops.feed_dlq` (`TOTAL_VALUE`); no current portfolio rows
@@ -32,7 +34,7 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `missing_field_dlq` — missing `total_value` → `MISSING_FIELD`
 - [x] `type_mismatch_dlq` — non-numeric quantity → `TYPE_MISMATCH`
 - [x] `client_id_mismatch_dlq` — zip entry vs JSON `client_id` → `CLIENT_ID_MISMATCH`
-- [x] `account_balances_update` — new cash/total/as_of; current matches; prior version closed
+- [x] `account_balances_update` — new cash/total/`as_of_date`; current day matches; prior-day row remains
 - [x] `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
 - [x] `holding_cross_account_isolation` — sell CUSIP X from ACC-0 only; ACC-1 stays current
 - [x] `partial_account_feed_dlq` — day1 ACC-0+ACC-1; day2 ACC-0 only → `PARTIAL_ACCOUNT_FEED`; seeded rows unchanged
@@ -49,6 +51,7 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] Poison → DLQ + mark processed (malformed JSON, missing fields, type mismatch, total_value, unknown status, CLOSED+holdings, …)
 - [x] Transient (`ConcurrentVersionException` / DB) → release claim / retry, never silent skip
 - [x] Unknown → configurable retries (`ETL_UNKNOWN_RETRY_MAX_ATTEMPTS`, default 3) then DLQ + mark processed
+- [x] Across-poll transient budget → `TRANSIENT_EXHAUSTED` DLQ; ops **Requeue outbox**
 - [x] `total_value_rejected` harness eval (covers former `total_value_rejected_dlq`)
 - [x] `closed_with_holdings_dlq` harness eval
 - [x] `unknown_account_status_dlq` harness eval
@@ -57,14 +60,14 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] `MISSING_FIELD` / `TYPE_MISMATCH` / `CLIENT_ID_MISMATCH` harness evals
 - [x] `partial_account_feed_dlq` — omit open account → `PARTIAL_ACCOUNT_FEED`
 - [x] Ops-console DLQ page — repair → select REPAIRED → resubmit (zip+webhook) → monitor PROCESSED / ERRORED(related)
-- [ ] DLQ resubmit / replay after repair
+- [x] Ops-console **Requeue outbox** for `TRANSIENT_EXHAUSTED` (`POST /api/dlq/:dlqId/requeue`)
 
 ---
 
 ## Lower / later (policy or harness hardness)
 
-- [ ] Out-of-order / late `last_updated` — no event-time ordering yet
-- [ ] Concurrent double-load of same client — prefer unit-level `ConcurrentVersionException`; full harness race is optional
+- [x] Out-of-order / late `last_updated` — **accepted**: one ordered opening-balance feed per client per day; no client event-time guard (see assumptions.md)
+- [x] Concurrent double-load of same client — **accepted**: one file per client; no per-`client_id` ETL lock (assumptions.md); unit-level unique/version conflicts remain
 
 Open-account coverage is **all-or-nothing** (see AGENTS.md): omitting a current non-`CLOSED` account rejects the whole feed (`PARTIAL_ACCOUNT_FEED`). Pinned by `partial_account_feed_dlq`.
 
@@ -72,4 +75,5 @@ Open-account coverage is **all-or-nothing** (see AGENTS.md): omitting a current 
 
 ## Suggested next batch
 
-1. DLQ ops-console surface
+1. Harness eval for ops requeue of `TRANSIENT_EXHAUSTED` (optional; unit-covered today)
+2. Treat `STAGING_FILE_MISSING` as transient before terminal DLQ (P2)

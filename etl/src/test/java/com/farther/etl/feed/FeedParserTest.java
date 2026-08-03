@@ -6,11 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.farther.etl.entity.Account;
 import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
-import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
 
 class FeedParserTest {
 
@@ -18,12 +19,12 @@ class FeedParserTest {
 
     @BeforeEach
     void setUp() {
-        parser = new FeedParser();
+        parser = new FeedParser(JsonMapper.builder().build());
     }
 
     @Test
-    void parseJsonMapsAllFiveEntities() {
-        ClientPortfolio portfolio = parser.parseJson(sampleJson());
+    void parseBytesMapsAllFiveEntities() throws Exception {
+        ClientPortfolio portfolio = parse(sampleJson());
 
         assertThat(portfolio.getClient().getClientId()).isEqualTo("CLT-10001");
         assertThat(portfolio.getClient().getFirstName()).isEqualTo("Client0");
@@ -50,21 +51,25 @@ class FeedParserTest {
     }
 
     @Test
-    void parseFileReadsFromDisk(@TempDir Path dir) throws Exception {
-        Path file = dir.resolve("CLT-10001.json");
-        Files.writeString(file, sampleJson());
+    void parseBytesUsesPathInValidationErrors(@TempDir Path dir) {
+        Path file = dir.resolve("bad.json");
 
-        ClientPortfolio portfolio = parser.parseFile(file);
-
-        assertThat(portfolio.getClient().getClientId()).isEqualTo("CLT-10001");
-        assertThat(portfolio.getAccounts()).hasSize(1);
+        assertThatThrownBy(
+                        () ->
+                                parse(
+                                        """
+                {"advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[{"account_id":"A"}]}
+                """,
+                                        file))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("client_id is required in " + file);
     }
 
     @Test
     void rejectsMissingClientId() {
         assertThatThrownBy(
                         () ->
-                                parser.parseJson(
+                                parse(
                                         """
                 {"advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[{"account_id":"A"}]}
                 """))
@@ -76,7 +81,7 @@ class FeedParserTest {
     void rejectsEmptyAccounts() {
         assertThatThrownBy(
                         () ->
-                                parser.parseJson(
+                                parse(
                                         """
                 {"client_id":"CLT-1","advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[]}
                 """))
@@ -88,7 +93,7 @@ class FeedParserTest {
     void rejectsMissingAdvisorAndLastUpdated() {
         assertThatThrownBy(
                         () ->
-                                parser.parseJson(
+                                parse(
                                         """
                 {"client_id":"CLT-1","accounts":[{"account_id":"A"}]}
                 """))
@@ -99,7 +104,7 @@ class FeedParserTest {
     void rejectsNullAccountsList() {
         assertThatThrownBy(
                         () ->
-                                parser.parseJson(
+                                parse(
                                         """
                 {"client_id":"CLT-1","advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":null}
                 """))
@@ -108,9 +113,9 @@ class FeedParserTest {
     }
 
     @Test
-    void hydratesNullHoldingsWithoutError() {
+    void hydratesNullHoldingsWithoutError() throws Exception {
         ClientPortfolio portfolio =
-                parser.parseJson(
+                parse(
                         """
                 {
                   "client_id": "CLT-1",
@@ -133,18 +138,12 @@ class FeedParserTest {
         assertThat(portfolio.getAccounts().getFirst().getHoldings()).isNull();
     }
 
-    @Test
-    void validationErrorsIncludeFilePath(@TempDir Path dir) throws Exception {
-        Path file = dir.resolve("bad.json");
-        Files.writeString(
-                file,
-                """
-                {"advisor_id":"ADV-1","last_updated":"2025-03-02T14:30:00Z","accounts":[{"account_id":"A"}]}
-                """);
+    private ClientPortfolio parse(String json) throws Exception {
+        return parse(json, null);
+    }
 
-        assertThatThrownBy(() -> parser.parseFile(file))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("client_id is required in " + file);
+    private ClientPortfolio parse(String json, Path path) throws Exception {
+        return parser.parseBytes(json.getBytes(StandardCharsets.UTF_8), path);
     }
 
     private static String sampleJson() {

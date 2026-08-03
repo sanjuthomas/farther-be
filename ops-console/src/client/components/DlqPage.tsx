@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DlqDetailSnapshot, DlqEntry, DlqListSnapshot, DlqStatus } from "../../shared/types";
-import { fetchDlqDetail, fetchDlqList, resubmitDlqs, saveDlqPayload } from "../api";
+import { fetchDlqDetail, fetchDlqList, requeueDlqOutbox, resubmitDlqs, saveDlqPayload } from "../api";
 import type { PublicConfig, Tokens } from "../auth";
 import { ensureFreshTokens } from "../auth";
 import { shortPath } from "../format";
@@ -407,6 +407,7 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [requeuing, setRequeuing] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -452,6 +453,33 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
 
   const entry: DlqEntry | undefined = detail?.entry;
 
+  const canRequeue =
+    !!entry &&
+    entry.errorCode === "TRANSIENT_EXHAUSTED" &&
+    (entry.status === "NEW" || entry.status === "ERRORED");
+
+  const onRequeue = async () => {
+    setRequeuing(true);
+    setSavedMsg(null);
+    try {
+      let active = tokens;
+      if (!config.authDisabled) {
+        active = await ensureFreshTokens(config);
+      }
+      const data = await requeueDlqOutbox(active, config.authDisabled, dlqId);
+      setDetail({ entry: data.entry, versions: data.versions });
+      setDraft(prettyPayload(data.entry.payload));
+      setSavedMsg(
+        `Requeued feed_file id=${data.feedFileId}; DLQ marked ${data.entry.status}. ETL will claim again.`,
+      );
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRequeuing(false);
+    }
+  };
+
   return (
     <section className="panel dlq-page">
       <div className="dlq-page-head">
@@ -473,10 +501,24 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
           )}
         </div>
         <div className="actions">
-          <button type="button" className="ghost" onClick={() => void load()} disabled={saving}>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => void load()}
+            disabled={saving || requeuing}
+          >
             Reload
           </button>
-          <button type="button" onClick={() => void onSave()} disabled={saving || !entry}>
+          {canRequeue && (
+            <button type="button" onClick={() => void onRequeue()} disabled={requeuing || saving}>
+              {requeuing ? "Requeuing…" : "Requeue outbox"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void onSave()}
+            disabled={saving || requeuing || !entry || entry.errorCode === "TRANSIENT_EXHAUSTED"}
+          >
             {saving ? "Saving…" : "Save repaired"}
           </button>
         </div>
@@ -488,6 +530,15 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
       {entry && (
         <>
           <p className="hint detail-block">{entry.detail}</p>
+          {entry.errorCode === "TRANSIENT_EXHAUSTED" &&
+            (entry.status === "NEW" || entry.status === "ERRORED") && (
+              <p className="hint">
+                Transient ETL failures exhausted the attempt budget. Use{" "}
+                <strong>Requeue outbox</strong> to clear{" "}
+                <span className="mono">processed_at</span> / attempt_count so ETL can claim the same
+                staging file again (no new zip).
+              </p>
+            )}
 
           <div className="dlq-meta-grid">
             <div>

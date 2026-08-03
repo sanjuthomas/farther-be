@@ -27,6 +27,8 @@ Body includes `event_id`, `feed.absolute_path`, `feed.checksum`, `feed.checksum_
 | Checksum mismatch | `422` | rejected; no DB write |
 | Missing / unreadable file | `400` | rejected |
 | Duplicate `absolute_path` | `400` | already registered |
+| Duplicate `event_id` (same path) | `202` | idempotent accept (at-least-once retry) |
+| Duplicate `event_id` (different path) | `400` | rejected |
 | Unsupported algorithm | `400` | lists accepted values |
 
 Landing dir: `INGEST_LANDING_DIR` (default `/farther-feed/landing`). Max zip size: `INGEST_MAX_ZIP_BYTES` (default `10485760` / 10 MiB). Compose mounts landing **read-only**.

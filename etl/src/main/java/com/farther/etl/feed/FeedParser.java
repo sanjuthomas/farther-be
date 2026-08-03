@@ -6,12 +6,10 @@ import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
 import com.farther.etl.entity.Security;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.PropertyNamingStrategies;
-import tools.jackson.databind.json.JsonMapper;
 
 @Component
 public class FeedParser {
@@ -26,26 +24,9 @@ public class FeedParser {
                         .build();
     }
 
-    /** Test / standalone helper with Jackson defaults + snake_case. */
-    public FeedParser() {
-        this.mapper =
-                JsonMapper.builder()
-                        .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
-                        .build();
-    }
-
-    public ClientPortfolio parseFile(Path path) throws IOException {
-        return parseBytes(Files.readAllBytes(path), path);
-    }
-
     public ClientPortfolio parseBytes(byte[] bytes, Path path) throws IOException {
         ClientPortfolio portfolio = mapper.readValue(bytes, ClientPortfolio.class);
         return finalize(portfolio, path);
-    }
-
-    public ClientPortfolio parseJson(String json) {
-        ClientPortfolio portfolio = mapper.readValue(json, ClientPortfolio.class);
-        return finalize(portfolio, null);
     }
 
     private static ClientPortfolio finalize(ClientPortfolio portfolio, Path path) {

@@ -3,10 +3,12 @@ package com.farther.ingest.webhook;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import com.farther.ingest.ops.WebhookEventRepository;
 import io.github.resilience4j.core.IntervalFunction;
@@ -18,6 +20,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Optional;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -162,9 +165,7 @@ class FeedWebhookServiceTest {
                                                 tempDir.resolve("missing.zip").toString(),
                                                 "abc",
                                                 "SHA-256")))
-                .isInstanceOf(FeedFileNotFoundException.class)
-                .extracting(ex -> ((FeedFileNotFoundException) ex).status())
-                .isEqualTo("rejected");
+                .isInstanceOf(FeedFileNotFoundException.class);
 
         verifyNoInteractions(webhookEventRepository);
     }
@@ -247,7 +248,7 @@ class FeedWebhookServiceTest {
     }
 
     @Test
-    void acceptRethrowsUnrelatedDataIntegrityViolations() throws Exception {
+    void acceptReturnsAcceptedWhenEventIdAlreadyRegisteredForSamePath() throws Exception {
         Path zip = tempDir.resolve("client-portfolio-20260801T174006Z.zip");
         Files.writeString(zip, "portfolio-bytes");
         String checksum = sha256(Files.readAllBytes(zip));
@@ -257,7 +258,57 @@ class FeedWebhookServiceTest {
                                 "duplicate",
                                 new RuntimeException(
                                         "ERROR: duplicate key value violates unique constraint "
-                                                + "\"webhook_event_event_id_uq\"")))
+                                                + "\"webhook_event_event_id_uq\" "
+                                                + "Detail: Key (event_id)=(evt-1) already exists.")))
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+        when(webhookEventRepository.findAbsolutePathByEventId(eq("evt-1")))
+                .thenReturn(Optional.of(zip.toString()));
+
+        FeedArrivedResponse response = service.accept(request);
+
+        assertThat(response.status()).isEqualTo("accepted");
+        assertThat(response.eventId()).isEqualTo("evt-1");
+        verify(webhookEventRepository, times(1)).saveAccepted(request);
+        verify(webhookEventRepository).findAbsolutePathByEventId("evt-1");
+    }
+
+    @Test
+    void acceptRejectsWhenEventIdAlreadyRegisteredForDifferentPath() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174007Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(
+                        new DataIntegrityViolationException(
+                                "duplicate",
+                                new RuntimeException(
+                                        "ERROR: duplicate key value violates unique constraint "
+                                                + "\"webhook_event_event_id_uq\" "
+                                                + "Detail: Key (event_id)=(evt-1) already exists.")))
+                .when(webhookEventRepository)
+                .saveAccepted(request);
+        when(webhookEventRepository.findAbsolutePathByEventId(eq("evt-1")))
+                .thenReturn(Optional.of("/other/landing/other.zip"));
+
+        assertThatThrownBy(() -> service.accept(request))
+                .isInstanceOf(DuplicateEventIdException.class)
+                .hasMessageContaining("different absolute_path");
+        verify(webhookEventRepository, times(1)).saveAccepted(request);
+    }
+
+    @Test
+    void acceptRethrowsUnrelatedDataIntegrityViolations() throws Exception {
+        Path zip = tempDir.resolve("client-portfolio-20260801T174008Z.zip");
+        Files.writeString(zip, "portfolio-bytes");
+        String checksum = sha256(Files.readAllBytes(zip));
+        FeedArrivedRequest request = request(zip.toString(), checksum, "SHA-256");
+        Mockito.doThrow(
+                        new DataIntegrityViolationException(
+                                "duplicate",
+                                new RuntimeException(
+                                        "ERROR: duplicate key value violates unique constraint "
+                                                + "\"some_other_uq\"")))
                 .when(webhookEventRepository)
                 .saveAccepted(request);
 

@@ -1,9 +1,7 @@
 package com.farther.etl.outbox;
 
-import java.sql.Timestamp;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -29,7 +27,7 @@ public class FeedFileOutboxRepository {
             ) AS candidate
             WHERE target.id = candidate.id
             RETURNING target.id, target.webhook_event_id, target.event_id, target.zip_file_name,
-                      target.file_name, target.client_id, target.absolute_path, target.recorded_at
+                      target.file_name, target.client_id, target.absolute_path
             """;
 
     private static final String MARK_PROCESSED =
@@ -37,7 +35,8 @@ public class FeedFileOutboxRepository {
             UPDATE ops.feed_file
             SET processed_at = NOW(),
                 process_owner = NULL,
-                process_claimed_at = NULL
+                process_claimed_at = NULL,
+                last_error = NULL
             WHERE id = ?
               AND process_owner = ?
               AND processed_at IS NULL
@@ -60,6 +59,17 @@ public class FeedFileOutboxRepository {
             WHERE id = ?
               AND process_owner = ?
               AND processed_at IS NULL
+            """;
+
+    private static final String INCREMENT_ATTEMPT =
+            """
+            UPDATE ops.feed_file
+            SET attempt_count = attempt_count + 1,
+                last_error = ?
+            WHERE id = ?
+              AND process_owner = ?
+              AND processed_at IS NULL
+            RETURNING attempt_count
             """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -85,8 +95,7 @@ public class FeedFileOutboxRepository {
                                 rs.getString("zip_file_name"),
                                 rs.getString("file_name"),
                                 rs.getString("client_id"),
-                                rs.getString("absolute_path"),
-                                toOffsetDateTime(rs.getTimestamp("recorded_at"))),
+                                rs.getString("absolute_path")),
                 owner,
                 lease,
                 batch);
@@ -112,10 +121,31 @@ public class FeedFileOutboxRepository {
         return jdbcTemplate.update(HEARTBEAT, id, owner) == 1;
     }
 
-    private static OffsetDateTime toOffsetDateTime(Timestamp timestamp) {
-        if (timestamp == null) {
+    /**
+     * Bumps {@code attempt_count} while the row is still claimed. Returns the new count, or empty
+     * when the claim was lost.
+     */
+    public java.util.OptionalInt incrementAttempt(long id, String owner, String lastError) {
+        try {
+            Integer count =
+                    jdbcTemplate.queryForObject(
+                            INCREMENT_ATTEMPT,
+                            Integer.class,
+                            truncate(lastError, 4000),
+                            id,
+                            owner);
+            return count == null
+                    ? java.util.OptionalInt.empty()
+                    : java.util.OptionalInt.of(count);
+        } catch (EmptyResultDataAccessException ex) {
+            return java.util.OptionalInt.empty();
+        }
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null || value.isBlank()) {
             return null;
         }
-        return timestamp.toInstant().atOffset(ZoneOffset.UTC);
+        return value.length() <= max ? value : value.substring(0, max);
     }
 }

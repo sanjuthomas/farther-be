@@ -154,14 +154,16 @@ public class PortfolioLoadService {
 
         for (Account account : portfolio.getAccounts()) {
             AccountStatus status = AccountStatus.valueOf(account.getStatus());
-            insertAccountVersion(account, client.getClientId(), asOfDate, eventTs, now);
+            int accountVersion =
+                    insertAccountVersion(account, client.getClientId(), asOfDate, eventTs, now);
             if (status.isClosed()) {
                 continue;
             }
             List<Holding> holdings =
                     account.getHoldings() == null ? List.of() : account.getHoldings();
             for (Holding holding : holdings) {
-                insertHoldingVersion(account.getAccountId(), holding, asOfDate, eventTs, now);
+                insertHoldingVersion(
+                        account.getAccountId(), accountVersion, holding, asOfDate, eventTs, now);
             }
         }
     }
@@ -219,7 +221,7 @@ public class PortfolioLoadService {
     /** Insert if missing; never version (advisor has no mutable attributes). */
     private void upsertAdvisor(Advisor advisor, Instant eventTs, Instant now) {
         String advisorId = advisor.getAdvisorId();
-        if (advisorRepository.findLive(advisorId).isPresent()) {
+        if (advisorRepository.existsLive(advisorId)) {
             return;
         }
         advisorRepository.insert(advisorId, 1, eventTs, now);
@@ -284,8 +286,10 @@ public class PortfolioLoadService {
     /**
      * Always append a new account version for this as_of_date (corrections bump version_number).
      * Immutable fields must match the latest prior version or DLQ.
+     *
+     * @return the new account {@code version_number} for this day (for holding correlation)
      */
-    private void insertAccountVersion(
+    private int insertAccountVersion(
             Account account, String clientId, LocalDate asOfDate, Instant eventTs, Instant now) {
         var latest = accountRepository.findLatest(account.getAccountId());
         if (latest.isPresent()) {
@@ -305,6 +309,7 @@ public class PortfolioLoadService {
                 asOfDate,
                 eventTs,
                 now);
+        return nextVersion;
     }
 
     private static void assertAccountImmutables(
@@ -323,7 +328,12 @@ public class PortfolioLoadService {
 
     /** Always append a new holding version for this as_of_date when present in the feed. */
     private void insertHoldingVersion(
-            String accountId, Holding holding, LocalDate asOfDate, Instant eventTs, Instant now) {
+            String accountId,
+            int accountVersionNumber,
+            Holding holding,
+            LocalDate asOfDate,
+            Instant eventTs,
+            Instant now) {
         long securityId = holding.getSecurity().getSecurityId();
         int nextVersion =
                 holdingRepository.findMaxVersionForDay(accountId, securityId, asOfDate).orElse(0)
@@ -332,6 +342,7 @@ public class PortfolioLoadService {
                 accountId,
                 securityId,
                 asOfDate,
+                accountVersionNumber,
                 nextVersion,
                 holding.getQuantity(),
                 holding.getCostBasis(),

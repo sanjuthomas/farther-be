@@ -2,6 +2,7 @@ package com.farther.etl.outbox;
 
 import com.farther.etl.config.EtlProperties;
 import com.farther.etl.dlq.FeedDlqService;
+import com.farther.etl.dlq.FeedErrorCode;
 import com.farther.etl.dlq.FeedFailureClassifier;
 import com.farther.etl.feed.FeedFileMessage;
 import com.farther.etl.load.ConcurrentVersionException;
@@ -9,6 +10,7 @@ import com.farther.etl.load.DuplicatePayloadException;
 import com.farther.etl.load.PortfolioLoadService;
 import io.github.resilience4j.retry.Retry;
 import java.util.List;
+import java.util.OptionalInt;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -21,8 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <ol>
  *   <li>Short TX: soft-claim unprocessed rows ({@code SKIP LOCKED})
- *   <li>Per row: heartbeat lease, then load portfolio (or durable DLQ) + set {@code processed_at};
- *       release claim on transient failure; skip if claim was stolen
+ *   <li>Per row (isolated): heartbeat lease, then load portfolio (or durable DLQ) + set {@code
+ *       processed_at}; transient failures burn {@code attempt_count} then release (or
+ *       TRANSIENT_EXHAUSTED DLQ); skip if claim was stolen
  * </ol>
  *
  * <p>Portfolio and ops share one database, so load completion and {@code processed_at} commit
@@ -70,8 +73,17 @@ public class FeedFileOutboxPoller {
 
         int processed = 0;
         for (FeedFileOutboxRow row : claimed) {
-            if (processClaimed(row, owner)) {
-                processed++;
+            try {
+                if (processClaimed(row, owner)) {
+                    processed++;
+                }
+            } catch (Exception ex) {
+                // P1-A: never abort the rest of the batch; release so the row is not stranded.
+                log.error(
+                        "Unexpected failure processing feed_file id={}; releasing claim",
+                        row.id(),
+                        ex);
+                releaseClaim(row.id(), owner);
             }
         }
 
@@ -124,11 +136,7 @@ public class FeedFileOutboxPoller {
                         status -> outboxRepository.markProcessed(row.id(), owner));
                 return true;
             } catch (ConcurrentVersionException ex) {
-                log.warn(
-                        "Concurrent version conflict for feed_file id={}; releasing claim",
-                        row.id());
-                releaseClaim(row.id(), owner);
-                return false;
+                return handleTransient(row, owner, message, ex);
             } catch (Exception ex) {
                 Throwable root = FeedFailureClassifier.root(ex);
                 if (FeedFailureClassifier.isDuplicatePayload(root)
@@ -158,14 +166,7 @@ public class FeedFileOutboxPoller {
                 }
                 if (FeedFailureClassifier.isTransient(root)
                         || FeedFailureClassifier.isTransient(ex)) {
-                    log.error(
-                            "Transient failure loading feed_file id={} clientId={} path={}: {}",
-                            row.id(),
-                            message.getClientId(),
-                            message.getAbsolutePath(),
-                            ex.getMessage());
-                    releaseClaim(row.id(), owner);
-                    return false;
+                    return handleTransient(row, owner, message, ex);
                 }
                 log.error(
                         "Unknown failure loading feed_file id={} clientId={} path={} attempt={}/{}: {}",
@@ -192,6 +193,63 @@ public class FeedFileOutboxPoller {
             }
         }
         return false;
+    }
+
+    /**
+     * Burns one across-poll attempt. Below budget → release claim. At budget → TRANSIENT_EXHAUSTED
+     * DLQ + mark processed (ops can requeue the outbox row later).
+     *
+     * @return true when marked processed (exhausted)
+     */
+    private boolean handleTransient(
+            FeedFileOutboxRow row, String owner, FeedFileMessage message, Exception ex) {
+        int maxAttempts = Math.max(1, properties.getTransientRetry().getMaxAttempts());
+        log.error(
+                "Transient failure loading feed_file id={} clientId={} path={}: {}",
+                row.id(),
+                message.getClientId(),
+                message.getAbsolutePath(),
+                ex.getMessage());
+
+        Boolean exhausted =
+                tx.execute(
+                        status -> {
+                            OptionalInt attempts =
+                                    outboxRepository.incrementAttempt(
+                                            row.id(), owner, ex.getMessage());
+                            if (attempts.isEmpty()) {
+                                log.info(
+                                        "Claim lost while recording transient for feed_file id={}",
+                                        row.id());
+                                return false;
+                            }
+                            int count = attempts.getAsInt();
+                            if (count >= maxAttempts) {
+                                feedDlqService.record(
+                                        message,
+                                        null,
+                                        FeedErrorCode.TRANSIENT_EXHAUSTED,
+                                        "Transient failures exhausted after "
+                                                + count
+                                                + " attempt(s): "
+                                                + ex.getMessage(),
+                                        count);
+                                outboxRepository.markProcessed(row.id(), owner);
+                                log.error(
+                                        "TRANSIENT_EXHAUSTED for feed_file id={} after {} attempt(s)",
+                                        row.id(),
+                                        count);
+                                return true;
+                            }
+                            outboxRepository.releaseClaim(row.id(), owner);
+                            log.warn(
+                                    "Released feed_file id={} after transient attempt {}/{}",
+                                    row.id(),
+                                    count,
+                                    maxAttempts);
+                            return false;
+                        });
+        return Boolean.TRUE.equals(exhausted);
     }
 
     private void releaseClaim(long id, String owner) {

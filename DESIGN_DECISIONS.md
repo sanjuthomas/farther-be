@@ -61,7 +61,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 | Layer | Mechanism |
 |-------|-----------|
-| Webhook | `UNIQUE (absolute_path)`, `UNIQUE (event_id)` → duplicate path rejected |
+| Webhook | `UNIQUE (absolute_path)` → `400`; `UNIQUE (event_id)` → `202` when path matches (at-least-once), else `400` |
 | Staging coordinates | `UNIQUE (zip_file_name, file_name)` + `ON CONFLICT DO NOTHING` |
 | Outbox | Soft claim + `processed_at` NULL until done; reclaims stale claims |
 | **Payload bytes** | `ops.feed_payload_applied` PK on SHA-256 of staged client JSON; insert in the load TX before portfolio writes. Duplicate → mark `feed_file` processed (idempotent success), **not** DLQ |
@@ -79,16 +79,17 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 **Observable.**
 
 - `ops.webhook_event.status`: `ACCEPTED` → `PROCESSING` → `PROCESSED` | `FAILED` (plus `attempt_count`, `owner`, `claimed_at`, `processed_at`).
-- `ops.feed_file`: one row per staged client JSON; `processed_at` NULL until ETL loads successfully or durable-DLQs.
+- `ops.feed_file`: one row per staged client JSON; `processed_at` NULL until ETL loads successfully or durable-DLQs. Transient failures bump `attempt_count`; after `ETL_TRANSIENT_RETRY_MAX_ATTEMPTS` → `TRANSIENT_EXHAUSTED` DLQ + mark processed. Ops can **Requeue outbox** from that DLQ to clear `processed_at` / reset attempts.
 - `ops.feed_dlq`: poison / exhausted-unknown with error code, detail, path; lifecycle `NEW` → `REPAIRED` → `RESUBMITTED` → `PROCESSED` | `ERRORED` (related new `dlq_id` when resubmit fails again).
 - **Ops console:** arrival, staging, outbox lag (unprocessed `feed_file`), and a **DLQ page** (`#/dlq`) for live poison cases (inspect / repair / select / resubmit via landing zip + webhook; monitor advances status).
 - Harness eval SSE logs for integration/DLQ runs.
+- **Next phase:** [Observability Mesh](http://observabilitymesh.com/) for correlated traces/metrics/logs across ingest → stager → ETL → query (not implemented in this phase).
 
 **Retryable.**
 
 - Shared **Resilience4j** DB retry (3 attempts, backoff + jitter) on ingest / stager / etl.
 - Stager unzip failures burn attempts; after 3 → terminal `FAILED` (vendor must send a new file). Completion DB failures **do not** burn attempts—release to `ACCEPTED`.
-- ETL: poison → DLQ + mark `processed_at`; duplicate payload checksum → mark `processed_at` (no DLQ); unique/version conflicts and other transient DB errors → release claim; unknown → limited retries then DLQ + mark processed. Soft-claim lease is heartbeated before each load.
+- ETL: poison → DLQ + mark `processed_at`; duplicate payload checksum → mark `processed_at` (no DLQ); unique/version conflicts and other transient DB errors → increment `attempt_count` then release claim (or `TRANSIENT_EXHAUSTED` DLQ when budget exhausted); unknown → limited in-poller retries then DLQ + mark processed. Soft-claim lease is heartbeated before each load; unexpected per-row failures release the claim so the rest of the batch continues.
 - Stale `PROCESSING` webhook claims reclaimed by sweeper (see §11).
 
 **Why.** A morning custodian drop must not die in a black box. Operators need status, lag, and a clear retry story without manual offset surgery.
@@ -102,7 +103,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 | Entity | Policy | Rationale |
 |--------|--------|-----------|
 | **Advisor** | Insert if missing; **never** version | Feed carries only `advisor_id`; no advisor attributes to historize |
-| **Client** | New version if name / email / `advisor_id` change | Profile history matters; churn without change should not inflate versions |
+| **Client** | New version if name / email / `advisor_id` change | Profile history matters; churn without change should not inflate versions. **No event-time guard** on `last_updated` vs live `event_timestamp` — accepted under one ordered opening-balance feed per client per day ([assumptions.md](assumptions.md)); late older-day replay with a profile/`advisor_id` change is out of scope |
 | **Account** | Append day-scoped version (`as_of_date` + `version_number`); **no `"out"`** | Same-day corrections bump version; view = latest for that day |
 | **Security** | Identity `(cusip, ticker)`; reuse; **never** version via feed | Instrument master is not this feed’s job |
 | **Holding** | Append day-scoped version when present; absent ⇒ no row for that day | Full snapshot without close-current; `as_of_date` on holding |
@@ -152,7 +153,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 - Separate modules: `ingest-api`, `stager`, `etl`, `ops-console`, `portfolio-ui`, `harness`, plus shared `postgres/` / `keycloak/`.
 - Compose builds distinct images; path-filtered GitHub Actions per module; umbrella `ci` workflow for full suite.
-- Clear ownership of datasources (ops vs portfolio) and auth clients (Keycloak).
+- Clear ownership of **schemas** (`ops` vs `portfolio`) in one DB `farther`, and auth clients (Keycloak).
 
 **Why.** A stager fix should not require rebuilding ETL. Independent pipelines keep blast radius and release cadence aligned with ownership.
 
@@ -165,9 +166,9 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 | Stage | Fan-out | Coordination |
 |-------|---------|--------------|
 | **Stager** | Compose **×2** (1 CPU / 1 GiB each) | `FOR UPDATE SKIP LOCKED` claims one `ACCEPTED` webhook per worker |
-| **ETL** | Compose **×4** | Soft-claim unprocessed `feed_file` rows (`SKIP LOCKED`, batch default 100) |
+| **ETL** | Compose **×4** | Soft-claim unprocessed `feed_file` rows (`SKIP LOCKED`, batch default **20**, lease **60s**) |
 
-**Why.** Staging is zip/disk bound; ETL is per-client-file bound. Replicas + SKIP LOCKED scale throughput without one giant process.
+**Why.** Staging is zip/disk bound; ETL is per-client-file bound. Replicas + SKIP LOCKED scale throughput without one giant process. **No per-`client_id` advisory lock** — accepted under one JSON file ↔ one client and no concurrent in-flight outbox rows for the same `client_id` ([assumptions.md](assumptions.md)).
 
 ---
 
@@ -179,7 +180,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 - Resource **limits** per replica (not “give the box more RAM and hope”).
 - Async pipeline, idempotent upserts, failure isolation—designed for a growing client base (`assumptions.md`).
-- Documented out-of-scope extensions: DLQ ops-console/repair, materialized read refresh, feed change-detection skip (`AGENTS.md`).
+- Documented out-of-scope extensions: materialized read refresh beyond `v_client_holding` (`AGENTS.md`). Payload SHA-256 skip (`ops.feed_payload_applied`) and DLQ ops-console repair/resubmit/requeue are **in**.
 - Outbox batch size / lease and replica counts are configuration, not code forks.
 
 **“Closed for change”** here means: core contracts stay stable—checksum-before-accept, one-file-one-TX, DLQ-before-mark-processed, selective versioning—while you can add replicas, evals, and UI surfaces without rewriting the spine.
@@ -194,10 +195,10 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 1. **Per-process lock:** `synchronized` around claim + unzip + complete so one JVM never overlaps two poll ticks (`StagingScheduler`).
 2. **Scheduling pool size 2:** poll and **stale-claim sweeper** can run on separate threads (`application.yml`).
-3. **Stale-claim sweeper (every ~5 min):** `PROCESSING` rows with `claimed_at` older than lease → back to `ACCEPTED` **without** bumping `attempt_count`, under a Postgres advisory lock so replicas don’t fight.
+3. **Stale-claim sweeper (every ~15 s):** `PROCESSING` rows with `claimed_at` older than lease (**60s**, ~2× E2E SLO) → back to `ACCEPTED` **without** bumping `attempt_count`, under a Postgres advisory lock so replicas don’t fight. ETL outbox soft-claim lease is the same **60s**; batch default **20** so a claimed set finishes inside the lease (only the current row is heartbeated).
 4. **Bounded unzip attempts:** bad zips go `FAILED` after 3 tries instead of infinite reclaim loops.
 
-**Why.** Schedulers that “just keep going” are a classic production failure mode (thread pile-up, stuck leases). Explicit lease reclaim + mutual exclusion keeps the queue moving after crashes.
+**Why.** Schedulers that “just keep going” are a classic production failure mode (thread pile-up, stuck leases). Explicit lease reclaim + mutual exclusion keeps the queue moving after crashes. Lease/sweep tuned to the 30s SLO so SIGKILL recovery is ~60–75s, not minutes.
 
 ---
 
@@ -225,7 +226,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 **How.**
 
 - **Commands / writes:** ETL upserts versioned tables only.
-- **Queries:** `portfolio.v_client_holding`—latest account/holding version for a `client_id` + feed `as_of_date`, with computed cash and account totals (client/security point-in-time at account `"in"`).
+- **Queries:** `portfolio.v_client_holding`—latest account/holding version for a `client_id` + feed `as_of_date`, joined on holding `account_version_number` = account `version_number` (client/security point-in-time at account `"in"`).
 - **portfolio-ui** reads the view; it does not reconstruct joins ad hoc for the happy path.
 
 **Why.** PIT joins over versioned tables are easy to get wrong (cross-feed security blowups). A single view encodes the read contract; harness `view_*` evals lock it down.
@@ -254,7 +255,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 Cash is modeled as `ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`. It participates in `total_value` checks and the holding snapshot/versioning rules, and appears in `v_client_holding`. Avoids a second balance channel that can drift from the book.
 
 ### Integrity before accept (and again before stage)
-Checksum and landing-path jail are verified **before** any `ops.webhook_event` insert. Stager re-jails the path and re-verifies the stored SHA-256 before unzip (closes TOCTOU on a RW landing mount). Garbage never enters the pipeline as `ACCEPTED`; tampered zips fail staging attempts.
+Checksum and landing-path jail are verified **before** any `ops.webhook_event` insert. Stager re-jails the path and re-verifies the stored SHA-256 before unzip (closes TOCTOU on a RW landing mount). Garbage never enters the pipeline as `ACCEPTED`; tampered zips fail staging attempts. **Zip-slip** is blocked at unpack. **Decompression ratio / aggregate expand caps** in `ZipUnpacker` are **not** implemented — accepted risk for this solution; mitigated by configurable ingest zip byte cap (`INGEST_MAX_ZIP_BYTES`, default 10 MiB).
 
 ### Coordinates in the outbox, payload on disk
 `ops.feed_file` rows carry **file coordinates** (`absolute_path`, `client_id`, …), not the full portfolio JSON. ETL claims those rows and reads staging (mount **read-only** for etl). Large payloads stay on disk.

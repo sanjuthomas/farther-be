@@ -30,13 +30,10 @@ class AccountRepositoryTest {
     void findLatest() {
         LiveAccount current =
                 new LiveAccount(
-                        3,
                         "CLT-1",
                         "INDIVIDUAL",
                         "Apex",
-                        LocalDate.of(2023, 3, 15),
-                        "ACTIVE",
-                        LocalDate.of(2026, 8, 1));
+                        LocalDate.of(2023, 3, 15));
         when(jdbc.query(
                         contains("DISTINCT ON (account_id)"),
                         ArgumentMatchers.<RowMapper<LiveAccount>>any(),
@@ -47,7 +44,7 @@ class AccountRepositoryTest {
 
     @Test
     void findLatestNonClosedByClientId() {
-        LiveClientAccount open = new LiveClientAccount("ACC-1", "ACTIVE");
+        LiveClientAccount open = new LiveClientAccount("ACC-1");
         LocalDate asOf = LocalDate.of(2026, 8, 1);
         when(jdbc.query(
                         contains("as_of_date <= ?"),

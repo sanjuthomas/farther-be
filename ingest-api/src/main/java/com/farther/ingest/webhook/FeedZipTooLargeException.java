@@ -7,7 +7,6 @@ final class FeedZipTooLargeException extends FeedVerificationException {
     FeedZipTooLargeException(String eventId, Path absolutePath, long sizeBytes, long maxBytes) {
         super(
                 eventId,
-                "rejected",
                 "Feed zip too large: path="
                         + absolutePath
                         + " sizeBytes="

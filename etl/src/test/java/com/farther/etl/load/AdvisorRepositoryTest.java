@@ -1,14 +1,12 @@
 package com.farther.etl.load;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.farther.etl.versioning.LiveVersion;
 import com.farther.etl.versioning.Versioning;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -25,34 +23,27 @@ class AdvisorRepositoryTest {
     private final AdvisorRepository repository = new AdvisorRepository(jdbc);
 
     @Test
-    void findLiveReturnsVersion() {
+    void existsLiveReturnsTrueWhenRowPresent() {
         when(jdbc.query(
                         contains("FROM portfolio.advisor"),
-                        ArgumentMatchers.<RowMapper<LiveVersion>>any(),
+                        ArgumentMatchers.<RowMapper<Boolean>>any(),
                         any(),
                         any()))
-                .thenReturn(List.of(new LiveVersion(2)));
+                .thenReturn(List.of(Boolean.TRUE));
 
-        assertThat(repository.findLive("ADV-1")).contains(new LiveVersion(2));
+        assertThat(repository.existsLive("ADV-1")).isTrue();
     }
 
     @Test
-    void closeCurrentUpdatesOrThrows() {
-        Instant out = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(
-                        contains("UPDATE portfolio.advisor"),
-                        eq(Timestamp.from(out)),
-                        eq("ADV-1"),
-                        eq(2),
-                        eq(Timestamp.from(Versioning.CURRENT_OUT))))
-                .thenReturn(1);
+    void existsLiveReturnsFalseWhenEmpty() {
+        when(jdbc.query(
+                        contains("FROM portfolio.advisor"),
+                        ArgumentMatchers.<RowMapper<Boolean>>any(),
+                        any(),
+                        any()))
+                .thenReturn(List.of());
 
-        repository.closeCurrent("ADV-1", 2, out);
-
-        when(jdbc.update(contains("UPDATE portfolio.advisor"), any(), any(), any(), any()))
-                .thenReturn(0);
-        assertThatThrownBy(() -> repository.closeCurrent("ADV-1", 2, out))
-                .isInstanceOf(ConcurrentVersionException.class);
+        assertThat(repository.existsLive("ADV-1")).isFalse();
     }
 
     @Test

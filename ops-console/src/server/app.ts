@@ -19,6 +19,10 @@ import { fetchOverview } from "./metrics/overview.js";
 import { fetchPortfolioSnapshot } from "./metrics/portfolio.js";
 import { fetchStagingSnapshot } from "./metrics/staging.js";
 import { ResubmitIngestError, ResubmitValidationError, resubmitRepairedDlqs } from "./resubmit.js";
+import {
+  OutboxRequeueError,
+  requeueOutboxFromTransientDlq,
+} from "./metrics/outboxRequeue.js";
 
 export type AppDeps = {
   config: AppConfig;
@@ -166,6 +170,33 @@ export function createApp(deps: AppDeps): Hono {
     }
     const versions = await fetchDlqVersionHistory(deps.db, dlqId);
     return c.json({ entry, versions });
+  });
+
+  api.post("/dlq/:dlqId/requeue", async (c) => {
+    const dlqId = Number(c.req.param("dlqId"));
+    if (!Number.isInteger(dlqId) || dlqId < 1) {
+      return c.json({ error: "invalid_dlq_id" }, 400);
+    }
+    try {
+      const result = await requeueOutboxFromTransientDlq(deps.db, dlqId);
+      const versions = await fetchDlqVersionHistory(deps.db, dlqId);
+      return c.json({
+        feedFileId: result.feedFileId,
+        entry: result.entry,
+        versions,
+      });
+    } catch (err) {
+      if (err instanceof DlqNotFoundError) {
+        return c.json({ error: "not_found", message: err.message }, 404);
+      }
+      if (err instanceof DlqInvalidStateError || err instanceof DlqConflictError) {
+        return c.json({ error: "invalid_state", message: err.message }, 409);
+      }
+      if (err instanceof OutboxRequeueError) {
+        return c.json({ error: "requeue_failed", message: err.message }, 409);
+      }
+      throw err;
+    }
   });
 
   api.put("/dlq/:dlqId", async (c) => {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import time
 import zipfile
@@ -15,8 +16,11 @@ import httpx
 
 from app.checksum import sha256_file
 from app.evals.ops_probe import (
+    count_feed_dlq_for_client,
     derive_ops_database_url,
+    fetch_payload_applied,
     wait_for_feed_dlq,
+    wait_for_feed_file_processed,
     wait_for_stager,
     wait_for_webhook_failed,
 )
@@ -268,6 +272,53 @@ async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
         raise AssertionError(f"Expected duplicate absolute_path message, got {body}")
     if "absolute_path" not in message:
         raise AssertionError(f"Expected message to mention absolute_path, got {body}")
+
+
+async def _duplicate_event_id_idempotent(ctx: EvalCaseContext) -> None:
+    """Re-POST same event_id + absolute_path is at-least-once safe (202 accepted)."""
+    await ctx.log("Generating zip for duplicate event_id idempotent case (N=1)")
+    generated = generate_zip(1, ctx.output_dir / "evals" / "duplicate_event_id_idempotent")
+    absolute_path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    event_id = f"evt-dedupe-{uuid4().hex}"
+    await ctx.log(f"Created {absolute_path} event_id={event_id}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    first = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+        event_id=event_id,
+    )
+    await ctx.log(f"First webhook HTTP {first.status_code}: {first.text}")
+    if first.status_code != 202:
+        raise AssertionError(f"Expected first POST HTTP 202, got {first.status_code}")
+    first_body = first.json()
+    if first_body.get("status") != "accepted":
+        raise AssertionError(f"Expected first status=accepted, got {first_body}")
+    if first_body.get("event_id") != event_id:
+        raise AssertionError(f"Expected event_id={event_id}, got {first_body}")
+
+    await ctx.log("Re-POSTing identical event_id + absolute_path (at-least-once retry)")
+    second = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+        event_id=event_id,
+    )
+    await ctx.log(f"Second webhook HTTP {second.status_code}: {second.text}")
+    if second.status_code != 202:
+        raise AssertionError(f"Expected second POST HTTP 202, got {second.status_code}")
+    second_body = second.json()
+    if second_body.get("status") != "accepted":
+        raise AssertionError(f"Expected second status=accepted, got {second_body}")
+    if second_body.get("event_id") != event_id:
+        raise AssertionError(f"Expected event_id={event_id}, got {second_body}")
+    await ctx.log(f"Duplicate event_id idempotent ok: event_id={event_id}")
 
 
 async def _blank_event_id(ctx: EvalCaseContext) -> None:
@@ -669,6 +720,194 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
         f"{last.summary() if last else 'no snapshot'} "
         "(account+holding should be v2 with closed prior; "
         "advisor/client/security stay v1 with no closed prior)"
+    )
+
+
+def _client_json_sha256(payload: dict) -> str:
+    """SHA-256 of staged client JSON bytes (matches ETL PayloadChecksum / write_payload_zip)."""
+    return hashlib.sha256(json.dumps(payload, indent=2).encode("utf-8")).hexdigest()
+
+
+def _zip_entry_sha256(zip_path: Path, entry_name: str) -> str:
+    with zipfile.ZipFile(zip_path, mode="r") as archive:
+        return hashlib.sha256(archive.read(entry_name)).hexdigest()
+
+
+async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
+    """Same client JSON twice: matching checksum; second marks processed, no DLQ, no re-apply."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "duplicate_payload_checksum_skip" / run_id
+    portfolio_url = ctx.portfolio_database_url
+    now = datetime.now(UTC)
+
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 1],
+        now=now,
+        first_name="Dedupe",
+        last_name="Client",
+    )
+    advisor_id, client_id, account_ids, cusips, holding_count = _entity_ids_from_payload(payload)
+    entry_name = f"{client_id}.json"
+    expected_checksum = _client_json_sha256(payload)
+    await ctx.log(
+        f"Duplicate payload checksum skip: run_id={run_id} client_id={client_id} "
+        f"payload_sha256={expected_checksum}"
+    )
+
+    first = write_payload_zip(
+        [payload],
+        out_dir / "v1",
+        now=now,
+        run_id=run_id,
+        label="v1",
+    )
+    second = write_payload_zip(
+        [copy.deepcopy(payload)],
+        out_dir / "v2",
+        now=now + timedelta(seconds=2),
+        run_id=run_id,
+        label="v2",
+    )
+    first_entry_checksum = _zip_entry_sha256(first.zip_path, entry_name)
+    second_entry_checksum = _zip_entry_sha256(second.zip_path, entry_name)
+    if first_entry_checksum != expected_checksum or second_entry_checksum != expected_checksum:
+        raise AssertionError(
+            "Expected identical client JSON SHA-256 across both zips: "
+            f"expected={expected_checksum} "
+            f"v1={first_entry_checksum} v2={second_entry_checksum}"
+        )
+    if first.zip_path.resolve() == second.zip_path.resolve():
+        raise AssertionError("Expected distinct landing zip paths for duplicate payload loads")
+    await ctx.log(
+        f"Zip entry checksums match: {expected_checksum} "
+        f"(v1={first.zip_path.name} v2={second.zip_path.name})"
+    )
+
+    event_id_1 = await _post_accepted_webhook(
+        ctx,
+        absolute_path=str(first.zip_path.resolve()),
+        checksum=sha256_file(first.zip_path),
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_1,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    first_outbox = await wait_for_feed_file_processed(
+        ops_database_url,
+        event_id=event_id_1,
+        client_id=client_id,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    version_1 = await wait_for_portfolio_versions(
+        portfolio_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+        expected_holdings=holding_count,
+        min_version=1,
+        timeout_s=120.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    applied = await fetch_payload_applied(ops_database_url, checksum=expected_checksum)
+    if applied is None:
+        raise AssertionError(
+            f"Expected ops.feed_payload_applied row for checksum={expected_checksum}"
+        )
+    if applied.feed_file_id != first_outbox.feed_file_id:
+        raise AssertionError(
+            "Expected feed_payload_applied.feed_file_id to be the first outbox row: "
+            f"applied={applied.feed_file_id} first={first_outbox.feed_file_id}"
+        )
+    await ctx.log(
+        f"First load applied: versions={version_1.summary()} "
+        f"feed_file_id={first_outbox.feed_file_id} checksum={applied.checksum}"
+    )
+
+    event_id_2 = await _post_accepted_webhook(
+        ctx,
+        absolute_path=str(second.zip_path.resolve()),
+        checksum=sha256_file(second.zip_path),
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_2,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    second_outbox = await wait_for_feed_file_processed(
+        ops_database_url,
+        event_id=event_id_2,
+        client_id=client_id,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if second_outbox.feed_file_id == first_outbox.feed_file_id:
+        raise AssertionError("Expected a distinct feed_file row for the duplicate payload zip")
+
+    dlq_count = await count_feed_dlq_for_client(ops_database_url, client_id=client_id)
+    if dlq_count != 0:
+        raise AssertionError(
+            f"Expected no ops.feed_dlq rows for duplicate payload client_id={client_id}, "
+            f"got {dlq_count}"
+        )
+
+    # Duplicate path must not re-apply portfolio (account/holding stay at v1).
+    version_2 = await fetch_portfolio_version_snapshot(
+        portfolio_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+    )
+    accounts_ok = len(version_2.accounts) >= len(account_ids) and all(
+        a.current_version == 1 and a.closed_versions == 0 for a in version_2.accounts
+    )
+    holdings_ok = len(version_2.holdings) >= holding_count and all(
+        h.current_version == 1 and h.closed_versions == 0 for h in version_2.holdings
+    )
+    identity_ok = (
+        version_2.advisor == EntityVersion(1, 0)
+        and version_2.client == EntityVersion(1, 0)
+        and len(version_2.securities) >= len(set(cusips))
+        and all(s == EntityVersion(1, 0) for s in version_2.securities)
+    )
+    if not (accounts_ok and holdings_ok and identity_ok):
+        raise AssertionError(
+            "Duplicate payload must skip portfolio re-apply (all entities stay v1): "
+            f"{version_2.summary()}"
+        )
+
+    applied_after = await fetch_payload_applied(ops_database_url, checksum=expected_checksum)
+    if applied_after is None or applied_after.feed_file_id != first_outbox.feed_file_id:
+        raise AssertionError(
+            "Expected a single feed_payload_applied row still pointing at the first feed_file: "
+            f"{applied_after}"
+        )
+
+    await ctx.log(
+        "Duplicate payload checksum skip ok: "
+        f"checksum={expected_checksum} "
+        f"first_feed_file_id={first_outbox.feed_file_id} "
+        f"second_feed_file_id={second_outbox.feed_file_id} "
+        f"dlq_count=0 versions={version_2.summary()}"
     )
 
 
@@ -2865,6 +3104,19 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     EvalCase(
+        case_id="duplicate_event_id_idempotent",
+        name="Duplicate event_id is idempotent accept",
+        description=(
+            "Re-POST of the same event_id and absolute_path (at-least-once retry) "
+            "returns 202 accepted without a second ops.webhook_event row."
+        ),
+        run=_duplicate_event_id_idempotent,
+        labels=(
+            "ingest",
+            "idempotency",
+        ),
+    ),
+    EvalCase(
         case_id="poison_pill_zip",
         name="Poison-pill zip fails terminally",
         description=(
@@ -2934,6 +3186,21 @@ GOLDEN_CASES: list[EvalCase] = [
             "portfolio",
             "accounts",
             "holdings",
+        ),
+    ),
+    EvalCase(
+        case_id="duplicate_payload_checksum_skip",
+        name="Identical client JSON skips reload without DLQ",
+        description=(
+            "Stage the same client JSON bytes twice via distinct landing zips. "
+            "Payload SHA-256 matches; the second outbox row is marked processed "
+            "with no ops.feed_dlq and no portfolio version bump."
+        ),
+        run=_duplicate_payload_checksum_skip,
+        labels=(
+            "pipeline",
+            "portfolio",
+            "idempotency",
         ),
     ),
     EvalCase(

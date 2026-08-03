@@ -26,6 +26,7 @@ public class FeedWebhookExceptionHandler {
         FeedFileNotFoundException.class,
         FeedFileReadException.class,
         DuplicateFeedPathException.class,
+        DuplicateEventIdException.class,
         FeedPathNotAllowedException.class
     })
     ResponseEntity<FeedArrivedResponse> handleInvalidInput(FeedVerificationException ex) {

@@ -106,6 +106,9 @@ public class FeedWebhookService {
                         absolutePath);
                 throw new DuplicateFeedPathException(request.eventId(), absolutePath);
             }
+            if (isEventIdConflict(ex)) {
+                return acceptDuplicateEventId(request, absolutePath, providedChecksum);
+            }
             throw ex;
         }
 
@@ -121,9 +124,43 @@ public class FeedWebhookService {
         return FeedArrivedResponse.accepted(request.eventId());
     }
 
+    /**
+     * At-least-once re-POST of the same event_id: return 202 when the stored path matches.
+     * Reusing an event_id with a different absolute_path is rejected.
+     */
+    private FeedArrivedResponse acceptDuplicateEventId(
+            FeedArrivedRequest request, Path absolutePath, String providedChecksum) {
+        String registeredPath =
+                webhookEventRepository
+                        .findAbsolutePathByEventId(request.eventId())
+                        .orElse(null);
+        String requestedPath = request.feed().absolutePath();
+        if (registeredPath != null && registeredPath.equals(requestedPath)) {
+            log.info(
+                    "Idempotent accept duplicate event_id={} absolutePath={} checksumAlgorithm={} checksum={}",
+                    request.eventId(),
+                    absolutePath,
+                    request.feed().checksumAlgorithm(),
+                    providedChecksum);
+            return FeedArrivedResponse.accepted(request.eventId());
+        }
+        log.warn(
+                "Rejected feed webhook eventId={} reason=duplicate_event_id_path_mismatch "
+                        + "requestedPath={} registeredPath={}",
+                request.eventId(),
+                requestedPath,
+                registeredPath);
+        throw new DuplicateEventIdException(request.eventId(), requestedPath);
+    }
+
     private static boolean isAbsolutePathConflict(DataIntegrityViolationException ex) {
         String message = String.valueOf(ex.getMostSpecificCause().getMessage());
         return message.contains("webhook_event_absolute_path_uq")
-                || message.contains("(absolute_path)");
+                || message.contains("(absolute_path)=");
+    }
+
+    private static boolean isEventIdConflict(DataIntegrityViolationException ex) {
+        String message = String.valueOf(ex.getMostSpecificCause().getMessage());
+        return message.contains("webhook_event_event_id_uq") || message.contains("(event_id)=");
     }
 }

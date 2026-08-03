@@ -76,6 +76,8 @@ services:
       STAGER_LANDING_DIR: /farther-feed/landing
       STAGER_STAGING_DIR: /farther-feed/staging
       STAGER_FIXED_DELAY_MS: "2500"
+      STAGER_CLAIM_LEASE_MS: "60000"
+      STAGER_STALE_CLAIM_SWEEP_MS: "15000"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
@@ -110,7 +112,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      ETL_OUTBOX_BATCH_SIZE: "100"
+      ETL_OUTBOX_BATCH_SIZE: "20"
+      ETL_OUTBOX_LEASE_MS: "60000"
       ETL_OUTBOX_FIXED_DELAY_MS: "1000"
       ETL_UNKNOWN_RETRY_MAX_ATTEMPTS: "3"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).

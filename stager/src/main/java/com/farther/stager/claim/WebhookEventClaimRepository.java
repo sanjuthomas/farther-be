@@ -143,10 +143,6 @@ public class WebhookEventClaimRepository {
         }
     }
 
-    public void releaseToAccepted(long id, String owner) {
-        releaseToAccepted(id, owner, null);
-    }
-
     public void releaseToAccepted(long id, String owner, String lastError) {
         jdbcTemplate.update(RELEASE_TO_ACCEPTED, truncate(lastError), id, owner);
     }

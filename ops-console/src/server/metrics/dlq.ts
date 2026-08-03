@@ -365,6 +365,13 @@ export async function markDlqProcessed(db: Db, dlqId: number): Promise<DlqEntry>
   });
 }
 
+/** Mark live DLQ PROCESSED after ops requeues the related outbox row (transient exhaust). */
+export async function markDlqProcessedAfterRequeue(db: Db, dlqId: number): Promise<DlqEntry> {
+  return advanceLiveVersion(db, dlqId, ["NEW", "ERRORED"], {
+    status: "PROCESSED",
+  });
+}
+
 export async function markDlqErrored(
   db: Db,
   dlqId: number,

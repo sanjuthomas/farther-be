@@ -13,5 +13,4 @@ public class FeedFileMessage {
     private String fileName;
     private String clientId;
     private String absolutePath;
-    private Object recordedAt;
 }

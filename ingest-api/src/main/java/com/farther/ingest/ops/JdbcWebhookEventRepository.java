@@ -3,6 +3,8 @@ package com.farther.ingest.ops;
 import com.farther.ingest.webhook.FeedArrivedRequest;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.JacksonException;
@@ -27,6 +29,13 @@ public class JdbcWebhookEventRepository implements WebhookEventRepository {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'ACCEPTED'::ops.webhook_event_status, ?)
             """;
 
+    private static final String FIND_ABSOLUTE_PATH_BY_EVENT_ID =
+            """
+            SELECT absolute_path
+              FROM ops.webhook_event
+             WHERE event_id = ?
+            """;
+
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -49,6 +58,19 @@ public class JdbcWebhookEventRepository implements WebhookEventRepository {
                 request.feed().checksumAlgorithm(),
                 toJson(request),
                 Timestamp.from(recordedAt));
+    }
+
+    @Override
+    public Optional<String> findAbsolutePathByEventId(String eventId) {
+        List<String> rows =
+                jdbcTemplate.query(
+                        FIND_ABSOLUTE_PATH_BY_EVENT_ID,
+                        (rs, rowNum) -> rs.getString("absolute_path"),
+                        eventId);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(rows.getFirst());
     }
 
     private String toJson(FeedArrivedRequest request) {

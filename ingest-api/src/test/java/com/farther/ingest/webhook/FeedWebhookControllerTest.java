@@ -144,6 +144,28 @@ class FeedWebhookControllerTest {
     }
 
     @Test
+    void returnsBadRequestWhenEventIdReusedWithDifferentPath() throws Exception {
+        when(feedWebhookService.accept(any()))
+                .thenThrow(
+                        new DuplicateEventIdException(
+                                "evt-7", "/tmp/client-portfolio-20260801T174000Z.zip"));
+
+        mockMvc.perform(
+                        post("/webhooks/v1/feeds/client-portfolio")
+                                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(validPayload("evt-7")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value("rejected"))
+                .andExpect(jsonPath("$.event_id").value("evt-7"))
+                .andExpect(
+                        jsonPath("$.message")
+                                .value(
+                                        org.hamcrest.Matchers.containsString(
+                                                "different absolute_path")));
+    }
+
+    @Test
     void returnsBadRequestForUnsupportedChecksumAlgorithm() throws Exception {
         mockMvc.perform(
                         post("/webhooks/v1/feeds/client-portfolio")

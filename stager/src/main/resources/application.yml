@@ -21,9 +21,10 @@ stager:
   staging-dir: ${STAGER_STAGING_DIR:/farther-feed/staging}
   fixed-delay-ms: ${STAGER_FIXED_DELAY_MS:2500}
   max-unzip-attempts: ${STAGER_MAX_UNZIP_ATTEMPTS:3}
-  # PROCESSING claims older than this are returned to ACCEPTED (no attempt_count bump).
-  claim-lease-ms: ${STAGER_CLAIM_LEASE_MS:300000}
-  stale-claim-sweep-ms: ${STAGER_STALE_CLAIM_SWEEP_MS:300000}
+  # PROCESSING claims older than this are returned to ACCEPTED (no attempt_count bump; ~2× E2E SLO).
+  claim-lease-ms: ${STAGER_CLAIM_LEASE_MS:60000}
+  # Sweep often enough that reclaim lag is lease + one sweep interval, not minutes.
+  stale-claim-sweep-ms: ${STAGER_STALE_CLAIM_SWEEP_MS:15000}
   db-retry:
     max-attempts: ${STAGER_DB_RETRY_MAX_ATTEMPTS:3}
     initial-interval-ms: ${STAGER_DB_RETRY_INITIAL_MS:200}

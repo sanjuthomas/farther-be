@@ -27,21 +27,17 @@ public class AccountRepository {
                 jdbc.query(
                         """
                 SELECT DISTINCT ON (account_id)
-                       version_number, client_id, account_type, custodian, opened_date,
-                       status::text AS status, as_of_date
+                       client_id, account_type, custodian, opened_date
                 FROM portfolio.account
                 WHERE account_id = ?
                 ORDER BY account_id, as_of_date DESC, version_number DESC
                 """,
                         (rs, i) ->
                                 new LiveAccount(
-                                        rs.getInt("version_number"),
                                         rs.getString("client_id"),
                                         rs.getString("account_type"),
                                         rs.getString("custodian"),
-                                        rs.getDate("opened_date").toLocalDate(),
-                                        rs.getString("status"),
-                                        rs.getDate("as_of_date").toLocalDate()),
+                                        rs.getDate("opened_date").toLocalDate()),
                         accountId);
         return rows.stream().findFirst();
     }
@@ -55,7 +51,7 @@ public class AccountRepository {
             String clientId, LocalDate asOfDate) {
         return jdbc.query(
                 """
-                SELECT account_id, status
+                SELECT account_id
                 FROM (
                     SELECT DISTINCT ON (account_id)
                            account_id, status::text AS status
@@ -67,8 +63,7 @@ public class AccountRepository {
                 WHERE status <> 'CLOSED'
                 ORDER BY account_id
                 """,
-                (rs, i) ->
-                        new LiveClientAccount(rs.getString("account_id"), rs.getString("status")),
+                (rs, i) -> new LiveClientAccount(rs.getString("account_id")),
                 clientId,
                 Date.valueOf(asOfDate));
     }

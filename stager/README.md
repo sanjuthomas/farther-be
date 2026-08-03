@@ -18,7 +18,7 @@ Spring Boot **4.1.0** worker that claims `ACCEPTED` webhooks, unzips feeds, and 
 5. In one TX: insert `ops.feed_file` rows (`processed_at` NULL) + mark `PROCESSED`
 6. Unzip/checksum failures: increment `attempt_count`; after **3** → terminal `FAILED`
 7. DB completion failures: Resilience4j retry; on exhaustion release to `ACCEPTED` (does not burn unzip attempts)
-8. Stale-claim sweeper (every **5 min**): `PROCESSING` rows with `claimed_at` older than **5 min** → `ACCEPTED`
+8. Stale-claim sweeper (every **15s**): `PROCESSING` rows with `claimed_at` older than lease (**60s**) → `ACCEPTED`
 
 Instance id: `STAGER_INSTANCE_ID` or container hostname. Bind mounts: landing (ro) + staging (rw). Scheduling pool size **2** (poller + sweeper).
 

@@ -37,7 +37,7 @@ Or wipe the whole volume: `docker compose down -v && docker compose up -d postgr
 ## Ops schema (`ops`)
 
 - **`ops.webhook_event`** — persisted only after checksum verification succeeds. Status enum: `ACCEPTED` → `PROCESSING` → `PROCESSED`, or terminal `FAILED` after unzip exhaustion. Columns include `owner`, `claimed_at`, `attempt_count`, `last_error`.
-- **`ops.feed_file`** — one row per extracted client JSON (ETL outbox coordinates). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `processed_at` NULL until ETL loads successfully, durable-DLQs, or skips as a duplicate payload checksum.
+- **`ops.feed_file`** — one row per extracted client JSON (ETL outbox coordinates). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `processed_at` NULL until ETL loads successfully, durable-DLQs, or skips as a duplicate payload checksum. `attempt_count` / `last_error` track across-poll transient failures; exhausted → `TRANSIENT_EXHAUSTED` DLQ (ops may requeue).
 - **`ops.feed_payload_applied`** — content-addressed ETL idempotency. PK is SHA-256 of the staged client JSON bytes. Inserted in the same TX as the portfolio load; a duplicate checksum means “already applied” → mark the outbox row processed, do not DLQ.
 - **`ops.feed_dlq`** — ETL dead letters (poison or exhausted unknown). Stores client JSON payload when readable, `error_code`, and detail. Outbox row gets `processed_at` only after a successful DLQ insert (or successful load) in the same TX.
 
@@ -63,7 +63,7 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql) (portfolio section). Applied aut
 | `total_value` | Feed checksum only (not stored on `account`). ETL validates feed `total_value` ≈ `sum(holdings.market_value)` (±0.02). View column `account_total_value` is that sum; `cash_balance` is the CASH holding sum |
 | `as_of_date` | On `account` and `holding`: UTC date of feed `last_updated` |
 | Removed holdings | Absent from a day snapshot ⇒ no holding row for that `as_of_date` |
-| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — latest versions for `as_of_date` |
+| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — latest account/holding for `as_of_date`, joined on `holding.account_version_number = account.version_number` |
 | Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s at **COMMIT** |
 
 ### Versioning mechanics
@@ -89,7 +89,7 @@ Checked at **COMMIT** (insert order inside the transaction does not matter):
 |---|---|---|
 | `client_requires_current_advisor` | `client.advisor_id` | `advisor` |
 | `account_requires_current_client` | `account.client_id` | `client` |
-| `holding_requires_account_for_day` | `holding.(account_id, as_of_date)` | `account` same day |
+| `holding_requires_account_for_day` | `holding.(account_id, as_of_date, account_version_number)` | `account` same day + version |
 | `holding_requires_current_security` | `holding.security_id` | `security` |
 
 ### ER diagram
@@ -100,7 +100,7 @@ Surrogate `id` is the version-row PK. Business keys are plain columns. Edges are
 erDiagram
     advisor {
         bigint id PK
-        text advisor_id UK
+        text advisor_id
         int version_number
         timestamptz event_timestamp
         timestamptz in
@@ -109,7 +109,7 @@ erDiagram
 
     client {
         bigint id PK
-        text client_id UK
+        text client_id
         int version_number
         text first_name
         text last_name
@@ -122,7 +122,7 @@ erDiagram
 
     account {
         bigint id PK
-        text account_id UK
+        text account_id
         text client_id
         int version_number
         text account_type
@@ -136,7 +136,7 @@ erDiagram
 
     security {
         bigint id PK
-        bigint security_id UK
+        bigint security_id
         int version_number
         text ticker
         text cusip
@@ -152,6 +152,7 @@ erDiagram
         text account_id
         bigint security_id
         date as_of_date
+        int account_version_number
         int version_number
         numeric quantity
         numeric cost_basis
@@ -163,7 +164,7 @@ erDiagram
 
     advisor ||--o{ client : "advisor_id (trigger)"
     client ||--o{ account : "client_id (trigger)"
-    account ||--o{ holding : "account_id + as_of_date (trigger)"
+    account ||--o{ holding : "account_id + as_of_date + account_version_number"
     security ||--o{ holding : "security_id (trigger)"
 ```
 
@@ -217,7 +218,7 @@ Cash and account total are **not** stored on `account`. Cash is a holding (`asse
 | `security_id` | bigint | Stable id; `nextval('portfolio.security_id_seq')` for new securities |
 | `version_number` | int | |
 | `ticker` | text | Indexed |
-| `cusip` | text | Indexed; **unique among current** rows |
+| `cusip` | text | Indexed; current uniqueness is **`(cusip, ticker)`** (partial unique where `"out" = CURRENT_OUT`) |
 | `description` | text | From feed |
 | `asset_class` | text | e.g. `US_EQUITY` |
 | `event_timestamp` | timestamptz | |
@@ -230,9 +231,10 @@ ETL resolve: match current row by **(cusip, ticker)**; else allocate new `securi
 | Column | Type | Notes |
 |---|---|---|
 | `id` | bigserial | Version-row PK |
-| `account_id` | text | Must reference an account for the same `as_of_date` |
+| `account_id` | text | Business account id |
 | `security_id` | bigint | Must reference a **current** security at commit |
 | `as_of_date` | date | Same business day as the account snapshot |
+| `account_version_number` | int | Ties this holding to `account.version_number` for that day (view join; RI) |
 | `version_number` | int | Unique with `(account_id, security_id, as_of_date)` |
 | `quantity` | numeric(28,8) | Feed |
 | `cost_basis` | numeric(20,4) | Feed (USD) |

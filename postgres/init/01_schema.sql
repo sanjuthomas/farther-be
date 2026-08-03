@@ -175,18 +175,20 @@ COMMENT ON COLUMN portfolio.security.asset_class IS
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE portfolio.holding (
-    id               BIGSERIAL PRIMARY KEY,
-    account_id       TEXT           NOT NULL,
-    security_id      BIGINT         NOT NULL,
-    as_of_date       DATE           NOT NULL,
-    version_number   INTEGER        NOT NULL,
-    quantity         NUMERIC(28, 8) NOT NULL,
-    cost_basis       NUMERIC(20, 4) NOT NULL,
-    market_value     NUMERIC(20, 4) NOT NULL,
-    price            NUMERIC(20, 8) NOT NULL,
-    event_timestamp  TIMESTAMPTZ    NOT NULL,
-    "in"             TIMESTAMPTZ    NOT NULL,
-    CONSTRAINT holding_version_positive CHECK (version_number >= 1)
+    id                      BIGSERIAL PRIMARY KEY,
+    account_id              TEXT           NOT NULL,
+    security_id             BIGINT         NOT NULL,
+    as_of_date              DATE           NOT NULL,
+    account_version_number  INTEGER        NOT NULL,
+    version_number          INTEGER        NOT NULL,
+    quantity                NUMERIC(28, 8) NOT NULL,
+    cost_basis              NUMERIC(20, 4) NOT NULL,
+    market_value            NUMERIC(20, 4) NOT NULL,
+    price                   NUMERIC(20, 8) NOT NULL,
+    event_timestamp         TIMESTAMPTZ    NOT NULL,
+    "in"                    TIMESTAMPTZ    NOT NULL,
+    CONSTRAINT holding_version_positive CHECK (version_number >= 1),
+    CONSTRAINT holding_account_version_positive CHECK (account_version_number >= 1)
 );
 
 CREATE UNIQUE INDEX holding_day_version_uq
@@ -195,12 +197,18 @@ CREATE UNIQUE INDEX holding_day_version_uq
 CREATE INDEX holding_account_id_idx ON portfolio.holding (account_id);
 CREATE INDEX holding_security_id_idx ON portfolio.holding (security_id);
 CREATE INDEX holding_as_of_date_idx ON portfolio.holding (as_of_date);
+CREATE INDEX holding_account_day_version_idx
+    ON portfolio.holding (account_id, as_of_date, account_version_number);
 
 COMMENT ON TABLE portfolio.holding IS
   'Day-scoped account holding versions (no out). Same as_of_date may have corrections; '
-  'latest version_number wins. Positions absent from a day snapshot simply have no row for that day.';
+  'latest version_number wins. Positions absent from a day snapshot simply have no row for that day. '
+  'account_version_number ties the holding to a specific portfolio.account version for that day.';
 COMMENT ON COLUMN portfolio.holding.as_of_date IS
   'Same business day as the account snapshot this holding belongs to.';
+COMMENT ON COLUMN portfolio.holding.account_version_number IS
+  'portfolio.account.version_number for the same (account_id, as_of_date). '
+  'Used by v_client_holding instead of matching write timestamps ("in").';
 COMMENT ON COLUMN portfolio.holding."in" IS
   'When this version was written (wall clock).';
 COMMENT ON COLUMN portfolio.holding.market_value IS 'Feed market_value (USD); not recomputed from quantity * price on write.';
@@ -246,7 +254,7 @@ BEGIN
 END;
 $$;
 
--- Holding must reference an account version for the same as_of_date (any version).
+-- Holding must reference the specific account version for the same as_of_date.
 CREATE FUNCTION portfolio.require_account_for_holding_day()
 RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -256,10 +264,11 @@ BEGIN
         FROM portfolio.account a
         WHERE a.account_id = NEW.account_id
           AND a.as_of_date = NEW.as_of_date
+          AND a.version_number = NEW.account_version_number
     ) THEN
         RAISE EXCEPTION
-            'referential integrity: no account for account_id=% as_of_date=%',
-            NEW.account_id, NEW.as_of_date
+            'referential integrity: no account for account_id=% as_of_date=% version_number=%',
+            NEW.account_id, NEW.as_of_date, NEW.account_version_number
             USING ERRCODE = 'foreign_key_violation';
     END IF;
     RETURN NULL;
@@ -297,7 +306,7 @@ CREATE CONSTRAINT TRIGGER account_requires_current_client
     EXECUTE FUNCTION portfolio.require_current_client();
 
 CREATE CONSTRAINT TRIGGER holding_requires_account_for_day
-    AFTER INSERT OR UPDATE OF account_id, as_of_date ON portfolio.holding
+    AFTER INSERT OR UPDATE OF account_id, as_of_date, account_version_number ON portfolio.holding
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
     EXECUTE FUNCTION portfolio.require_account_for_holding_day();
@@ -363,7 +372,7 @@ JOIN portfolio.client c
 JOIN latest_holding h
   ON h.account_id = a.account_id
  AND h.as_of_date = a.as_of_date
- AND h."in" = a."in"
+ AND h.account_version_number = a.version_number
 JOIN portfolio.security s
   ON s.security_id = h.security_id
  AND s."in" <= a."in"
@@ -461,8 +470,12 @@ CREATE TABLE ops.feed_file (
     -- Soft claim so portfolio load happens outside the claim TX (no lock held across I/O).
     process_owner       TEXT,
     process_claimed_at  TIMESTAMPTZ,
+    -- Transient load failures across polls; exhausted → TRANSIENT_EXHAUSTED DLQ + processed_at.
+    attempt_count     INT         NOT NULL DEFAULT 0,
+    last_error        TEXT,
     CONSTRAINT feed_file_zip_and_name_uq UNIQUE (zip_file_name, file_name),
-    CONSTRAINT feed_file_absolute_path_uq UNIQUE (absolute_path)
+    CONSTRAINT feed_file_absolute_path_uq UNIQUE (absolute_path),
+    CONSTRAINT feed_file_attempt_count_nonneg CHECK (attempt_count >= 0)
 );
 
 CREATE INDEX feed_file_event_id_idx ON ops.feed_file (event_id);
@@ -487,6 +500,11 @@ COMMENT ON COLUMN ops.feed_file.process_owner IS
   'ETL instance that claimed this row for load (cleared after process or lease release).';
 COMMENT ON COLUMN ops.feed_file.process_claimed_at IS
   'When process_owner claimed the row; stale claims are reclaimable after the outbox lease.';
+COMMENT ON COLUMN ops.feed_file.attempt_count IS
+  'Transient ETL failures across polls. On exhaustion ETL durable-DLQs (TRANSIENT_EXHAUSTED) and '
+  'sets processed_at. Ops may requeue by clearing processed_at and resetting attempt_count.';
+COMMENT ON COLUMN ops.feed_file.last_error IS
+  'Most recent transient failure message (cleared on successful load or ops requeue).';
 
 -- Content-addressed ETL idempotency: identical client JSON bytes apply at most once.
 CREATE TABLE ops.feed_payload_applied (

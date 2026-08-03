@@ -904,62 +904,6 @@ async def fetch_current_security(
     return await asyncio.to_thread(_query)
 
 
-async def fetch_current_security_by_cusip(
-    database_url: str,
-    *,
-    cusip: str,
-) -> CurrentSecurityRow | None:
-    """Legacy helper: any current security with this CUSIP (ambiguous if ticker differs)."""
-
-    def _query() -> CurrentSecurityRow | None:
-        with psycopg.connect(database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT security_id, cusip, ticker, description, version_number
-                      FROM portfolio.security
-                     WHERE cusip = %s AND "out" = %s::timestamptz
-                     ORDER BY security_id
-                     LIMIT 1
-                    """,
-                    (cusip, CURRENT_OUT),
-                )
-                row = cur.fetchone()
-                if row is None:
-                    return None
-                return CurrentSecurityRow(
-                    security_id=int(row[0]),
-                    cusip=str(row[1]),
-                    ticker=str(row[2]),
-                    description=str(row[3]),
-                    version_number=int(row[4]),
-                )
-
-    return await asyncio.to_thread(_query)
-
-
-async def fetch_security_version_by_cusip(
-    database_url: str,
-    *,
-    cusip: str,
-) -> EntityVersion:
-    def _query() -> EntityVersion:
-        with psycopg.connect(database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT version_number, ("out" = %s::timestamptz) AS is_current
-                      FROM portfolio.security
-                     WHERE cusip = %s
-                    """,
-                    (CURRENT_OUT, cusip),
-                )
-                rows = [(int(r[0]), bool(r[1])) for r in cur.fetchall()]
-                return _entity_version_from_rows(rows)
-
-    return await asyncio.to_thread(_query)
-
-
 async def wait_for_current_security(
     database_url: str,
     *,

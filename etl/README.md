@@ -8,7 +8,7 @@ Spring Boot **4.1.0** (+ Lombok) worker that drains the `ops.feed_file` outbox a
 | Replicas | **4** |
 | UI | No |
 | DB | `farther` (`portfolio.*` + `ops.*`) |
-| Outbox | soft-claim unprocessed `ops.feed_file` (`SKIP LOCKED`, batch default **100**) |
+| Outbox | soft-claim unprocessed `ops.feed_file` (`SKIP LOCKED`, batch default **20**, lease **60s**) |
 | Mark done | set `processed_at` after successful load, duplicate payload skip, **or** successful `ops.feed_dlq` insert |
 
 ## Flow
@@ -20,10 +20,11 @@ Spring Boot **4.1.0** (+ Lombok) worker that drains the `ops.feed_file` outbox a
 5. Versioning: advisor/security insert-if-missing; client versions on attribute change; account/holding always append a new `(as_of_date, version_number)`
 6. On success: set `processed_at` (clear soft claim)
 7. On **poison** data: insert `ops.feed_dlq` (payload + reason) then set `processed_at` — never silent-skip without DLQ
-8. On **transient** DB/version conflict: release claim for another poll; do not DLQ
+8. On **transient** DB/version conflict: increment `attempt_count`, release claim (or `TRANSIENT_EXHAUSTED` DLQ + mark processed when budget exhausted). Ops Console may **Requeue outbox** for that DLQ so ETL retries.
 9. On **unknown**: retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` times (default 3) then DLQ and mark processed
+10. Unexpected per-row failures release the claim and continue the batch (do not strand later claimed rows)
 
-DB access uses Resilience4j retry (same defaults as ingest/stager). Staging mount is read-only.
+DB access uses Resilience4j retry (same defaults as ingest/stager). Soft-claim lease default **60s** (~2× E2E SLO); only the current row is heartbeated before load. Staging mount is read-only.
 
 ## Local tests
 

@@ -38,10 +38,11 @@
 
 | # | Question | Sanju's Solution | Bob's comment |
 |---|---|---|---|
-| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → outbox → ETL → query)? | Plan to provide **360° observability** using [Observability Mesh](http://observabilitymesh.com/), so traces, metrics, and logs can be correlated across services. | TODO |
+| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → outbox → ETL → query)? | **This phase:** ops-console lag/status/DLQ + actuator health (no Micrometer/MDC/`event_id` correlation yet). **Next phase:** **360° observability** using [Observability Mesh](http://observabilitymesh.com/) so traces, metrics, and logs correlate across services. | TODO |
 
 ### Assumptions (unless you tell me otherwise)
-* One JSON file ↔ one client (party).
+* One JSON file ↔ one client (party). Work unit is already per-client (`ops.feed_file`); ETL does **not** take a per-`client_id` advisory lock across replicas. Accepted: the vendor contract is one file per client per delivery, and the same `client_id` is not expected to have concurrent in-flight outbox rows (no multi-day overlap / concurrent reload for one client).
+* **One opening-balance feed per client per day**, delivered and processed in calendar order. ETL does **not** guard client SCD2 with `event_timestamp` monotonicity; a late/replayed older day that changes profile/`advisor_id` could rewrite the live client row. Accepted for this solution under ordered daily delivery (no old-day replay after a newer day has loaded).
 * Webhook will be invoked only after the file is completely written into the file system/object store.
 * Party ↔ advisor is 1:1 in this feed; the payload has a single advisor_id and no advisor attributes beyond the ID.
 * Instrument identity is imperfect over time. Tickers can change (e.g. ETF/mutual fund rebrands), so a proper design would lean on a security master (CUSIP, etc.). I’m not building a full security-master system for this exercise, but I’ll key holdings in a way that doesn’t assume the ticker is immutable.

@@ -26,7 +26,6 @@ def _settings(tmp_path: Path) -> Settings:
         ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         session_secret="test-secret",
         output_dir=str(tmp_path),
-        port=8081,
     )
 
 

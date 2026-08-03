@@ -47,8 +47,8 @@ class StagingSchedulerTest {
                     Path.of("/farther-feed/staging"),
                     5000L,
                     3,
-                    300_000L,
-                    300_000L,
+                    60_000L,
+                    15_000L,
                     new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
     private final Retry retry =
             Retry.of(

@@ -319,3 +319,152 @@ async def wait_for_feed_dlq(
         f"Timed out after {timeout_s:.0f}s waiting for feed DLQ "
         f"client_id={client_id} error_code={error_code}"
     )
+
+
+@dataclass(frozen=True)
+class FeedFileProcessedSnapshot:
+    feed_file_id: int
+    event_id: str
+    client_id: str
+    processed_at: datetime | None
+    attempt_count: int
+
+
+async def fetch_feed_file_processed(
+    database_url: str,
+    *,
+    event_id: str,
+    client_id: str | None = None,
+) -> FeedFileProcessedSnapshot | None:
+    """Latest feed_file row for event_id (optionally filtered by client_id)."""
+
+    def _query() -> FeedFileProcessedSnapshot | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, event_id, client_id, processed_at, attempt_count
+                      FROM ops.feed_file
+                     WHERE event_id = %s
+                       AND (%s::text IS NULL OR client_id = %s)
+                     ORDER BY id DESC
+                     LIMIT 1
+                    """,
+                    (event_id, client_id, client_id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return FeedFileProcessedSnapshot(
+                    feed_file_id=int(row[0]),
+                    event_id=str(row[1]),
+                    client_id=str(row[2]),
+                    processed_at=row[3],
+                    attempt_count=int(row[4] or 0),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_feed_file_processed(
+    database_url: str,
+    *,
+    event_id: str,
+    client_id: str | None = None,
+    timeout_s: float = 120.0,
+    poll_s: float = 0.5,
+    log: LogFn | None = None,
+) -> FeedFileProcessedSnapshot:
+    """Poll until ETL sets processed_at on the feed_file outbox row for this event."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: FeedFileProcessedSnapshot | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_feed_file_processed(
+            database_url, event_id=event_id, client_id=client_id
+        )
+        if last is not None and last.processed_at is not None:
+            if log is not None:
+                await log(
+                    "Feed file processed: "
+                    f"event_id={event_id} feed_file_id={last.feed_file_id} "
+                    f"client_id={last.client_id} attempt_count={last.attempt_count}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            detail = (
+                "missing"
+                if last is None
+                else f"processed_at={'set' if last.processed_at else 'null'}"
+            )
+            await log(
+                f"Waiting for feed_file.processed_at (attempt {attempt}): "
+                f"event_id={event_id} ({detail})"
+            )
+        await asyncio.sleep(poll_s)
+
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for feed_file.processed_at "
+        f"event_id={event_id} client_id={client_id or '*'} "
+        f"(last={last})"
+    )
+
+
+@dataclass(frozen=True)
+class FeedPayloadAppliedRow:
+    checksum: str
+    checksum_algorithm: str
+    feed_file_id: int | None
+    client_id: str | None
+
+
+async def fetch_payload_applied(
+    database_url: str,
+    *,
+    checksum: str,
+) -> FeedPayloadAppliedRow | None:
+    def _query() -> FeedPayloadAppliedRow | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT checksum, checksum_algorithm, feed_file_id, client_id
+                      FROM ops.feed_payload_applied
+                     WHERE checksum = %s
+                    """,
+                    (checksum,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return FeedPayloadAppliedRow(
+                    checksum=str(row[0]),
+                    checksum_algorithm=str(row[1]),
+                    feed_file_id=None if row[2] is None else int(row[2]),
+                    client_id=None if row[3] is None else str(row[3]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def count_feed_dlq_for_client(
+    database_url: str,
+    *,
+    client_id: str,
+) -> int:
+    def _query() -> int:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)::int
+                      FROM ops.feed_dlq
+                     WHERE client_id = %s
+                    """,
+                    (client_id,),
+                )
+                row = cur.fetchone()
+                return int(row[0]) if row is not None else 0
+
+    return await asyncio.to_thread(_query)

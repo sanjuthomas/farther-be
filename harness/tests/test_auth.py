@@ -36,7 +36,6 @@ def _settings() -> Settings:
         ops_database_url="",
         session_secret="secret",
         output_dir="/tmp",
-        port=8081,
     )
 
 

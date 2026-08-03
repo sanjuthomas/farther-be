@@ -4,7 +4,6 @@ package com.farther.etl.load;
 public final class DuplicatePayloadException extends RuntimeException {
 
     private final String checksum;
-    private final String fileName;
 
     public DuplicatePayloadException(String checksum, String fileName, Throwable cause) {
         super(
@@ -13,14 +12,9 @@ public final class DuplicatePayloadException extends RuntimeException {
                         + (fileName == null || fileName.isBlank() ? "" : " fileName=" + fileName),
                 cause);
         this.checksum = checksum;
-        this.fileName = fileName;
     }
 
     public String getChecksum() {
         return checksum;
-    }
-
-    public String getFileName() {
-        return fileName;
     }
 }

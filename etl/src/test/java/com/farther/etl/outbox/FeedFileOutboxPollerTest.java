@@ -23,7 +23,6 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.time.OffsetDateTime;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,16 +65,19 @@ class FeedFileOutboxPollerTest {
     void setUp() {
         EtlProperties properties = new EtlProperties();
         properties.setInstanceId("etl-1");
-        properties.setOutboxBatchSize(100);
-        properties.setOutboxLeaseMs(600_000L);
+        properties.setOutboxBatchSize(20);
+        properties.setOutboxLeaseMs(60_000L);
         properties.getUnknownRetry().setMaxAttempts(3);
         properties.getUnknownRetry().setInitialIntervalMs(0);
+        properties.getTransientRetry().setMaxAttempts(3);
 
         when(opsTxManager.getTransaction(any(TransactionDefinition.class)))
                 .thenReturn(new SimpleTransactionStatus());
         Mockito.doNothing().when(opsTxManager).commit(any(TransactionStatus.class));
         Mockito.doNothing().when(opsTxManager).rollback(any(TransactionStatus.class));
         when(outboxRepository.heartbeat(anyLong(), eq("etl-1"))).thenReturn(true);
+        when(outboxRepository.incrementAttempt(anyLong(), eq("etl-1"), any()))
+                .thenReturn(java.util.OptionalInt.of(1));
 
         poller =
                 new FeedFileOutboxPoller(
@@ -95,8 +97,7 @@ class FeedFileOutboxPollerTest {
                 "feed.zip",
                 "CLT-1.json",
                 "CLT-1",
-                "/farther-feed/staging/feed.zip/CLT-1.json",
-                OffsetDateTime.parse("2026-01-01T00:00:00Z"));
+                "/farther-feed/staging/feed.zip/CLT-1.json");
     }
 
     @Test
@@ -111,7 +112,7 @@ class FeedFileOutboxPollerTest {
 
     @Test
     void loadsAndMarksProcessedOnSuccess() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
 
         poller.drainOutbox();
 
@@ -123,7 +124,7 @@ class FeedFileOutboxPollerTest {
 
     @Test
     void skipsWhenHeartbeatFails() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         when(outboxRepository.heartbeat(9L, "etl-1")).thenReturn(false);
 
         poller.drainOutbox();
@@ -135,7 +136,7 @@ class FeedFileOutboxPollerTest {
 
     @Test
     void poisonGoesToDlqThenMarkedProcessed() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         doThrow(new PoisonFeedException(FeedErrorCode.MALFORMED_JSON, "bad"))
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
@@ -148,22 +149,49 @@ class FeedFileOutboxPollerTest {
     }
 
     @Test
-    void transientFailureReleasesClaim() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+    void transientFailureIncrementsAttemptAndReleasesClaim() throws Exception {
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.incrementAttempt(eq(9L), eq("etl-1"), any()))
+                .thenReturn(java.util.OptionalInt.of(1));
         doThrow(new DataAccessResourceFailureException("db down"))
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
 
         poller.drainOutbox();
 
+        verify(outboxRepository).incrementAttempt(eq(9L), eq("etl-1"), any());
         verify(outboxRepository).releaseClaim(9L, "etl-1");
         verify(outboxRepository, never()).markProcessed(anyLong(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
+        verify(feedDlqService, never())
+                .record(any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void transientExhaustedGoesToDlqThenMarkedProcessed() throws Exception {
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.incrementAttempt(eq(9L), eq("etl-1"), any()))
+                .thenReturn(java.util.OptionalInt.of(3));
+        doThrow(new DataAccessResourceFailureException("db down"))
+                .when(portfolioLoadService)
+                .loadFeedFile(any());
+
+        poller.drainOutbox();
+
+        verify(feedDlqService)
+                .record(
+                        any(),
+                        eq(null),
+                        eq(FeedErrorCode.TRANSIENT_EXHAUSTED),
+                        any(),
+                        eq(3));
+        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository, never()).releaseClaim(anyLong(), any());
     }
 
     @Test
     void uniqueViolationReleasesClaimWithoutDlq() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         doThrow(
                         new DuplicateKeyException(
                                 "duplicate", new SQLException("duplicate key", "23505")))
@@ -172,14 +200,30 @@ class FeedFileOutboxPollerTest {
 
         poller.drainOutbox();
 
+        verify(outboxRepository).incrementAttempt(eq(9L), eq("etl-1"), any());
         verify(outboxRepository).releaseClaim(9L, "etl-1");
         verify(outboxRepository, never()).markProcessed(anyLong(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
     }
 
     @Test
+    void batchContinuesAfterUnexpectedFailureOnEarlierRow() throws Exception {
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L))
+                .thenReturn(List.of(row(1L), row(2L)));
+        when(outboxRepository.heartbeat(1L, "etl-1"))
+                .thenThrow(new IllegalStateException("heartbeat tx blew up"));
+        when(outboxRepository.heartbeat(2L, "etl-1")).thenReturn(true);
+
+        poller.drainOutbox();
+
+        verify(outboxRepository).releaseClaim(1L, "etl-1");
+        verify(portfolioLoadService).loadFeedFile(any(FeedFileMessage.class));
+        verify(outboxRepository).markProcessed(2L, "etl-1");
+    }
+
+    @Test
     void duplicatePayloadMarksProcessedWithoutDlq() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         doThrow(new DuplicatePayloadException("abc123", "CLT-1.json", null))
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
@@ -193,7 +237,7 @@ class FeedFileOutboxPollerTest {
 
     @Test
     void concurrentVersionReleasesClaim() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         doThrow(new ConcurrentVersionException("conflict"))
                 .when(portfolioLoadService)
                 .loadFeedFile(any());
@@ -206,7 +250,7 @@ class FeedFileOutboxPollerTest {
 
     @Test
     void unknownExhaustsRetriesThenDlq() throws Exception {
-        when(outboxRepository.claimUnprocessed("etl-1", 100, 600L)).thenReturn(List.of(row(9L)));
+        when(outboxRepository.claimUnprocessed("etl-1", 20, 60L)).thenReturn(List.of(row(9L)));
         doThrow(new IllegalStateException("weird")).when(portfolioLoadService).loadFeedFile(any());
 
         poller.drainOutbox();

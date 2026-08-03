@@ -9,6 +9,6 @@ final class FeedFileReadException extends FeedVerificationException {
     }
 
     FeedFileReadException(String eventId, Path path, Throwable cause) {
-        super(eventId, "rejected", "Failed to read feed file: " + path, cause);
+        super(eventId, "Failed to read feed file: " + path, cause);
     }
 }

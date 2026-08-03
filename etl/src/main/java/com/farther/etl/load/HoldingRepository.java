@@ -37,6 +37,7 @@ public class HoldingRepository {
             String accountId,
             long securityId,
             LocalDate asOfDate,
+            int accountVersionNumber,
             int versionNumber,
             BigDecimal quantity,
             BigDecimal costBasis,
@@ -47,13 +48,14 @@ public class HoldingRepository {
         jdbc.update(
                 """
                 INSERT INTO portfolio.holding
-                    (account_id, security_id, as_of_date, version_number, quantity, cost_basis,
-                     market_value, price, event_timestamp, "in")
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (account_id, security_id, as_of_date, account_version_number, version_number,
+                     quantity, cost_basis, market_value, price, event_timestamp, "in")
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 accountId,
                 securityId,
                 Date.valueOf(asOfDate),
+                accountVersionNumber,
                 versionNumber,
                 quantity,
                 costBasis,

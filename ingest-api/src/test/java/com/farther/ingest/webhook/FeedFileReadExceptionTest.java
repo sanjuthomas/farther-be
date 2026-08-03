@@ -13,7 +13,6 @@ class FeedFileReadExceptionTest {
         FeedFileReadException withoutEvent =
                 new FeedFileReadException(Path.of("/tmp/x.zip"), cause);
         assertThat(withoutEvent.eventId()).isNull();
-        assertThat(withoutEvent.status()).isEqualTo("rejected");
         assertThat(withoutEvent.getMessage()).contains("/tmp/x.zip");
         assertThat(withoutEvent.getCause()).isSameAs(cause);
 
