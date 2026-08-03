@@ -293,6 +293,85 @@ class PortfolioLoadServiceTest {
     }
 
     @Test
+    void closedStatusClosesAllHoldingsAndPersistsCanonicalStatus() {
+        when(holdingRepository.findCurrentByAccount("ACC-1"))
+                .thenReturn(List.of(new CurrentHolding(7L, 2), new CurrentHolding(8L, 4)));
+
+        ClientPortfolio portfolio = samplePortfolio();
+        Account account = portfolio.getAccounts().getFirst();
+        account.setStatus("Closed");
+        account.setHoldings(List.of());
+        account.setCashBalance(new BigDecimal("12500.00"));
+        account.setTotalValue(new BigDecimal("12500.00"));
+
+        service.loadPortfolio(portfolio);
+
+        verify(accountRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq("CLT-10001"),
+                        eq(1),
+                        eq("INDIVIDUAL"),
+                        eq("Apex"),
+                        eq(LocalDate.of(2023, 3, 15)),
+                        eq("CLOSED"),
+                        eq(new BigDecimal("12500.00")),
+                        eq(new BigDecimal("12500.00")),
+                        eq(LocalDate.of(2025, 3, 2)),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
+        verify(holdingRepository).closeCurrent("ACC-1", 8L, 4, NOW);
+        verify(holdingRepository, never()).insert(anyString(), anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
+        verify(securityRepository, never()).insert(anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void softStatusAliasKeepsHoldings() {
+        ClientPortfolio portfolio = samplePortfolio();
+        portfolio.getAccounts().getFirst().setStatus("Under Review");
+
+        service.loadPortfolio(portfolio);
+
+        verify(accountRepository)
+                .insert(
+                        eq("ACC-1"),
+                        anyString(),
+                        eq(1),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        eq("PENDING"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(42L),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+    }
+
+    @Test
+    void rejectsUnknownAccountStatus() {
+        ClientPortfolio portfolio = samplePortfolio();
+        portfolio.getAccounts().getFirst().setStatus("FROZEN");
+
+        assertThatThrownBy(() -> service.loadPortfolio(portfolio))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unknown account status");
+        verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
+    }
+
+    @Test
     void reAddAfterSellUsesMaxVersionPlusOne() {
         when(securityRepository.findCurrentByCusip("037833100"))
                 .thenReturn(Optional.of(new CurrentSecurity(7L, 1)));

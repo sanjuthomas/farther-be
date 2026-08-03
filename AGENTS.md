@@ -91,6 +91,14 @@ The harness hosts live integration evals:
 - `holding_snapshot` — one account: seed A,B → qty change A,B (close `out` + insert next version) → add C → soft-delete to A only → sell all → re-add A,B; assert current CUSIP set + holding versions each step
 - `holding_alternating` — day1 A,B → day2 A only → day3 B only (swap/re-open) → day4 A,B; assert closes + re-opens across days
 - `client_profile_change` — same `client_id` reloaded with new last name + email; current client row matches and `version_number` ≥ 2
+- `view_snapshot_matches_feed` — A,B,C load → `v_client_holding` exact CUSIP/qty rows for that `as_of_date`
+- `view_no_cross_feed_security_blowup` — many clients on shared CUSIPs then target A,B,C → still exactly 3 view rows (PIT join regression)
+- `view_as_of_date_isolation` — day1 AB / day2 A; each date’s view matches that day
+- `view_multi_account_grouping` — ACC-0 (A,B) + ACC-1 (C); view grouped by account with cash
+- `view_after_sell_and_readd` — AB→A→B→AB across dates; view tracks each day
+- `view_empty_holdings_day` — full sell-off → 0 view rows that day; prior day unchanged
+- `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep A,B; CLOSED clears holdings
+- `account_status_aliases` — feed aliases (Under Review, Restricted, …) persist as canonical enum; Closed clears
 
 UI: landing page has **Start integration tests**, a live log stream (SSE `/evals/run`), and a pass/failed/skipped dashboard. **Load test** posts one N-client zip; **Stress tests** generate N zips (M clients each) and post webhooks 100 ms apart (SSE `/stress/run`). E2E uses `PORTFOLIO_DATABASE_URL` (compose default: `postgresql://farther:farther@postgres:5432/farther`).
 
@@ -105,6 +113,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 - **Ops Console:** `ops-console/` — reads `farther_ops` + Connect REST + Kafka admin. Publish lag = min(JDBC offset lag, feed_file − topic messages) so Connect’s async offset commits don’t leave a false backlog after bursts. Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. JDBC source `poll.interval.ms` 1000, `batch.max.rows` 2000. DLQs deferred.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
+- Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` expects an empty book and closes all current holdings. Bad `CLOSED`+holdings / unknown status → DLQ later (see `harness/EVAL_TODO.md`).
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
 - CQRS read view: `portfolio.v_client_holding` (denormalized holdings for a client feed day). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
 - `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`**.

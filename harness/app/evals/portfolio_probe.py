@@ -3,12 +3,133 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 
 import psycopg
 
 LogFn = Callable[[str], Awaitable[None]]
 
 CURRENT_OUT = "9999-12-31 23:59:59+00"
+
+
+@dataclass(frozen=True)
+class ViewHoldingRow:
+    client_id: str
+    as_of_date: date
+    account_id: str
+    cusip: str
+    quantity: float
+    cash_balance: float
+    market_value: float
+
+
+def _as_float(value: object) -> float:
+    if isinstance(value, Decimal):
+        return float(value)
+    return float(value)  # type: ignore[arg-type]
+
+
+async def fetch_view_holdings(
+    database_url: str,
+    *,
+    client_id: str,
+    as_of_date: str | date,
+) -> list[ViewHoldingRow]:
+    """Rows from portfolio.v_client_holding for one client feed day."""
+
+    def _query() -> list[ViewHoldingRow]:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT client_id, as_of_date, account_id, cusip,
+                           quantity, cash_balance, market_value
+                      FROM portfolio.v_client_holding
+                     WHERE client_id = %s
+                       AND as_of_date = %s::date
+                     ORDER BY account_id, cusip
+                    """,
+                    (client_id, str(as_of_date)),
+                )
+                rows: list[ViewHoldingRow] = []
+                for row in cur.fetchall():
+                    rows.append(
+                        ViewHoldingRow(
+                            client_id=str(row[0]),
+                            as_of_date=row[1] if isinstance(row[1], date) else date.fromisoformat(str(row[1])),
+                            account_id=str(row[2]),
+                            cusip=str(row[3]),
+                            quantity=_as_float(row[4]),
+                            cash_balance=_as_float(row[5]),
+                            market_value=_as_float(row[6]),
+                        )
+                    )
+                return rows
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_view_holdings(
+    database_url: str,
+    *,
+    client_id: str,
+    as_of_date: str | date,
+    expected_keys: set[tuple[str, str]] | None = None,
+    expected_count: int | None = None,
+    expected_quantities: dict[tuple[str, str], float] | None = None,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> list[ViewHoldingRow]:
+    """Poll v_client_holding until row keys (and optional qty/count) match."""
+    if expected_keys is None and expected_count is None:
+        raise ValueError("expected_keys or expected_count is required")
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: list[ViewHoldingRow] = []
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_view_holdings(
+            database_url, client_id=client_id, as_of_date=as_of_date
+        )
+        keys = {(row.account_id, row.cusip) for row in last}
+        count_ok = expected_count is None or len(last) == expected_count
+        keys_ok = expected_keys is None or keys == expected_keys
+        qty_ok = True
+        if expected_quantities is not None:
+            by_key = {(row.account_id, row.cusip): row.quantity for row in last}
+            for key, want in expected_quantities.items():
+                got = by_key.get(key)
+                if got is None or abs(got - want) > 0.001:
+                    qty_ok = False
+                    break
+        # No duplicate (account_id, cusip) pairs
+        dup_ok = len(keys) == len(last)
+        if count_ok and keys_ok and qty_ok and dup_ok:
+            if log is not None:
+                await log(
+                    f"View holdings ready: client_id={client_id} as_of={as_of_date} "
+                    f"rows={len(last)} keys={sorted(keys)}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for view holdings (attempt {attempt}): "
+                f"got_n={len(last)} keys={sorted(keys)} "
+                f"want_n={expected_count} want_keys="
+                f"{sorted(expected_keys) if expected_keys is not None else None}"
+            )
+        await asyncio.sleep(poll_s)
+
+    keys = {(row.account_id, row.cusip) for row in last}
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for view holdings "
+        f"client_id={client_id} as_of={as_of_date} "
+        f"got_n={len(last)} keys={sorted(keys)} "
+        f"want_n={expected_count} want_keys="
+        f"{sorted(expected_keys) if expected_keys is not None else None}"
+    )
 
 
 @dataclass(frozen=True)
@@ -499,6 +620,86 @@ class CurrentClient:
     last_name: str
     email: str
     version_number: int
+
+
+@dataclass(frozen=True)
+class CurrentAccount:
+    account_id: str
+    status: str
+    version_number: int
+
+
+async def fetch_current_account(
+    database_url: str,
+    *,
+    account_id: str,
+) -> CurrentAccount | None:
+    """Current account row (status + version), or None if no open version."""
+
+    def _query() -> CurrentAccount | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT account_id, status::text, version_number
+                      FROM portfolio.account
+                     WHERE account_id = %s AND "out" = %s::timestamptz
+                    """,
+                    (account_id, CURRENT_OUT),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return CurrentAccount(
+                    account_id=str(row[0]),
+                    status=str(row[1]),
+                    version_number=int(row[2]),
+                )
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_current_account(
+    database_url: str,
+    *,
+    account_id: str,
+    status: str,
+    min_version: int = 1,
+    timeout_s: float = 120.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> CurrentAccount:
+    """Poll until the current account row matches status and min version."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: CurrentAccount | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_current_account(database_url, account_id=account_id)
+        if (
+            last is not None
+            and last.status == status
+            and last.version_number >= min_version
+        ):
+            if log is not None:
+                await log(
+                    f"Account ready: account_id={account_id} "
+                    f"status={last.status} version={last.version_number}"
+                )
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            detail = "none" if last is None else f"{last.status} v{last.version_number}"
+            await log(
+                f"Waiting for account (attempt {attempt}): got={detail} "
+                f"want={status} v>={min_version}"
+            )
+        await asyncio.sleep(poll_s)
+
+    detail = "none" if last is None else f"{last.status} v{last.version_number}"
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for account "
+        f"account_id={account_id} got={detail} want={status} v>={min_version}"
+    )
 
 
 async def fetch_current_client(

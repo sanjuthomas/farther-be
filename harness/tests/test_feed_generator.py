@@ -113,6 +113,28 @@ def test_build_holding_snapshot_payload_controls_holdings() -> None:
     assert empty["accounts"][0]["total_value"] == empty["accounts"][0]["cash_balance"]
 
 
+def test_build_holding_snapshot_payload_multi_account_and_shared_cusip() -> None:
+    run_id = "multi00001"
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        account_holding_offsets=[[0, 1], [2]],
+        now=datetime(2026, 8, 2, tzinfo=timezone.utc),
+    )
+    assert len(payload["accounts"]) == 2
+    assert payload["accounts"][0]["account_id"] == f"ACC-{run_id}-1-0"
+    assert payload["accounts"][1]["account_id"] == f"ACC-{run_id}-1-1"
+    assert len(payload["accounts"][0]["holdings"]) == 2
+    assert len(payload["accounts"][1]["holdings"]) == 1
+
+    shared = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 1],
+        unique_cusip=False,
+    )
+    assert shared["accounts"][0]["holdings"][0]["cusip"] == "922908769"
+    assert shared["accounts"][0]["holdings"][1]["cusip"] == "921937835"
+
+
 def test_write_payload_zip_uses_label(tmp_path: Path) -> None:
     payload = build_holding_snapshot_payload(run_id="lab0000001", holding_offsets=[0])
     generated = write_payload_zip(

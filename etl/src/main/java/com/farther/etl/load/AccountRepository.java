@@ -66,7 +66,7 @@ public class AccountRepository {
                 INSERT INTO portfolio.account
                     (account_id, client_id, version_number, account_type, custodian, opened_date,
                      status, cash_balance, total_value, as_of_date, event_timestamp, "in", "out")
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?::portfolio.account_status, ?, ?, ?, ?, ?, ?)
                 """,
                 accountId,
                 clientId,

@@ -19,10 +19,12 @@ from app.evals.ops_probe import (
 from app.evals.portfolio_probe import (
     fetch_holding_version,
     wait_for_account_holdings,
+    wait_for_current_account,
     wait_for_current_client,
     wait_for_portfolio,
     wait_for_portfolio_versions,
     wait_for_run_portfolio,
+    wait_for_view_holdings,
 )
 from app.feed_generator import (
     build_holding_snapshot_payload,
@@ -667,6 +669,64 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
     await ctx.log(f"Entity version bump ok: {version_2.summary()}")
 
 
+def _as_of_date(payload: dict) -> str:
+    """UTC calendar date of last_updated (matches ETL as_of_date)."""
+    return str(payload["last_updated"])[:10]
+
+
+def _expected_view_keys(payload: dict) -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    for account in payload["accounts"]:
+        for holding in account["holdings"]:
+            keys.add((account["account_id"], holding["cusip"]))
+    return keys
+
+
+def _expected_view_quantities(payload: dict) -> dict[tuple[str, str], float]:
+    qty: dict[tuple[str, str], float] = {}
+    for account in payload["accounts"]:
+        for holding in account["holdings"]:
+            qty[(account["account_id"], holding["cusip"])] = float(holding["quantity"])
+    return qty
+
+
+async def _stage_payloads(
+    ctx: EvalCaseContext,
+    *,
+    ops_database_url: str,
+    out_dir: Path,
+    run_id: str,
+    label: str,
+    payloads: list[dict],
+    now: datetime,
+) -> None:
+    """Write payloads to a zip, POST webhook, wait for stager feed_file rows."""
+    generated = write_payload_zip(
+        payloads,
+        out_dir / label,
+        now=now,
+        run_id=run_id,
+        label=label,
+    )
+    path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    await ctx.log(
+        f"Snapshot zip {label}: path={path} clients={len(payloads)} "
+        f"ids={[p['client_id'] for p in payloads]}"
+    )
+    event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
+    # Omit client_id so feed_file count covers every entry in a multi-client zip.
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id,
+        client_id=None,
+        expected_files=len(payloads),
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+
+
 async def _load_holding_snapshot(
     ctx: EvalCaseContext,
     *,
@@ -674,14 +734,54 @@ async def _load_holding_snapshot(
     out_dir: Path,
     run_id: str,
     label: str,
-    holding_offsets: list[int],
+    holding_offsets: list[int] | None = None,
     now: datetime,
     quantity_by_offset: dict[int, float] | None = None,
     first_name: str = "Snapshot",
     last_name: str = "Client",
     email: str | None = None,
+    unique_cusip: bool = True,
+    account_holding_offsets: list[list[int]] | None = None,
 ) -> tuple[str, list[str]]:
-    """POST one snapshot zip and wait for stager; return account_id + current CUSIPs."""
+    """POST one snapshot zip and wait for stager; return first account_id + its CUSIPs."""
+    payload = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label=label,
+        holding_offsets=holding_offsets,
+        now=now,
+        quantity_by_offset=quantity_by_offset,
+        first_name=first_name,
+        last_name=last_name,
+        email=email,
+        unique_cusip=unique_cusip,
+        account_holding_offsets=account_holding_offsets,
+    )
+    account_id = payload["accounts"][0]["account_id"]
+    cusips = [h["cusip"] for h in payload["accounts"][0]["holdings"]]
+    return account_id, cusips
+
+
+async def _load_snapshot_payload(
+    ctx: EvalCaseContext,
+    *,
+    ops_database_url: str,
+    out_dir: Path,
+    run_id: str,
+    label: str,
+    holding_offsets: list[int] | None = None,
+    now: datetime,
+    quantity_by_offset: dict[int, float] | None = None,
+    first_name: str = "Snapshot",
+    last_name: str = "Client",
+    email: str | None = None,
+    unique_cusip: bool = True,
+    account_holding_offsets: list[list[int]] | None = None,
+    status: str = "ACTIVE",
+) -> dict:
+    """POST one snapshot zip and wait for stager; return the client payload."""
     payload = build_holding_snapshot_payload(
         run_id=run_id,
         holding_offsets=holding_offsets,
@@ -690,33 +790,26 @@ async def _load_holding_snapshot(
         first_name=first_name,
         last_name=last_name,
         email=email,
+        unique_cusip=unique_cusip,
+        account_holding_offsets=account_holding_offsets,
+        status=status,
     )
-    generated = write_payload_zip(
-        [payload],
-        out_dir / label,
-        now=now,
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
         run_id=run_id,
         label=label,
+        payloads=[payload],
+        now=now,
     )
-    path = str(generated.zip_path.resolve())
-    checksum = sha256_file(generated.zip_path)
     account_id = payload["accounts"][0]["account_id"]
     cusips = [h["cusip"] for h in payload["accounts"][0]["holdings"]]
     await ctx.log(
-        f"Holding snapshot {label}: path={path} account_id={account_id} "
-        f"cusips={cusips}"
+        f"Holding snapshot {label}: account_id={account_id} cusips={cusips} "
+        f"as_of={_as_of_date(payload)}"
     )
-    event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
-    await wait_for_stager(
-        ops_database_url,
-        event_id=event_id,
-        client_id=payload["client_id"],
-        expected_files=1,
-        timeout_s=120.0,
-        poll_s=0.5,
-        log=ctx.log,
-    )
-    return account_id, cusips
+    return payload
 
 
 async def _holding_snapshot(ctx: EvalCaseContext) -> None:
@@ -1042,6 +1135,559 @@ async def _client_profile_change(ctx: EvalCaseContext) -> None:
     )
 
 
+async def _view_snapshot_matches_feed(ctx: EvalCaseContext) -> None:
+    """v_client_holding rows match a single-account A/B/C feed day."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_snapshot_matches_feed" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+
+    payload = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="abc",
+        holding_offsets=[0, 1, 2],
+        now=t0,
+        quantity_by_offset={0: 11.0, 1: 22.0, 2: 33.0},
+    )
+    account_id = payload["accounts"][0]["account_id"]
+    cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"]}
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=cusips,
+        log=ctx.log,
+    )
+    rows = await wait_for_view_holdings(
+        portfolio_url,
+        client_id=payload["client_id"],
+        as_of_date=_as_of_date(payload),
+        expected_keys=_expected_view_keys(payload),
+        expected_count=3,
+        expected_quantities=_expected_view_quantities(payload),
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"View snapshot matches feed ok: rows={len(rows)} "
+        f"cusips={sorted(r.cusip for r in rows)}"
+    )
+
+
+async def _view_no_cross_feed_security_blowup(ctx: EvalCaseContext) -> None:
+    """Shared CUSIP history must not multiply target client view rows."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_no_cross_feed_security_blowup" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+
+    noise_count = 12
+    noise_payloads = [
+        build_holding_snapshot_payload(
+            run_id=f"{run_id}n{i:02d}",
+            holding_offsets=[0, 1, 2],
+            now=t0 + timedelta(seconds=i),
+            unique_cusip=False,
+            first_name="Noise",
+            last_name=f"Client{i}",
+            email=f"noise-{run_id}-{i}@example.com",
+        )
+        for i in range(noise_count)
+    ]
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="noise_shared_cusip",
+        payloads=noise_payloads,
+        now=t0,
+    )
+    noise0 = noise_payloads[0]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=noise0["accounts"][0]["account_id"],
+        expected_current_cusips={h["cusip"] for h in noise0["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    await ctx.log(f"Noise load ok: {noise_count} clients with shared template CUSIPs")
+
+    target = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="target_abc",
+        holding_offsets=[0, 1, 2],
+        now=t0 + timedelta(seconds=30),
+        unique_cusip=False,
+        first_name="Target",
+        last_name="Client",
+        email=f"target-{run_id}@example.com",
+    )
+    account_id = target["accounts"][0]["account_id"]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in target["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    rows = await wait_for_view_holdings(
+        portfolio_url,
+        client_id=target["client_id"],
+        as_of_date=_as_of_date(target),
+        expected_keys=_expected_view_keys(target),
+        expected_count=3,
+        log=ctx.log,
+    )
+    if len(rows) != 3:
+        raise AssertionError(
+            f"Expected exactly 3 view rows after shared-CUSIP noise, got {len(rows)}"
+        )
+    await ctx.log(
+        f"View no cross-feed security blowup ok: rows={len(rows)} "
+        f"(noise_clients={noise_count})"
+    )
+
+
+async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
+    """Each as_of_date shows that day's holdings only."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_as_of_date_isolation" / run_id
+    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    day1 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day1_ab",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    account_id = day1["accounts"][0]["account_id"]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in day1["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=day1["client_id"],
+        as_of_date=_as_of_date(day1),
+        expected_keys=_expected_view_keys(day1),
+        expected_count=2,
+        log=ctx.log,
+    )
+
+    day2 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day2_a",
+        holding_offsets=[0],
+        now=t0 + timedelta(days=1),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in day2["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=day2["client_id"],
+        as_of_date=_as_of_date(day2),
+        expected_keys=_expected_view_keys(day2),
+        expected_count=1,
+        log=ctx.log,
+    )
+    # Prior feed day must remain unchanged
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=day1["client_id"],
+        as_of_date=_as_of_date(day1),
+        expected_keys=_expected_view_keys(day1),
+        expected_count=2,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"View as-of isolation ok: {_as_of_date(day1)}=AB, {_as_of_date(day2)}=A"
+    )
+
+
+async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
+    """Two accounts on one client appear as separate view groups."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_multi_account_grouping" / run_id
+    t0 = datetime.now(timezone.utc)
+    portfolio_url = ctx.portfolio_database_url
+
+    payload = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="two_accounts",
+        account_holding_offsets=[[0, 1], [2]],
+        now=t0,
+    )
+    acc0 = payload["accounts"][0]
+    acc1 = payload["accounts"][1]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc0["account_id"],
+        expected_current_cusips={h["cusip"] for h in acc0["holdings"]},
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=acc1["account_id"],
+        expected_current_cusips={h["cusip"] for h in acc1["holdings"]},
+        log=ctx.log,
+    )
+    rows = await wait_for_view_holdings(
+        portfolio_url,
+        client_id=payload["client_id"],
+        as_of_date=_as_of_date(payload),
+        expected_keys=_expected_view_keys(payload),
+        expected_count=3,
+        log=ctx.log,
+    )
+    by_account: dict[str, list] = {}
+    for row in rows:
+        by_account.setdefault(row.account_id, []).append(row)
+    if set(by_account) != {acc0["account_id"], acc1["account_id"]}:
+        raise AssertionError(f"Unexpected accounts in view: {sorted(by_account)}")
+    if len(by_account[acc0["account_id"]]) != 2:
+        raise AssertionError(f"ACC-0 expected 2 holdings, got {by_account[acc0['account_id']]}")
+    if len(by_account[acc1["account_id"]]) != 1:
+        raise AssertionError(f"ACC-1 expected 1 holding, got {by_account[acc1['account_id']]}")
+    cash0 = by_account[acc0["account_id"]][0].cash_balance
+    cash1 = by_account[acc1["account_id"]][0].cash_balance
+    if abs(cash0 - float(acc0["cash_balance"])) > 0.001:
+        raise AssertionError(f"ACC-0 cash mismatch: view={cash0} feed={acc0['cash_balance']}")
+    if abs(cash1 - float(acc1["cash_balance"])) > 0.001:
+        raise AssertionError(f"ACC-1 cash mismatch: view={cash1} feed={acc1['cash_balance']}")
+    await ctx.log(
+        f"View multi-account grouping ok: "
+        f"{acc0['account_id']}=2, {acc1['account_id']}=1"
+    )
+
+
+async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
+    """View tracks alternating AB → A → B → AB across as_of dates."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_after_sell_and_readd" / run_id
+    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    steps: list[tuple[str, list[int]]] = [
+        ("day1_ab", [0, 1]),
+        ("day2_a", [0]),
+        ("day3_b", [1]),
+        ("day4_ab", [0, 1]),
+    ]
+    payloads: list[dict] = []
+    account_id = ""
+    for i, (label, offsets) in enumerate(steps):
+        payload = await _load_snapshot_payload(
+            ctx,
+            ops_database_url=ops_database_url,
+            out_dir=out_dir,
+            run_id=run_id,
+            label=label,
+            holding_offsets=offsets,
+            now=t0 + timedelta(days=i),
+        )
+        account_id = payload["accounts"][0]["account_id"]
+        await wait_for_account_holdings(
+            portfolio_url,
+            account_id=account_id,
+            expected_current_cusips={h["cusip"] for h in payload["accounts"][0]["holdings"]},
+            log=ctx.log,
+        )
+        await wait_for_view_holdings(
+            portfolio_url,
+            client_id=payload["client_id"],
+            as_of_date=_as_of_date(payload),
+            expected_keys=_expected_view_keys(payload),
+            expected_count=len(offsets),
+            log=ctx.log,
+        )
+        payloads.append(payload)
+
+    # Spot-check day1 still AB after later sells/re-adds
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=payloads[0]["client_id"],
+        as_of_date=_as_of_date(payloads[0]),
+        expected_keys=_expected_view_keys(payloads[0]),
+        expected_count=2,
+        log=ctx.log,
+    )
+    await ctx.log(
+        "View after sell and re-add ok: "
+        + " → ".join(
+            f"{_as_of_date(p)}={len(p['accounts'][0]['holdings'])}" for p in payloads
+        )
+    )
+
+
+async def _view_empty_holdings_day(ctx: EvalCaseContext) -> None:
+    """Full sell-off day yields zero view rows for that as_of_date."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_empty_holdings_day" / run_id
+    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    seeded = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="seed_ab",
+        holding_offsets=[0, 1],
+        now=t0,
+    )
+    account_id = seeded["accounts"][0]["account_id"]
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={h["cusip"] for h in seeded["accounts"][0]["holdings"]},
+        log=ctx.log,
+    )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=seeded["client_id"],
+        as_of_date=_as_of_date(seeded),
+        expected_count=2,
+        expected_keys=_expected_view_keys(seeded),
+        log=ctx.log,
+    )
+
+    empty = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="sell_all",
+        holding_offsets=[],
+        now=t0 + timedelta(days=1),
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=set(),
+        log=ctx.log,
+    )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=empty["client_id"],
+        as_of_date=_as_of_date(empty),
+        expected_count=0,
+        expected_keys=set(),
+        log=ctx.log,
+    )
+    # Prior day still has holdings
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=seeded["client_id"],
+        as_of_date=_as_of_date(seeded),
+        expected_count=2,
+        expected_keys=_expected_view_keys(seeded),
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"View empty holdings day ok: {_as_of_date(seeded)}=2, "
+        f"{_as_of_date(empty)}=0"
+    )
+
+
+async def _assert_status_with_holdings(
+    ctx: EvalCaseContext,
+    *,
+    portfolio_url: str,
+    account_id: str,
+    status: str,
+    min_version: int,
+    expected_cusips: set[str],
+) -> None:
+    await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status=status,
+        min_version=min_version,
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=expected_cusips,
+        log=ctx.log,
+    )
+
+
+async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
+    """Walk every soft status with holdings, then CLOSED clears the book."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "account_status_lifecycle" / run_id
+    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    # Soft holds keep the book; CLOSED is end-of-life (empty holdings expected).
+    soft_steps: list[tuple[str, str]] = [
+        ("active_ab", "ACTIVE"),
+        ("pending_ab", "PENDING"),
+        ("updating_ab", "UPDATING"),
+        ("inactive_ab", "INACTIVE"),
+        ("suspended_ab", "SUSPENDED"),
+    ]
+    account_id = ""
+    cusips: set[str] = set()
+    for day, (label, status) in enumerate(soft_steps):
+        payload = await _load_snapshot_payload(
+            ctx,
+            ops_database_url=ops_database_url,
+            out_dir=out_dir,
+            run_id=run_id,
+            label=label,
+            holding_offsets=[0, 1],
+            now=t0 + timedelta(days=day),
+            status=status,
+        )
+        account_id = payload["accounts"][0]["account_id"]
+        cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"]}
+        await _assert_status_with_holdings(
+            ctx,
+            portfolio_url=portfolio_url,
+            account_id=account_id,
+            status=status,
+            min_version=day + 1,
+            expected_cusips=cusips,
+        )
+        await ctx.log(f"Soft status {status} kept holdings={sorted(cusips)}")
+
+    await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="closed_empty",
+        holding_offsets=[],
+        now=t0 + timedelta(days=len(soft_steps)),
+        status="CLOSED",
+    )
+    await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status="CLOSED",
+        min_version=len(soft_steps) + 1,
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips=set(),
+        log=ctx.log,
+    )
+    await ctx.log(
+        "Account status lifecycle ok: "
+        "ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED (AB) → CLOSED(empty)"
+    )
+
+
+async def _account_status_aliases(ctx: EvalCaseContext) -> None:
+    """Feed status aliases normalize to canonical enum values; holdings stay."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "account_status_aliases" / run_id
+    t0 = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    # (feed status string, expected DB canonical, label)
+    alias_steps: list[tuple[str, str, str]] = [
+        ("Active", "ACTIVE", "alias_active"),
+        ("Under Review", "PENDING", "alias_under_review"),
+        ("Account Updated", "UPDATING", "alias_account_updated"),
+        ("Restricted", "INACTIVE", "alias_restricted"),
+        ("Suspended", "SUSPENDED", "alias_suspended"),
+        ("Closed", "CLOSED", "alias_closed"),
+    ]
+    account_id = ""
+    for day, (feed_status, canonical, label) in enumerate(alias_steps):
+        holdings = [] if canonical == "CLOSED" else [0, 1]
+        payload = await _load_snapshot_payload(
+            ctx,
+            ops_database_url=ops_database_url,
+            out_dir=out_dir,
+            run_id=run_id,
+            label=label,
+            holding_offsets=holdings,
+            now=t0 + timedelta(days=day),
+            status=feed_status,
+        )
+        account_id = payload["accounts"][0]["account_id"]
+        expected_cusips = {h["cusip"] for h in payload["accounts"][0]["holdings"]}
+        await wait_for_current_account(
+            portfolio_url,
+            account_id=account_id,
+            status=canonical,
+            min_version=day + 1,
+            log=ctx.log,
+        )
+        await wait_for_account_holdings(
+            portfolio_url,
+            account_id=account_id,
+            expected_current_cusips=expected_cusips,
+            log=ctx.log,
+        )
+        await ctx.log(
+            f"Alias ok: feed={feed_status!r} → {canonical} "
+            f"holdings={sorted(expected_cusips) if expected_cusips else '[]'}"
+        )
+
+    await ctx.log(
+        "Account status aliases ok: "
+        "Active/Under Review/Account Updated/Restricted/Suspended/Closed"
+    )
+
+
 GOLDEN_CASES: list[EvalCase] = [
     EvalCase(
         case_id="checksum_match",
@@ -1158,5 +1804,78 @@ GOLDEN_CASES: list[EvalCase] = [
             "version_number is at least 2."
         ),
         run=_client_profile_change,
+    ),
+    EvalCase(
+        case_id="view_snapshot_matches_feed",
+        name="View rows match feed snapshot",
+        description=(
+            "Load A,B,C for one account; assert v_client_holding has exactly those "
+            "three rows with matching CUSIPs and quantities for that as_of_date."
+        ),
+        run=_view_snapshot_matches_feed,
+    ),
+    EvalCase(
+        case_id="view_no_cross_feed_security_blowup",
+        name="Shared CUSIP history does not inflate view",
+        description=(
+            "Load many other clients on shared template CUSIPs, then a target with "
+            "three holdings; assert v_client_holding still returns exactly 3 rows "
+            "(regression for overlap-join cartesian blowup)."
+        ),
+        run=_view_no_cross_feed_security_blowup,
+    ),
+    EvalCase(
+        case_id="view_as_of_date_isolation",
+        name="View isolates holdings by as_of_date",
+        description=(
+            "Day1 A,B then day2 A only; each as_of_date's view matches that day, "
+            "and day1 stays AB after day2 loads."
+        ),
+        run=_view_as_of_date_isolation,
+    ),
+    EvalCase(
+        case_id="view_multi_account_grouping",
+        name="View groups holdings by account",
+        description=(
+            "One client with ACC-0 (A,B) and ACC-1 (C); view has 3 rows split by "
+            "account_id with matching per-account cash_balance."
+        ),
+        run=_view_multi_account_grouping,
+    ),
+    EvalCase(
+        case_id="view_after_sell_and_readd",
+        name="View tracks sell and re-add across days",
+        description=(
+            "AB → A → B → AB across four as_of dates; view matches each day and "
+            "prior days remain stable."
+        ),
+        run=_view_after_sell_and_readd,
+    ),
+    EvalCase(
+        case_id="view_empty_holdings_day",
+        name="View empty after full sell-off",
+        description=(
+            "Seed A,B then load empty holdings; sell-off as_of_date has 0 view "
+            "rows while the prior day still shows A,B."
+        ),
+        run=_view_empty_holdings_day,
+    ),
+    EvalCase(
+        case_id="account_status_lifecycle",
+        name="Account status soft hold vs closed",
+        description=(
+            "ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep A,B holdings; "
+            "CLOSED with empty book clears current holdings. DB enum enforced."
+        ),
+        run=_account_status_lifecycle,
+    ),
+    EvalCase(
+        case_id="account_status_aliases",
+        name="Account status feed aliases normalize",
+        description=(
+            "Feed aliases (Under Review, Account Updated, Restricted, …) persist "
+            "as canonical enum values; soft aliases keep holdings; Closed clears."
+        ),
+        run=_account_status_aliases,
     ),
 ]

@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import pytest
 
+from datetime import date
+
 from app.evals.portfolio_probe import (
     CurrentClient,
     EntityVersion,
     PortfolioSnapshot,
     PortfolioVersionSnapshot,
+    ViewHoldingRow,
     wait_for_account_holdings,
     wait_for_current_client,
     wait_for_portfolio,
     wait_for_portfolio_versions,
     wait_for_run_portfolio,
+    wait_for_view_holdings,
 )
 
 
@@ -259,6 +263,49 @@ async def test_wait_for_account_holdings_succeeds(
     )
     assert current == {"AAAA11111", "BBBB22222"}
     assert any("Account holdings ready" in line for line in logs)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_view_holdings_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"n": 0}
+    logs: list[str] = []
+
+    async def fake_fetch(database_url: str, **kwargs) -> list[ViewHoldingRow]:
+        del database_url
+        calls["n"] += 1
+        if calls["n"] < 2:
+            return []
+        return [
+            ViewHoldingRow(
+                client_id=kwargs["client_id"],
+                as_of_date=date(2026, 8, 2),
+                account_id="ACC-1",
+                cusip="AAAA11111",
+                quantity=10.0,
+                cash_balance=1000.0,
+                market_value=2550.0,
+            )
+        ]
+
+    async def capture(message: str) -> None:
+        logs.append(message)
+
+    monkeypatch.setattr("app.evals.portfolio_probe.fetch_view_holdings", fake_fetch)
+    monkeypatch.setattr("app.evals.portfolio_probe.asyncio.sleep", _noop_sleep)
+
+    rows = await wait_for_view_holdings(
+        "postgresql://example",
+        client_id="CLT-1",
+        as_of_date="2026-08-02",
+        expected_keys={("ACC-1", "AAAA11111")},
+        expected_count=1,
+        expected_quantities={("ACC-1", "AAAA11111"): 10.0},
+        timeout_s=5,
+        poll_s=0.01,
+        log=capture,
+    )
+    assert len(rows) == 1
+    assert any("View holdings ready" in line for line in logs)
 
 
 async def _noop_sleep(_: float) -> None:

@@ -124,19 +124,34 @@ def build_client_payload(
     }
 
 
+# Canonical portfolio.account_status values (plus ETL aliases for soft holds / closed).
+ACCOUNT_STATUSES = (
+    "ACTIVE",
+    "PENDING",
+    "UPDATING",
+    "INACTIVE",
+    "SUSPENDED",
+    "CLOSED",
+)
+
+
 def build_holding(
     *,
     run_id: str,
     holding_offset: int,
     quantity: float | None = None,
+    unique_cusip: bool = True,
 ) -> dict[str, Any]:
-    """One holding with a stable unique CUSIP for run_id + offset (for snapshot evals)."""
-    ticker, _base_cusip, description, price, asset_class = HOLDING_TEMPLATES[
+    """One holding; unique_cusip=False reuses HOLDING_TEMPLATES CUSIPs (shared-security tests)."""
+    ticker, base_cusip, description, price, asset_class = HOLDING_TEMPLATES[
         holding_offset % len(HOLDING_TEMPLATES)
     ]
-    cusip = _unique_cusip(run_id, 1, holding_offset)
-    ticker = f"{ticker[:3]}{run_id[:3].upper()}{holding_offset}"
-    description = f"{description} ({run_id})"
+    if unique_cusip:
+        cusip = _unique_cusip(run_id, 1, holding_offset)
+        ticker = f"{ticker[:3]}{run_id[:3].upper()}{holding_offset}"
+        description = f"{description} ({run_id})"
+    else:
+        cusip = base_cusip
     qty = float(10 + holding_offset * 5) if quantity is None else float(quantity)
     market_value = round(qty * price, 2)
     return {
@@ -154,48 +169,71 @@ def build_holding(
 def build_holding_snapshot_payload(
     *,
     run_id: str,
-    holding_offsets: list[int],
+    holding_offsets: list[int] | None = None,
     now: datetime | None = None,
     quantity_by_offset: dict[int, float] | None = None,
     first_name: str = "Snapshot",
     last_name: str = "Client",
     email: str | None = None,
+    unique_cusip: bool = True,
+    account_holding_offsets: list[list[int]] | None = None,
+    client_index: int = 1,
+    status: str = "ACTIVE",
 ) -> dict[str, Any]:
-    """Single-account client feed with an explicit holding set (full snapshot semantics)."""
+    """Client feed with explicit holding sets (full snapshot semantics).
+
+    Pass ``holding_offsets`` for one account, or ``account_holding_offsets`` for
+    multiple accounts (e.g. ``[[0, 1], [2]]`` → ACC-…-0 with A,B and ACC-…-1 with C).
+    ``status`` is written on every account (canonical portfolio.account_status).
+    """
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     else:
         moment = moment.astimezone(timezone.utc)
 
-    holdings: list[dict[str, Any]] = []
-    total_holdings_value = 0.0
-    for offset in holding_offsets:
-        qty = None if quantity_by_offset is None else quantity_by_offset.get(offset)
-        holding = build_holding(run_id=run_id, holding_offset=offset, quantity=qty)
-        holdings.append(holding)
-        total_holdings_value += float(holding["market_value"])
+    if account_holding_offsets is not None:
+        per_account = account_holding_offsets
+    elif holding_offsets is not None:
+        per_account = [holding_offsets]
+    else:
+        raise ValueError("holding_offsets or account_holding_offsets is required")
 
-    cash_balance = 1000.0
-    account_id = f"ACC-{run_id}-1-0"
-    return {
-        "client_id": f"CLT-{run_id}-1",
-        "first_name": first_name,
-        "last_name": last_name,
-        "email": email if email is not None else f"snapshot-{run_id}@example.com",
-        "accounts": [
+    accounts: list[dict[str, Any]] = []
+    for account_offset, offsets in enumerate(per_account):
+        holdings: list[dict[str, Any]] = []
+        total_holdings_value = 0.0
+        for offset in offsets:
+            qty = None if quantity_by_offset is None else quantity_by_offset.get(offset)
+            holding = build_holding(
+                run_id=run_id,
+                holding_offset=offset,
+                quantity=qty,
+                unique_cusip=unique_cusip,
+            )
+            holdings.append(holding)
+            total_holdings_value += float(holding["market_value"])
+        cash_balance = 1000.0 + account_offset * 25.0
+        accounts.append(
             {
-                "account_id": account_id,
-                "account_type": "INDIVIDUAL",
+                "account_id": f"ACC-{run_id}-{client_index}-{account_offset}",
+                "account_type": "INDIVIDUAL" if account_offset == 0 else "ROTH_IRA",
                 "custodian": "Apex Clearing",
                 "opened_date": "2023-03-15",
-                "status": "ACTIVE",
+                "status": status,
                 "holdings": holdings,
                 "cash_balance": cash_balance,
                 "total_value": round(total_holdings_value + cash_balance, 2),
             }
-        ],
-        "advisor_id": f"ADV-{run_id}-1",
+        )
+
+    return {
+        "client_id": f"CLT-{run_id}-{client_index}",
+        "first_name": first_name,
+        "last_name": last_name,
+        "email": email if email is not None else f"snapshot-{run_id}@example.com",
+        "accounts": accounts,
+        "advisor_id": f"ADV-{run_id}-{client_index}",
         "last_updated": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 

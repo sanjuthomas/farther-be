@@ -1,6 +1,7 @@
 package com.farther.etl.load;
 
 import com.farther.etl.entity.Account;
+import com.farther.etl.entity.AccountStatus;
 import com.farther.etl.entity.Advisor;
 import com.farther.etl.entity.Client;
 import com.farther.etl.entity.ClientPortfolio;
@@ -60,6 +61,12 @@ public class PortfolioLoadService {
         Client client = portfolio.getClient();
 
         for (Account account : portfolio.getAccounts()) {
+            AccountStatus status = AccountStatus.fromFeed(account.getStatus());
+            account.setStatus(status.name());
+            // CLOSED: custodian should send an empty book (CLOSED+holdings → DLQ later).
+            if (status.isClosed()) {
+                account.setHoldings(List.of());
+            }
             totalValueValidator.validate(account);
         }
 
@@ -77,7 +84,13 @@ public class PortfolioLoadService {
         }
 
         for (Account account : portfolio.getAccounts()) {
+            AccountStatus status = AccountStatus.valueOf(account.getStatus());
             upsertAccount(account, client.getClientId(), asOfDate, eventTs, now);
+            if (status.isClosed()) {
+                // End-of-life: close every current holding; do not insert from feed.
+                closeAbsentHoldings(account.getAccountId(), Set.of(), now);
+                continue;
+            }
             Set<Long> presentSecurityIds = new HashSet<>();
             List<Holding> holdings =
                     account.getHoldings() == null ? List.of() : account.getHoldings();

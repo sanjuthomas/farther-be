@@ -46,7 +46,7 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first 
 | `total_value` | **Stored on `account`.** ETL still validates feed `total_value` ≈ `cash_balance + sum(holdings.market_value)`. Query day balances via `as_of_date` |
 | `as_of_date` | On `account`: UTC date of feed `last_updated` |
 | Removed holdings | Per account: feed list is a full snapshot — ETL closes current holdings whose security is absent from the feed (no replacement row) |
-| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` (filter `client_id` + `as_of_date`) |
+| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — point-in-time at `account.in` (filter `client_id` + `as_of_date`) |
 | Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s require a **current** parent at **COMMIT** |
 
 ### Versioning mechanics
@@ -105,7 +105,7 @@ erDiagram
         text account_type
         text custodian
         date opened_date
-        text status
+        account_status status
         numeric cash_balance
         numeric total_value
         date as_of_date
@@ -182,7 +182,7 @@ erDiagram
 | `account_type` | text | e.g. `INDIVIDUAL`, `ROTH_IRA` |
 | `custodian` | text | |
 | `opened_date` | date | |
-| `status` | text | e.g. `ACTIVE` |
+| `status` | `portfolio.account_status` | `ACTIVE` / `PENDING` / `UPDATING` / `INACTIVE` / `SUSPENDED` / `CLOSED` |
 | `cash_balance` | numeric(20,4) | USD |
 | `total_value` | numeric(20,4) | USD — custodian account total from feed |
 | `as_of_date` | date | UTC date of feed `last_updated` |

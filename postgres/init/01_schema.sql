@@ -89,6 +89,18 @@ COMMENT ON COLUMN portfolio.client.event_timestamp IS
 -- account (cash_balance + total_value USD; as_of_date = UTC date of feed last_updated)
 -- ---------------------------------------------------------------------------
 
+CREATE TYPE portfolio.account_status AS ENUM (
+    'ACTIVE',
+    'PENDING',
+    'UPDATING',
+    'INACTIVE',
+    'SUSPENDED',
+    'CLOSED'
+);
+
+COMMENT ON TYPE portfolio.account_status IS
+  'Operational/verification status. Soft holds (PENDING/UPDATING/INACTIVE/SUSPENDED) keep holdings; CLOSED expects an empty book.';
+
 CREATE TABLE portfolio.account (
     id               BIGSERIAL PRIMARY KEY,
     account_id       TEXT           NOT NULL,
@@ -97,7 +109,7 @@ CREATE TABLE portfolio.account (
     account_type     TEXT           NOT NULL,
     custodian        TEXT           NOT NULL,
     opened_date      DATE           NOT NULL,
-    status           TEXT           NOT NULL,
+    status           portfolio.account_status NOT NULL,
     cash_balance     NUMERIC(20, 4) NOT NULL,
     total_value      NUMERIC(20, 4) NOT NULL,
     as_of_date       DATE           NOT NULL,
@@ -126,7 +138,8 @@ COMMENT ON COLUMN portfolio.account.total_value IS
   'Custodian account total (cash + holdings) in USD from the feed; persisted for as-of-day balance queries.';
 COMMENT ON COLUMN portfolio.account.as_of_date IS
   'Business/as-of calendar date for this snapshot: UTC date portion of feed last_updated (same instant as event_timestamp). Prefer over value_date (settlement jargon).';
-COMMENT ON COLUMN portfolio.account.status IS 'Feed status, e.g. ACTIVE.';
+COMMENT ON COLUMN portfolio.account.status IS
+  'Canonical status (ACTIVE/PENDING/UPDATING/INACTIVE/SUSPENDED/CLOSED). ETL normalizes feed aliases before insert.';
 COMMENT ON COLUMN portfolio.account.account_type IS 'Feed account_type, e.g. INDIVIDUAL, ROTH_IRA.';
 
 -- ---------------------------------------------------------------------------
@@ -307,7 +320,8 @@ CREATE CONSTRAINT TRIGGER holding_requires_current_security
 -- ---------------------------------------------------------------------------
 -- CQRS read model: holdings for a client feed day (as_of_date)
 -- ---------------------------------------------------------------------------
--- Align holding/client/security versions to the account snapshot window [in, out).
+-- Point-in-time at the account snapshot's "in" (not a window overlap).
+-- Overlap joins explode when shared securities are version-bumped by other feeds.
 -- Filter in the app: WHERE client_id = ? AND as_of_date = ?.
 
 CREATE OR REPLACE VIEW portfolio.v_client_holding AS
@@ -339,16 +353,16 @@ SELECT
 FROM portfolio.account a
 JOIN portfolio.client c
   ON c.client_id = a.client_id
- AND c."in" < a."out"
+ AND c."in" <= a."in"
  AND c."out" > a."in"
 JOIN portfolio.holding h
   ON h.account_id = a.account_id
- AND h."in" < a."out"
+ AND h."in" <= a."in"
  AND h."out" > a."in"
 JOIN portfolio.security s
   ON s.security_id = h.security_id
- AND s."in" < a."out"
+ AND s."in" <= a."in"
  AND s."out" > a."in";
 
 COMMENT ON VIEW portfolio.v_client_holding IS
-  'CQRS read model: one denormalized row per holding for an account feed day. Filter by client_id and as_of_date.';
+  'CQRS read model: one denormalized row per holding for an account feed day (PIT at account.in). Filter by client_id and as_of_date.';
