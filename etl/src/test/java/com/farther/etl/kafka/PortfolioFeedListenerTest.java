@@ -122,4 +122,35 @@ class PortfolioFeedListenerTest {
         verify(ack, never()).acknowledge();
         verify(feedDlqService, never()).recordPoison(any(), any(), any(), anyInt());
     }
+
+    @Test
+    void invalidCoordinatesWriteDlqThenAck() throws Exception {
+        listener.onMessage("not-json", record, ack);
+
+        verify(feedDlqService)
+                .record(
+                        any(),
+                        eq("not-json"),
+                        eq(FeedErrorCode.COORDINATES_INVALID),
+                        any(),
+                        eq("portfolio"),
+                        eq(0),
+                        eq(42L),
+                        eq(1));
+        verify(ack).acknowledge();
+        verify(portfolioLoadService, never()).loadFeedFile(any());
+    }
+
+    @Test
+    void transientFailureAfterRetryExhaustionIsRethrown() throws Exception {
+        doThrow(new DataAccessResourceFailureException("db down"))
+                .when(portfolioLoadService)
+                .loadFeedFile(any());
+
+        assertThatThrownBy(() -> listener.onMessage(
+                        "{\"client_id\":\"CLT-1\",\"absolute_path\":\"/x\"}", record, ack))
+                .isInstanceOf(DataAccessResourceFailureException.class);
+        verify(ack, never()).acknowledge();
+        verify(feedDlqService, never()).recordPoison(any(), any(), any(), anyInt());
+    }
 }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.farther.etl.load.ConcurrentVersionException;
 import java.nio.file.NoSuchFileException;
+import java.util.concurrent.CompletionException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -21,6 +22,8 @@ class FeedFailureClassifierTest {
                 .isTrue();
         assertThat(FeedFailureClassifier.isPoison(new DataIntegrityViolationException("uq")))
                 .isTrue();
+        assertThat(FeedFailureClassifier.isPoison(new RuntimeException("unknown account status FROZEN")))
+                .isTrue();
         assertThat(FeedFailureClassifier.isTransient(new ConcurrentVersionException("c")))
                 .isTrue();
         assertThat(FeedFailureClassifier.isTransient(new DataAccessResourceFailureException("db")))
@@ -28,6 +31,19 @@ class FeedFailureClassifierTest {
         assertThat(FeedFailureClassifier.isTransient(
                         new PoisonFeedException(FeedErrorCode.TOTAL_VALUE, "x")))
                 .isFalse();
+        assertThat(FeedFailureClassifier.isTransient(new DataIntegrityViolationException("uq")))
+                .isFalse();
+    }
+
+    @Test
+    void unwrapsCompletionAndMeaningfulCauses() {
+        Throwable wrapped = new CompletionException(
+                new PoisonFeedException(FeedErrorCode.CLOSED_WITH_HOLDINGS, "closed+holdings"));
+        assertThat(FeedFailureClassifier.root(wrapped))
+                .isInstanceOf(PoisonFeedException.class);
+        assertThat(FeedFailureClassifier.isPoison(wrapped)).isTrue();
+        assertThat(FeedFailureClassifier.errorCode(wrapped))
+                .isEqualTo(FeedErrorCode.CLOSED_WITH_HOLDINGS);
     }
 
     @Test
@@ -39,6 +55,15 @@ class FeedFailureClassifierTest {
                 .isEqualTo(FeedErrorCode.TOTAL_VALUE);
         assertThat(FeedFailureClassifier.errorCode(new NoSuchFileException("/x")))
                 .isEqualTo(FeedErrorCode.STAGING_FILE_MISSING);
+        assertThat(FeedFailureClassifier.errorCode(new DataIntegrityViolationException("uq")))
+                .isEqualTo(FeedErrorCode.DATA_INTEGRITY);
+        assertThat(FeedFailureClassifier.errorCode(
+                        new IllegalArgumentException("Unknown account status: FROZEN")))
+                .isEqualTo(FeedErrorCode.UNKNOWN_STATUS);
+        assertThat(FeedFailureClassifier.errorCode(new IllegalArgumentException("accounts must be non-empty")))
+                .isEqualTo(FeedErrorCode.MISSING_FIELD);
+        assertThat(FeedFailureClassifier.errorCode(new IllegalArgumentException("other")))
+                .isEqualTo(FeedErrorCode.MISSING_FIELD);
         assertThat(FeedFailureClassifier.errorCode(new IllegalStateException("boom")))
                 .isEqualTo(FeedErrorCode.UNKNOWN);
     }
