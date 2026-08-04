@@ -186,7 +186,23 @@ farther-be/
 - **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce coverage + lint/format on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
   - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
   - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
-  - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches 70)
+  - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches **70**)
+- **Before commit or push (mandatory for agents):** for every module you changed, run that module’s **same CI gate locally** and only commit/push when it passes. Do **not** commit/push on a red local gate (coverage, lint, format, or tests). Prefer the full module commands above—not a single test file—so branch/line thresholds match Actions. Examples:
+
+```bash
+# portfolio-ui / ops-console
+cd portfolio-ui && npm run lint && npm run format:check && npm test
+cd ops-console && npm run lint && npm run format:check && npm test
+
+# harness
+cd harness && ruff check app tests && ruff format --check app tests && pytest
+
+# Java (ingest-api / stager / etl)
+cd ingest-api && mvn -B verify
+cd stager && mvn -B verify
+cd etl && mvn -B verify
+```
+
 - **Mutation testing (Pitest)** for `ingest-api`, `stager`, and `etl`: mutation score **≥ 80%**.
   - Configured via `pitest-maven` + `pitest-junit5-plugin` in each module’s `pom.xml`.
   - **Before commit or push** of changes under those modules, run Pitest for every touched Java app and ensure the mutation gate passes (do not commit/push on a failing score):

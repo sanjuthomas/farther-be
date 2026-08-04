@@ -97,6 +97,31 @@ describe("HoldingsTable", () => {
     expect(screen.queryByText("25.0000000000")).toBeNull();
   });
 
+  it("passes through non-numeric money and quantity values", () => {
+    render(
+      <HoldingsTable
+        portfolio={{
+          clientId: "CLT-1",
+          asOfDate: "2026-08-02",
+          holdings: [
+            holding({
+              accountId: "ACC-1",
+              ticker: "BAD",
+              securityId: 9,
+              quantity: "n/a",
+              price: "n/a",
+              marketValue: "n/a",
+              costBasis: "n/a",
+              cashBalance: "n/a",
+              accountTotalValue: "n/a",
+            }),
+          ],
+        }}
+      />,
+    );
+    expect(screen.getAllByText("n/a").length).toBeGreaterThanOrEqual(4);
+  });
+
   it("renders empty state", () => {
     render(
       <HoldingsTable
