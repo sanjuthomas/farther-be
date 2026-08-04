@@ -68,6 +68,35 @@ describe("HoldingsTable", () => {
     expect(screen.getAllByText("Cash")).toHaveLength(2);
   });
 
+  it("formats quantity with at most two decimal places", () => {
+    render(
+      <HoldingsTable
+        portfolio={{
+          clientId: "CLT-1",
+          asOfDate: "2026-08-02",
+          holdings: [
+            holding({
+              accountId: "ACC-1",
+              ticker: "FRAC",
+              securityId: 7,
+              quantity: "12.9900000000",
+            }),
+            holding({
+              accountId: "ACC-1",
+              ticker: "WHOLE",
+              securityId: 8,
+              quantity: "25.0000000000",
+            }),
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("12.99")).toBeTruthy();
+    expect(screen.getByText("25")).toBeTruthy();
+    expect(screen.queryByText("12.9900000000")).toBeNull();
+    expect(screen.queryByText("25.0000000000")).toBeNull();
+  });
+
   it("renders empty state", () => {
     render(
       <HoldingsTable

@@ -23,6 +23,16 @@ function money(value: string): string {
   });
 }
 
+/** Share quantity: at most two fractional digits (e.g. 12.99). */
+function quantity(value: string): string {
+  const n = Number(value);
+  if (Number.isNaN(n)) return value;
+  return n.toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 export function groupHoldingsByAccount(holdings: HoldingRow[]): AccountGroup[] {
   const byAccount = new Map<string, AccountGroup>();
   for (const row of holdings) {
@@ -102,7 +112,7 @@ export function HoldingsTable({ portfolio }: Props) {
                     <td>{row.ticker}</td>
                     <td className="desc">{row.securityDescription}</td>
                     <td>{row.cusip}</td>
-                    <td>{row.quantity}</td>
+                    <td>{quantity(row.quantity)}</td>
                     <td>{money(row.price)}</td>
                     <td>{money(row.marketValue)}</td>
                     <td>{money(row.costBasis)}</td>
