@@ -126,7 +126,12 @@ async def _checksum_match(ctx: EvalCaseContext) -> None:
     await ctx.log("Generating zip for checksum match case (N=2)")
     # Unique run_id so accepted feed uses distinct CUSIPs (avoids parallel ETL
     # races on security_current_cusip_ticker_uq when N>1 shares templates).
-    generated = generate_zip(2, ctx.output_dir / "evals" / "checksum_match", run_id=new_run_id())
+    generated = generate_zip(
+        2,
+        ctx.output_dir / "evals" / "checksum_match",
+        run_id=new_run_id(),
+        now=_historic_feed_base(),
+    )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     await ctx.log(f"Created {absolute_path}")
@@ -150,7 +155,9 @@ async def _checksum_match(ctx: EvalCaseContext) -> None:
 
 async def _checksum_mismatch(ctx: EvalCaseContext) -> None:
     await ctx.log("Generating zip for checksum mismatch case (N=1)")
-    generated = generate_zip(1, ctx.output_dir / "evals" / "checksum_mismatch")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "checksum_mismatch", now=_historic_feed_base()
+    )
     absolute_path = str(generated.zip_path.resolve())
     real_checksum = sha256_file(generated.zip_path)
     bogus_checksum = "0" * 64
@@ -236,7 +243,9 @@ async def _unsupported_checksum_algorithm(ctx: EvalCaseContext) -> None:
 async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
     """Same landing zip path twice must fail unique absolute_path as 400 rejected."""
     await ctx.log("Generating zip for duplicate absolute_path case (N=1)")
-    generated = generate_zip(1, ctx.output_dir / "evals" / "duplicate_absolute_path")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "duplicate_absolute_path", now=_historic_feed_base()
+    )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     await ctx.log(f"Created {absolute_path}")
@@ -280,7 +289,9 @@ async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
 async def _duplicate_event_id_idempotent(ctx: EvalCaseContext) -> None:
     """Re-POST same event_id + absolute_path is at-least-once safe (202 accepted)."""
     await ctx.log("Generating zip for duplicate event_id idempotent case (N=1)")
-    generated = generate_zip(1, ctx.output_dir / "evals" / "duplicate_event_id_idempotent")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "duplicate_event_id_idempotent", now=_historic_feed_base()
+    )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     event_id = f"evt-dedupe-{uuid4().hex}"
@@ -426,7 +437,10 @@ async def _staging_checksum_failed_dlq(ctx: EvalCaseContext) -> None:
     run_id = new_run_id()
     await ctx.log(f"Staging checksum DLQ: generating valid zip run_id={run_id}")
     generated = generate_zip(
-        1, ctx.output_dir / "evals" / "staging_checksum_failed_dlq", run_id=run_id
+        1,
+        ctx.output_dir / "evals" / "staging_checksum_failed_dlq",
+        run_id=run_id,
+        now=_historic_feed_base(),
     )
     zip_path = generated.zip_path.resolve()
     absolute_path = str(zip_path)
@@ -456,7 +470,9 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     await ctx.log(f"Stager e2e: generating unique zip (N=1) run_id={run_id}")
-    generated = generate_zip(1, ctx.output_dir / "evals" / "stager_e2e", run_id=run_id)
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "stager_e2e", run_id=run_id, now=_historic_feed_base()
+    )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     client_id = generated.payloads[0]["client_id"]
@@ -502,7 +518,9 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     run_id = new_run_id()
     await ctx.log(f"E2E start: generating unique zip (N=1) run_id={run_id} for portfolio pipeline")
     t0 = time.perf_counter()
-    generated = generate_zip(1, ctx.output_dir / "evals" / "pipeline_e2e", run_id=run_id)
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "pipeline_e2e", run_id=run_id, now=_historic_feed_base()
+    )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
     expected = generated.payloads[0]
@@ -604,6 +622,7 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
         client_count,
         ctx.output_dir / "evals" / "multi_client_pipeline",
         run_id=run_id,
+        now=_historic_feed_base(),
     )
     absolute_path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
@@ -678,7 +697,7 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
     portfolio_url = ctx.portfolio_database_url
     await ctx.log(f"Entity version bump: first load run_id={run_id}")
 
-    t1 = datetime.now(UTC)
+    t1 = _historic_feed_base()
     first = generate_zip(1, out_dir / "v1", now=t1, run_id=run_id)
     first_path = str(first.zip_path.resolve())
     first_checksum = sha256_file(first.zip_path)
@@ -803,7 +822,7 @@ async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "duplicate_payload_checksum_skip" / run_id
     portfolio_url = ctx.portfolio_database_url
-    now = datetime.now(UTC)
+    now = _historic_feed_base()
 
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -999,6 +1018,20 @@ def _as_of_date(payload: dict) -> str:
     return str(payload["last_updated"])[:10]
 
 
+def _historic_feed_base(*, span_days: int = 0) -> datetime:
+    """UTC noon far enough in the past that ``base + span_days`` is still before now.
+
+    ETL rejects ``last_updated`` after current UTC (``FUTURE_LAST_UPDATED``). Every
+    feed eval must use a historic stamp — never ``datetime.now`` — except the
+    intentional future-DLQ case.
+    """
+    now = datetime.now(UTC)
+    base = (now - timedelta(days=span_days + 1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    while base + timedelta(days=span_days) >= now:
+        base -= timedelta(days=1)
+    return base
+
+
 def _feed_cash_amount(account: dict) -> float:
     for holding in account.get("holdings") or []:
         if holding.get("cusip") == CASH_CUSIP:
@@ -1155,7 +1188,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_snapshot" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     # 1) Seed A,B
@@ -1298,7 +1331,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_alternating" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base(span_days=3)
     portfolio_url = ctx.portfolio_database_url
 
     # Day 1: A, B
@@ -1391,7 +1424,7 @@ async def _client_profile_change(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "client_profile_change" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
     client_id = f"CLT-{run_id}-1"
 
@@ -1466,7 +1499,7 @@ async def _client_advisor_change(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "client_advisor_change" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -1544,7 +1577,7 @@ async def _malformed_json_no_partial_write(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "malformed_json_no_partial_write" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -1651,7 +1684,7 @@ async def _view_snapshot_matches_feed(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_snapshot_matches_feed" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     payload = await _load_snapshot_payload(
@@ -1694,7 +1727,7 @@ async def _view_no_cross_feed_security_blowup(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_no_cross_feed_security_blowup" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     noise_count = 12
@@ -1774,7 +1807,7 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_as_of_date_isolation" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -1875,7 +1908,7 @@ async def _view_three_day_holding_changes(ctx: EvalCaseContext) -> None:
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_three_day_holding_changes" / run_id
     # Fixed noon UTC so each +1 day lands on a distinct calendar as_of_date.
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=2)
     portfolio_url = ctx.portfolio_database_url
 
     # Day 1: two accounts — ACC-0 has A,B; ACC-1 has A,B,C (baseline opening book).
@@ -1958,7 +1991,7 @@ async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_multi_account_grouping" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     payload = await _load_snapshot_payload(
@@ -2022,7 +2055,7 @@ async def _view_after_sell_and_readd(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_after_sell_and_readd" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=3)
     portfolio_url = ctx.portfolio_database_url
 
     steps: list[tuple[str, list[int]]] = [
@@ -2083,7 +2116,7 @@ async def _view_empty_holdings_day(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "view_empty_holdings_day" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -2183,7 +2216,7 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_status_lifecycle" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=5)
     portfolio_url = ctx.portfolio_database_url
 
     # Soft holds keep the book; CLOSED is end-of-life (empty holdings expected).
@@ -2257,7 +2290,7 @@ async def _account_status_aliases(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_status_aliases" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=5)
     portfolio_url = ctx.portfolio_database_url
 
     # (feed status string, expected DB canonical, label)
@@ -2362,7 +2395,7 @@ async def _assert_poison_dlq_no_portfolio(
 
 async def _total_value_rejected(ctx: EvalCaseContext) -> None:
     """Bad total_value → ops.feed_dlq; no current portfolio rows for that client."""
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2408,7 +2441,7 @@ async def _future_last_updated_dlq(ctx: EvalCaseContext) -> None:
 
 async def _closed_with_holdings_dlq(ctx: EvalCaseContext) -> None:
     """CLOSED account with non-empty holdings → ops.feed_dlq; no portfolio write."""
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2430,7 +2463,7 @@ async def _closed_with_holdings_dlq(ctx: EvalCaseContext) -> None:
 
 async def _unknown_account_status_dlq(ctx: EvalCaseContext) -> None:
     """Unrecognized account status → ops.feed_dlq; no portfolio write."""
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2464,7 +2497,7 @@ async def _assert_account_immutable_dlq(
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / case_dir / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -2612,7 +2645,7 @@ async def _account_client_id_immutable_dlq(ctx: EvalCaseContext) -> None:
 
 async def _missing_field_dlq(ctx: EvalCaseContext) -> None:
     """Missing required total_value → ops.feed_dlq (MISSING_FIELD); no portfolio write."""
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2634,7 +2667,7 @@ async def _missing_field_dlq(ctx: EvalCaseContext) -> None:
 
 async def _type_mismatch_dlq(ctx: EvalCaseContext) -> None:
     """Non-numeric quantity → ops.feed_dlq (TYPE_MISMATCH); no portfolio write."""
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     run_id = new_run_id()
     payload = build_holding_snapshot_payload(
         run_id=run_id,
@@ -2669,7 +2702,7 @@ async def _type_mismatch_dlq_repair_resubmit(ctx: EvalCaseContext) -> None:
     ops_console = ctx.ops_console_base_url.rstrip("/")
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "type_mismatch_dlq_repair_resubmit" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     good_payload = build_holding_snapshot_payload(
@@ -2792,7 +2825,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "client_id_mismatch_dlq" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     payload = build_holding_snapshot_payload(
@@ -2857,7 +2890,7 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "account_balances_update" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -2938,7 +2971,7 @@ async def _security_cusip_ticker_identity(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "security_cusip_identity" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -3022,7 +3055,7 @@ async def _holding_cross_account_isolation(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "holding_cross_account_isolation" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     seeded = await _load_snapshot_payload(
@@ -3097,7 +3130,7 @@ async def _partial_account_feed_dlq(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "partial_account_feed_dlq" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=1)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
@@ -3217,7 +3250,7 @@ async def _duplicate_holding_cusip_in_account(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "duplicate_holding_cusip_in_account" / run_id
-    t0 = datetime.now(UTC)
+    t0 = _historic_feed_base()
     portfolio_url = ctx.portfolio_database_url
 
     payload = build_holding_snapshot_payload(
@@ -3286,7 +3319,7 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     out_dir = ctx.output_dir / "evals" / "at_most_one_current_row" / run_id
-    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    t0 = _historic_feed_base(span_days=2)
     portfolio_url = ctx.portfolio_database_url
 
     day1 = await _load_snapshot_payload(
