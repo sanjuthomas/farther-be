@@ -97,7 +97,7 @@ Checked at **COMMIT** (insert order inside the transaction does not matter):
 
 ### ER diagram
 
-Surrogate `id` is the version-row PK. Business keys are plain columns. Edges are logical relationships enforced by deferred triggers against **current** parents.
+Surrogate `id` is the version-row PK. Business keys are plain columns. Edges are logical relationships enforced by deferred triggers against **current** parents. `v_client_holding` is the CQRS read view (not a table).
 
 ```mermaid
 erDiagram
@@ -165,10 +165,41 @@ erDiagram
         timestamptz in
     }
 
+    v_client_holding {
+        text client_id
+        text first_name
+        text last_name
+        text email
+        text advisor_id
+        date as_of_date
+        text account_id
+        text account_type
+        text custodian
+        account_status account_status
+        numeric cash_balance
+        numeric account_total_value
+        int account_version
+        bigint security_id
+        numeric quantity
+        numeric price
+        numeric market_value
+        numeric cost_basis
+        int holding_version
+        timestamptz event_timestamp
+        text ticker
+        text cusip
+        text security_description
+        text asset_class
+    }
+
     advisor ||--o{ client : "advisor_id (trigger)"
     client ||--o{ account : "client_id (trigger)"
     account ||--o{ holding : "account_id + as_of_date + account_version_number"
     security ||--o{ holding : "security_id (trigger)"
+    client ||--o{ v_client_holding : "PIT at account.in"
+    account ||--o{ v_client_holding : "latest version per as_of_date"
+    holding ||--o{ v_client_holding : "latest + account_version_number"
+    security ||--o{ v_client_holding : "PIT at account.in"
 ```
 
 ### Tables
@@ -247,6 +278,33 @@ ETL resolve: match current row by **(cusip, ticker)**; else allocate new `securi
 | `in` | timestamptz | When this version was written |
 
 Business key for a position: `(account_id, security_id)` within a day.
+
+### Read view
+
+#### `portfolio.v_client_holding`
+
+CQRS read model over the write tables (DDL in [`init/01_schema.sql`](init/01_schema.sql)). One row per holding on the latest account/holding version for that `as_of_date`, joined on `holding.account_version_number = account.version_number`. Client and security are point-in-time at `account.in`. App filter: `WHERE client_id = ? AND as_of_date = ?` (Portfolio UI).
+
+Accounts with **no holdings** (e.g. empty/closed with nothing left) do not appear — the view inner-joins holdings.
+
+| Column | Type | Notes |
+|---|---|---|
+| `client_id` | text | From `client` (PIT at `account.in`) |
+| `first_name`, `last_name`, `email` | text | Client PII at that point in time |
+| `advisor_id` | text | Client’s advisor at that point in time |
+| `as_of_date` | date | Feed day |
+| `account_id` | text | |
+| `account_type`, `custodian` | text | Latest account version for the day |
+| `account_status` | `portfolio.account_status` | Renamed from `account.status` |
+| `cash_balance` | numeric | `sum(market_value)` of holdings with `asset_class = CASH` for that account version |
+| `account_total_value` | numeric | `sum(market_value)` of all holdings for that account version |
+| `account_version` | int | Latest `account.version_number` for `(account_id, as_of_date)` |
+| `security_id` | bigint | |
+| `quantity`, `price`, `market_value`, `cost_basis` | numeric | Latest holding version for that day + account version |
+| `holding_version` | int | Latest `holding.version_number` |
+| `event_timestamp` | timestamptz | From the holding row |
+| `ticker`, `cusip`, `asset_class` | text | Security PIT at `account.in` |
+| `security_description` | text | Renamed from `security.description` |
 
 ### Example feed → tables
 

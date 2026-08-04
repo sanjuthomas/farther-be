@@ -4,79 +4,23 @@ Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook i
 
 Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**. Schema design (entities, versioning, RI, ER diagram): **[postgres/README.md](postgres/README.md)**.
 
-Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md). Demo screenplay: **[architecture/DEMO_SCREENPLAY.md](architecture/DEMO_SCREENPLAY.md)**. Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
+Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md). Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
 
 ## End-to-end data flow
 
 ```mermaid
 flowchart LR
-  subgraph HarnessUI["Harness UI :8081"]
-    H[Generate zip / evals / load / stress]
-  end
-
-  subgraph Landing["Landing volume"]
-    Z["/farther-feed/landing/*.zip"]
-  end
-
-  subgraph Ingest["ingest-api :8080"]
-    W[Webhook + checksum]
-  end
-
-  subgraph OpsDB["farther.ops"]
-    WE[(ops.webhook_event)]
-    FF[(ops.feed_file)]
-    PA[(ops.feed_payload_applied)]
-    DLQ[(ops.feed_dlq)]
-  end
-
-  subgraph StagerSvc["stager ×2 :8090–8091"]
-    S[Claim · unzip · record]
-  end
-
-  subgraph Staging["Staging volume"]
-    ST["/farther-feed/staging/{zip}/"]
-  end
-
-  subgraph EtlSvc["etl ×4 :8086–8089"]
-    E[Claim outbox · parse · versioned load]
-  end
-
-  subgraph PortDB["farther.portfolio"]
-    P[(portfolio.* write model)]
-    V[["v_client_holding"]]
-  end
-
-  subgraph OpsUI["Ops Console :8085"]
-    O[Arrival · Staging · Outbox · DLQ]
-  end
-
-  subgraph PortUI["Portfolio UI :8095"]
-    U[Client · as-of date · Load]
-  end
-
-  H -->|write zip| Z
-  H -->|POST webhook| W
-  W -->|ACCEPTED| WE
-  WE -->|claim| S
-  Z -->|read zip| S
-  S -->|extract| ST
-  S -->|unprocessed coordinates| FF
-  S -->|PROCESSED / FAILED| WE
-  FF -->|SKIP LOCKED batch 50| E
-  ST -->|read JSON| E
-  E -->|SHA-256| PA
-  E -->|processed_at / DLQ| FF
-  E -->|poison / exhausted| DLQ
-  E --> P
-  P --> V
-  O -.->|metrics| WE
-  O -.->|metrics / lag| FF
-  O -.->|DLQ / requeue| DLQ
-  O -.->|counts| P
-  U -->|query| V
+  Zip[Feed zip] --> Ingest[Ingest]
+  Ingest --> Stager[Stager]
+  Stager --> Outbox[Outbox]
+  Outbox --> ETL[ETL]
+  ETL --> Book[Portfolio book]
+  Book --> Read[Portfolio UI]
 ```
 
-**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 (path must be under landing root) and inserts `ACCEPTED` (duplicate `event_id` + same path → idempotent `202`) → stager claims, re-verifies checksum, unzips, writes unprocessed `feed_file` rows, marks `PROCESSED` → etl claims outbox rows (`SKIP LOCKED`, batch 50 / lease 60s), records payload SHA-256 (duplicate → mark processed, no DLQ), loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed), and sets `processed_at` (or durable DLQ) → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date. Ops Console surfaces arrival/staging/outbox lag and a DLQ page (repair/resubmit/requeue).
+Zip lands → ingest accepts the webhook → stager extracts client JSON into an outbox → ETL loads a versioned portfolio book → Portfolio UI reads it.
+
+Detailed diagram (ports, volumes, tables): **[architecture/data-flow.md](architecture/data-flow.md)**.
 
 ## Quick start
 
