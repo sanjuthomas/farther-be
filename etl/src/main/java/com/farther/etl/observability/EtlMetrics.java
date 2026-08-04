@@ -80,6 +80,23 @@ public final class EtlMetrics {
                 .record(elapsed);
     }
 
+    /**
+     * Registers terminal outcome counters at zero so Prometheus scrapes see {@code 0} before the
+     * first event. Without this, a rare {@code duplicate_payload} can first appear already at
+     * {@code 1}, and {@code increase()} over any window stays {@code 0}.
+     */
+    public static void warmPipelineTerminal(MeterRegistry registry) {
+        for (String outcome :
+                new String[] {
+                    "loaded", "duplicate_payload", "poison", "transient_exhausted", "unknown"
+                }) {
+            Counter.builder(PIPELINE_TERMINAL)
+                    .description("Terminal ETL feed_file outcomes (success or durable failure)")
+                    .tag("outcome", outcome)
+                    .register(registry);
+        }
+    }
+
     /** Counts terminal feed_file outcomes for availability / error-budget SLIs. */
     public static void recordPipelineTerminal(MeterRegistry registry, String outcome) {
         Counter.builder(PIPELINE_TERMINAL)

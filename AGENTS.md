@@ -172,33 +172,15 @@ farther-be/
 
 ## Quality gates
 
-- Unit test coverage **≥ 80%** for every application we own:
-  - `harness` (pytest-cov)
-  - `ingest-api` (JaCoCo)
-  - `stager` (JaCoCo)
-  - `etl` (JaCoCo)
-  - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
-  - `portfolio-ui` (Vitest / v8) — includes server and client/UI code
-- New apps should ship with the same **≥ 80%** gate before merge.
-- **Lint / format** (enforced in CI alongside tests):
-  - Java (`etl`, `ingest-api`, `stager`): Spotless (google-java-format AOSP + unused-import removal) + Checkstyle (`build-tools/checkstyle.xml`). Bound to `mvn verify`. Local format: `mvn -q spotless:apply`.
-  - Harness: Ruff lint + format (`harness/ruff.toml`). Local: `ruff check --fix app tests && ruff format app tests`.
-  - Ops console / portfolio-ui: ESLint + Prettier. Local: `npm run lint && npm run format`.
-- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce coverage + lint/format on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
-  - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
-  - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
-  - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches **70**)
-  - **Golden evals** (`.github/workflows/golden-evals.yml`): boots compose pipeline from scratch (postgres, Keycloak, ingest, **1× stager**, **1× etl**, ops-console, harness), password-grants an admin JWT, runs **integration then DLQ** suites via `python -m app.evals.cli --section all --fail-on-skip`. Also included in manual **ci**. Local:
-    ```bash
-    mkdir -p /tmp/farther-feed/{landing,staging}
-    export FEED_LANDING_HOST_PATH=/tmp/farther-feed/landing FEED_STAGING_HOST_PATH=/tmp/farther-feed/staging
-    docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build -d \
-      --scale stager=1 --scale etl=1 \
-      postgres keycloak ingest-api stager etl ops-console harness
-    docker compose -f docker-compose.yml -f docker-compose.ci.yml exec harness \
-      python -m app.evals.cli --section all --fail-on-skip
-    ```
-- **Before commit or push (mandatory for agents):** for every module you changed, run that module’s **same CI gate locally** and only commit/push when it passes. Do **not** commit/push on a red local gate (coverage, lint, format, or tests). Prefer the full module commands above—not a single test file—so branch/line thresholds match Actions. Examples:
+### Before commit or push (mandatory for agents)
+
+**Always run the same CI gate locally for every module you changed, and only commit/push when it is green.** Do not rely on GitHub Actions to catch format, lint, coverage, or unit-test failures. A push that fails Prettier/Spotless/Ruff is a process failure — fix and re-run locally first.
+
+1. Identify touched modules (`ops-console`, `portfolio-ui`, `harness`, `etl`, `ingest-api`, `stager`, …).
+2. Apply auto-format where needed (`npm run format`, `mvn -q spotless:apply`, `ruff format`), then run the **check** commands CI uses (`format:check`, `spotless:check` via `mvn verify`, `ruff format --check`).
+3. Run the full module gate below — not a single test class/file — so coverage thresholds match Actions.
+4. For Java app changes, also run Pitest (see below) and wait for a passing mutation score.
+5. Only then `git commit` / `git push`.
 
 ```bash
 # portfolio-ui / ops-console
@@ -213,6 +195,35 @@ cd ingest-api && mvn -B verify
 cd stager && mvn -B verify
 cd etl && mvn -B verify
 ```
+
+### Coverage, lint, CI
+
+- Unit test coverage **≥ 80%** for every application we own:
+  - `harness` (pytest-cov)
+  - `ingest-api` (JaCoCo)
+  - `stager` (JaCoCo)
+  - `etl` (JaCoCo)
+  - `ops-console` (Vitest / v8) — includes server and client/UI code, not only helpers
+  - `portfolio-ui` (Vitest / v8) — includes server and client/UI code
+- New apps should ship with the same **≥ 80%** gate before merge.
+- **Lint / format** (enforced in CI alongside tests):
+  - Java (`etl`, `ingest-api`, `stager`): Spotless (google-java-format AOSP + unused-import removal) + Checkstyle (`build-tools/checkstyle.xml`). Bound to `mvn verify`. Local format: `mvn -q spotless:apply`.
+  - Harness: Ruff lint + format (`harness/ruff.toml`). Local: `ruff check --fix app tests && ruff format app tests`.
+  - Ops console / portfolio-ui: ESLint + Prettier. Local: `npm run lint && npm run format` (then `npm run format:check` before commit).
+- **GitHub Actions** (`.github/workflows/`): path-filtered workflows per module enforce coverage + lint/format on PRs/`main` pushes. Manual full suite: Actions → **ci** → Run workflow.
+  - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
+  - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
+  - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches **70**)
+  - **Golden evals** (`.github/workflows/golden-evals.yml`): boots compose pipeline from scratch (postgres, Keycloak, ingest, **1× stager**, **1× etl**, ops-console, harness), password-grants an admin JWT, runs **integration then DLQ** suites via `python -m app.evals.cli --section all --fail-on-skip`. Also included in manual **ci**. Local:
+    ```bash
+    mkdir -p /tmp/farther-feed/{landing,staging}
+    export FEED_LANDING_HOST_PATH=/tmp/farther-feed/landing FEED_STAGING_HOST_PATH=/tmp/farther-feed/staging
+    docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build -d \
+      --scale stager=1 --scale etl=1 \
+      postgres keycloak ingest-api stager etl ops-console harness
+    docker compose -f docker-compose.yml -f docker-compose.ci.yml exec harness \
+      python -m app.evals.cli --section all --fail-on-skip
+    ```
 
 - **Mutation testing (Pitest)** for `ingest-api`, `stager`, and `etl`: mutation score **≥ 80%**.
   - Configured via `pitest-maven` + `pitest-junit5-plugin` in each module’s `pom.xml`.

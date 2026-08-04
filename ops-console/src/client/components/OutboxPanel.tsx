@@ -22,11 +22,7 @@ export function OutboxPanel({ data }: Props) {
         <Stat label="Claimed" value={data.claimedCount} />
         <Stat label="feed_file rows" value={data.feedFileTotal} />
         <Stat label="Max feed_file id" value={data.maxFeedFileId} />
-        <Stat
-          label="Checksum skips (24h)"
-          value={data.duplicatePayloadLast24h}
-          tone={skipTone}
-        />
+        <Stat label="Checksum skips (24h)" value={data.duplicatePayloadLast24h} tone={skipTone} />
       </div>
       <p className="meta">
         Outbox lag = unprocessed <span className="mono">ops.feed_file</span> rows (

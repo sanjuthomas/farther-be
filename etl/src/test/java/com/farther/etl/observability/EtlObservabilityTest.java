@@ -75,4 +75,23 @@ class EtlObservabilityTest {
                                 .count())
                 .isEqualTo(1.0);
     }
+
+    @Test
+    void warmPipelineTerminalRegistersZeroCounters() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        EtlMetrics.warmPipelineTerminal(registry);
+        assertThat(
+                        registry.find(EtlMetrics.PIPELINE_TERMINAL)
+                                .tag("outcome", "duplicate_payload")
+                                .counter()
+                                .count())
+                .isEqualTo(0.0);
+        EtlMetrics.recordPipelineTerminal(registry, "duplicate_payload");
+        assertThat(
+                        registry.find(EtlMetrics.PIPELINE_TERMINAL)
+                                .tag("outcome", "duplicate_payload")
+                                .counter()
+                                .count())
+                .isEqualTo(1.0);
+    }
 }

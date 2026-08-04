@@ -12,13 +12,13 @@ TypeScript **Hono + React** ops UI for arrival, staging, outbox lag, portfolio s
 
 ## Panels
 
-| Panel     | Signals                                                                             |
-| --------- | ----------------------------------------------------------------------------------- |
-| Arrival   | `ops.webhook_event` by status (incl. `FAILED`), queue age, recent / failed receipts |
-| Staging   | `ops.feed_file` counts, active `PROCESSING` claims, recent files                    |
+| Panel     | Signals                                                                                             |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| Arrival   | `ops.webhook_event` by status (incl. `FAILED`), queue age, recent / failed receipts                 |
+| Staging   | `ops.feed_file` counts, active `PROCESSING` claims, recent files                                    |
 | Outbox    | Outbox lag (unprocessed `feed_file`), claimed count, max id, **checksum skips (24h)** + recent list |
-| Portfolio | Current row counts + recent clients from `farther.portfolio.*`                      |
-| DLQ       | `#/dlq` — list/detail, repair payload, resubmit, requeue outbox, retry staging      |
+| Portfolio | Current row counts + recent clients from `farther.portfolio.*`                                      |
+| DLQ       | `#/dlq` — list/detail, repair payload, resubmit, requeue outbox, retry staging                      |
 
 Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claimed outbox). UI auto-refresh every **2s**.
 
