@@ -9,6 +9,7 @@ vi.mock("../../src/client/api", () => ({
   saveDlqPayload: vi.fn(),
   resubmitDlqs: vi.fn(),
   requeueDlqOutbox: vi.fn(),
+  retryDlqStaging: vi.fn(),
 }));
 
 vi.mock("../../src/client/auth", async () => {
@@ -30,6 +31,7 @@ import {
   fetchDlqList,
   requeueDlqOutbox,
   resubmitDlqs,
+  retryDlqStaging,
   saveDlqPayload,
 } from "../../src/client/api";
 import { DlqDetailPage, DlqListPage } from "../../src/client/components/DlqPage";
@@ -93,6 +95,7 @@ afterEach(() => {
   vi.mocked(saveDlqPayload).mockReset();
   vi.mocked(resubmitDlqs).mockReset();
   vi.mocked(requeueDlqOutbox).mockReset();
+  vi.mocked(retryDlqStaging).mockReset();
 });
 
 describe("DlqListPage", () => {
@@ -199,6 +202,59 @@ describe("DlqDetailPage", () => {
 
     await user.click(screen.getByRole("button", { name: "← Back to DLQ list" }));
     expect(onBack).toHaveBeenCalled();
+  });
+
+  it("retries staging for STAGING_FAILED rows", async () => {
+    const user = userEvent.setup();
+    const detail: DlqDetailSnapshot = {
+      entry: entry({
+        status: "NEW",
+        errorCode: "STAGING_FAILED",
+        payload: null,
+        clientId: null,
+        fileName: null,
+        absolutePath: "/farther-feed/landing/feed.zip",
+        attemptCount: 3,
+      }),
+      versions: [
+        {
+          versionNumber: 1,
+          status: "NEW",
+          inAt: "2026-08-03T12:00:00.000Z",
+          outAt: "9999-12-31T23:59:59.000Z",
+          errorCode: "STAGING_FAILED",
+          relatedDlqId: null,
+          live: true,
+        },
+      ],
+    };
+    vi.mocked(fetchDlqDetail).mockResolvedValue(detail);
+    vi.mocked(retryDlqStaging).mockResolvedValue({
+      webhookEventId: 3,
+      entry: entry({ status: "PROCESSED", errorCode: "STAGING_FAILED", payload: null }),
+      versions: detail.versions,
+    });
+
+    render(
+      <DlqDetailPage
+        config={config}
+        tokens={null}
+        dlqId={7}
+        onBack={vi.fn()}
+        onOpenEntry={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("DLQ #7")).toBeTruthy();
+    const retryBtn = screen.getByRole("button", { name: "Retry staging" });
+    expect(retryBtn).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Save repaired" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    await user.click(retryBtn);
+    await waitFor(() => expect(retryDlqStaging).toHaveBeenCalledWith(null, true, 7));
+    expect(await screen.findByText(/Reset webhook_event id=3 to ACCEPTED/)).toBeTruthy();
   });
 
   it("saves a repaired JSON payload for poison rows", async () => {

@@ -18,7 +18,7 @@ TypeScript **Hono + React** ops UI for arrival, staging, outbox lag, portfolio s
 | Staging   | `ops.feed_file` counts, active `PROCESSING` claims, recent files                    |
 | Outbox    | Outbox lag (unprocessed `feed_file`), claimed count, max id                         |
 | Portfolio | Current row counts + recent clients from `farther.portfolio.*`                      |
-| DLQ       | `#/dlq` — list/detail, repair payload, resubmit, requeue outbox                     |
+| DLQ       | `#/dlq` — list/detail, repair payload, resubmit, requeue outbox, retry staging      |
 
 Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claimed outbox). UI auto-refresh every **2s**.
 
@@ -29,6 +29,7 @@ Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claim
 | **Repair**         | Live row `NEW` / `ERRORED`              | Edit payload → save closes live row and inserts next DLQ version as `REPAIRED`                                                 |
 | **Resubmit**       | Select `REPAIRED` rows                  | Write zip under landing, POST ingest webhook (user JWT), mark `RESUBMITTED`; monitor → `PROCESSED` or `ERRORED(related)`       |
 | **Requeue outbox** | `TRANSIENT_EXHAUSTED` + `NEW`/`ERRORED` | `POST /api/dlq/:dlqId/requeue` clears related `feed_file.processed_at` / `attempt_count` so ETL retries; marks DLQ `PROCESSED` |
+| **Retry staging**  | `STAGING_FAILED` + `NEW`/`ERRORED`      | `POST /api/dlq/:dlqId/retry-staging` resets webhook to `ACCEPTED` (clears attempt budget / `failed_at`); marks DLQ `PROCESSED` |
 
 ```bash
 # Overview JSON (bearer token)

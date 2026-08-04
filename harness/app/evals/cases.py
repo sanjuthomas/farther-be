@@ -20,6 +20,7 @@ from app.evals.ops_probe import (
     derive_ops_database_url,
     fetch_payload_applied,
     wait_for_feed_dlq,
+    wait_for_feed_dlq_for_event,
     wait_for_feed_file_processed,
     wait_for_stager,
     wait_for_webhook_failed,
@@ -352,20 +353,16 @@ def _write_poison_pill_zip(path: Path) -> None:
         archive.writestr("../poison.json", '{"evil":true}')
 
 
-async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
-    """Corrupt/unsafe zip is accepted by ingest, then terminal FAILED after 3 unzip tries."""
-    ops_database_url = _require_ops_database_url(ctx)
-    out_dir = ctx.output_dir / "evals" / "poison_pill_zip"
-    zip_path = out_dir / f"client-portfolio-poison-{uuid4().hex}.zip"
-    _write_poison_pill_zip(zip_path)
-    absolute_path = str(zip_path.resolve())
-    checksum = sha256_file(zip_path)
-    await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
-    await ctx.log(f"Computed SHA-256={checksum}")
-
-    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+async def _await_staging_failed_dlq(
+    ctx: EvalCaseContext,
+    *,
+    ops_database_url: str,
+    event_id: str,
+    error_needles: tuple[str, ...],
+) -> None:
+    """Wait for webhook FAILED (max unzip attempts) + ops.feed_dlq STAGING_FAILED."""
     await ctx.log(
-        "Polling farther ops schema until webhook is FAILED after max unzip attempts "
+        "Polling farther ops schema until webhook is FAILED after max staging attempts "
         f"(event_id={event_id})..."
     )
     failed = await wait_for_webhook_failed(
@@ -379,14 +376,76 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
     if failed.attempt_count < 3:
         raise AssertionError(f"Expected attempt_count >= 3, got {failed.attempt_count}")
     if failed.feed_files != 0:
-        raise AssertionError(f"Expected no feed_file rows for poison pill, got {failed.feed_files}")
-    error = (failed.last_error or "").lower()
-    if "escape" not in error and "zip" not in error:
         raise AssertionError(
-            f"Expected unzip failure message, got last_error={failed.last_error!r}"
+            f"Expected no feed_file rows for staging failure, got {failed.feed_files}"
         )
+    error = (failed.last_error or "").lower()
+    if not any(needle in error for needle in error_needles):
+        raise AssertionError(
+            f"Expected last_error to contain one of {error_needles!r}, got {failed.last_error!r}"
+        )
+    dlq = await wait_for_feed_dlq_for_event(
+        ops_database_url,
+        event_id=event_id,
+        error_code="STAGING_FAILED",
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
     await ctx.log(
-        f"Poison pill ok: status=FAILED attempts={failed.attempt_count} error={failed.last_error!r}"
+        f"Staging failure ok: status=FAILED attempts={failed.attempt_count} "
+        f"error={failed.last_error!r} dlq_id={dlq.id} error_code={dlq.error_code}"
+    )
+
+
+async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
+    """Corrupt/unsafe zip is accepted by ingest, then FAILED + STAGING_FAILED DLQ after 3 tries."""
+    ops_database_url = _require_ops_database_url(ctx)
+    out_dir = ctx.output_dir / "evals" / "poison_pill_zip"
+    zip_path = out_dir / f"client-portfolio-poison-{uuid4().hex}.zip"
+    _write_poison_pill_zip(zip_path)
+    absolute_path = str(zip_path.resolve())
+    checksum = sha256_file(zip_path)
+    await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+    await _await_staging_failed_dlq(
+        ctx,
+        ops_database_url=ops_database_url,
+        event_id=event_id,
+        error_needles=("escape", "zip"),
+    )
+
+
+async def _staging_checksum_failed_dlq(ctx: EvalCaseContext) -> None:
+    """Accept a valid zip, tamper bytes on disk, then stager checksum → STAGING_FAILED DLQ."""
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    await ctx.log(f"Staging checksum DLQ: generating valid zip run_id={run_id}")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "staging_checksum_failed_dlq", run_id=run_id
+    )
+    zip_path = generated.zip_path.resolve()
+    absolute_path = str(zip_path)
+    checksum = sha256_file(zip_path)
+    await ctx.log(f"Created {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+    # Ingest already verified the digest; mutate landing bytes before stager re-checks.
+    # Tamper immediately so we win the race against the stager poll interval.
+    with zip_path.open("ab") as handle:
+        handle.write(b"\x00TAMPER")
+    await ctx.log(
+        f"Tampered landing zip after accept (new SHA-256={sha256_file(zip_path)}); "
+        "stager should fail checksum verification"
+    )
+    await _await_staging_failed_dlq(
+        ctx,
+        ops_database_url=ops_database_url,
+        event_id=event_id,
+        error_needles=("checksum", "mismatch"),
     )
 
 
@@ -3117,19 +3176,6 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     EvalCase(
-        case_id="poison_pill_zip",
-        name="Poison-pill zip fails terminally",
-        description=(
-            "Zip-slip archive passes checksum and is accepted, then stager fails "
-            "unzip 3 times and marks the webhook FAILED (no feed_file rows, no DLQ)."
-        ),
-        run=_poison_pill_zip,
-        labels=(
-            "stager",
-            "security",
-        ),
-    ),
-    EvalCase(
         case_id="stager_e2e",
         name="Stager processes accepted webhook",
         description=(
@@ -3442,6 +3488,37 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     # --- DLQ section (expect ops.feed_dlq; no successful portfolio write for poison payload) ---
+    EvalCase(
+        case_id="poison_pill_zip",
+        name="Poison-pill zip fails terminally",
+        description=(
+            "Zip-slip archive passes checksum and is accepted, then stager fails "
+            "unzip 3 times, marks the webhook FAILED, and writes ops.feed_dlq "
+            "(STAGING_FAILED; no feed_file rows). Ops may reset to ACCEPTED via DLQ."
+        ),
+        run=_poison_pill_zip,
+        section="dlq",
+        labels=(
+            "stager",
+            "security",
+            "dlq",
+        ),
+    ),
+    EvalCase(
+        case_id="staging_checksum_failed_dlq",
+        name="Post-accept checksum tamper → STAGING_FAILED DLQ",
+        description=(
+            "Valid zip is accepted with matching SHA-256, then landing bytes are tampered. "
+            "Stager re-verify fails 3× → webhook FAILED + ops.feed_dlq (STAGING_FAILED)."
+        ),
+        run=_staging_checksum_failed_dlq,
+        section="dlq",
+        labels=(
+            "stager",
+            "dlq",
+            "security",
+        ),
+    ),
     EvalCase(
         case_id="partial_account_feed_dlq",
         name="Partial client feed goes to DLQ",

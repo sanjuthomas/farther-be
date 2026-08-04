@@ -88,7 +88,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 **Retryable.**
 
 - Shared **Resilience4j** DB retry (3 attempts, backoff + jitter) on ingest / stager / etl.
-- Stager unzip failures burn attempts; after 3 → terminal `FAILED` (vendor must send a new file). Completion DB failures **do not** burn attempts—release to `ACCEPTED`.
+- Stager unzip failures burn attempts; after 3 → `ops.feed_dlq` (`STAGING_FAILED`) + webhook `FAILED` (ops may reset to `ACCEPTED`, or vendor sends a new file). Completion DB failures **do not** burn attempts—release to `ACCEPTED`.
 - ETL: poison → DLQ + mark `processed_at`; duplicate payload checksum → mark `processed_at` (no DLQ); unique/version conflicts and other transient DB errors → increment `attempt_count` then release claim (or `TRANSIENT_EXHAUSTED` DLQ when budget exhausted); unknown → limited in-poller retries then DLQ + mark processed. Soft-claim lease is heartbeated before each load; unexpected per-row failures release the claim so the rest of the batch continues.
 - Stale `PROCESSING` webhook claims reclaimed by sweeper (see §11).
 
@@ -138,7 +138,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 - Poison feeds (`PoisonFeedException` / `FeedErrorCode`: `MALFORMED_JSON`, `TOTAL_VALUE`, `PARTIAL_ACCOUNT_FEED`, `ACCOUNT_IMMUTABLE`, `CLOSED_WITH_HOLDINGS`, …) → insert `ops.feed_dlq` → **then** set `processed_at`.
 - Transient/unknown failures do not mark the outbox row processed until DLQ or success (unknown retries then DLQ).
-- Terminal stager `FAILED` keeps the webhook row for ops visibility; vendor re-sends a new file (new `absolute_path`).
+- Terminal stager `FAILED` keeps the webhook row for ops visibility and pairs with `STAGING_FAILED` DLQ so ops can reset to `ACCEPTED`; vendor may also re-send a new file (new `absolute_path`).
 - Table-only DLQ in `ops.feed_dlq`—simple to query from ops tooling.
 
 **Why.** Losing a morning positions file is worse than parking it with an error code. Mark-after-DLQ prevents infinite poison loops while preserving evidence.
@@ -196,7 +196,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 1. **Per-process lock:** `synchronized` around claim + unzip + complete so one JVM never overlaps two poll ticks (`StagingScheduler`).
 2. **Scheduling pool size 2:** poll and **stale-claim sweeper** can run on separate threads (`application.yml`).
 3. **Stale-claim sweeper (every ~15 s):** `PROCESSING` rows with `claimed_at` older than lease (**60s**, ~2× E2E SLO) → back to `ACCEPTED` **without** bumping `attempt_count`, under a Postgres advisory lock so replicas don’t fight. ETL outbox soft-claim lease is the same **60s**; batch default **20** so a claimed set finishes inside the lease (only the current row is heartbeated).
-4. **Bounded unzip attempts:** bad zips go `FAILED` after 3 tries instead of infinite reclaim loops.
+4. **Bounded unzip attempts:** bad zips go `FAILED` + `STAGING_FAILED` DLQ after 3 tries instead of infinite reclaim loops.
 
 **Why.** Schedulers that “just keep going” are a classic production failure mode (thread pile-up, stuck leases). Explicit lease reclaim + mutual exclusion keeps the queue moving after crashes. Lease/sweep tuned to the 30s SLO so SIGKILL recovery is ~60–75s, not minutes.
 

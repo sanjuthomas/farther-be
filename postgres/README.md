@@ -39,7 +39,7 @@ Or wipe the whole volume: `docker compose down -v && docker compose up -d postgr
 - **`ops.webhook_event`** — persisted only after checksum verification succeeds. Status enum: `ACCEPTED` → `PROCESSING` → `PROCESSED`, or terminal `FAILED` after unzip exhaustion. Columns include `owner`, `claimed_at`, `attempt_count`, `last_error`.
 - **`ops.feed_file`** — one row per extracted client JSON (ETL outbox coordinates). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `processed_at` NULL until ETL loads successfully, durable-DLQs, or skips as a duplicate payload checksum. `attempt_count` / `last_error` track across-poll transient failures; exhausted → `TRANSIENT_EXHAUSTED` DLQ (ops may requeue).
 - **`ops.feed_payload_applied`** — content-addressed ETL idempotency. PK is SHA-256 of the staged client JSON bytes. Inserted in the same TX as the portfolio load; a duplicate checksum means “already applied” → mark the outbox row processed, do not DLQ.
-- **`ops.feed_dlq`** — ETL dead letters (poison or exhausted unknown). Stores client JSON payload when readable, `error_code`, and detail. Outbox row gets `processed_at` only after a successful DLQ insert (or successful load) in the same TX.
+- **`ops.feed_dlq`** — Dead letters for ETL poison / exhausted unknown failures and stager `STAGING_FAILED`. Stores client JSON payload when readable, `error_code`, and detail. ETL outbox rows get `processed_at` only after a successful DLQ insert (or successful load) in the same TX.
 
 `ingest-api`, `stager`, and `etl` all use **`farther`**.
 

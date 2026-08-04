@@ -1,6 +1,7 @@
 package com.farther.stager.schedule;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -14,6 +15,7 @@ import com.farther.stager.checksum.ZipChecksumVerifier;
 import com.farther.stager.claim.ClaimedWebhookEvent;
 import com.farther.stager.claim.WebhookEventClaimRepository;
 import com.farther.stager.config.StagerProperties;
+import com.farther.stager.dlq.StagingFailureRecorder;
 import com.farther.stager.unzip.StagedFile;
 import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.ZipUnpacker;
@@ -38,6 +40,8 @@ class StagingSchedulerTest {
             Mockito.mock(WebhookEventClaimRepository.class);
     private final StagingCompletionService completionService =
             Mockito.mock(StagingCompletionService.class);
+    private final StagingFailureRecorder stagingFailureRecorder =
+            Mockito.mock(StagingFailureRecorder.class);
     private final ZipUnpacker zipUnpacker = Mockito.mock(ZipUnpacker.class);
     private final ZipChecksumVerifier checksumVerifier = Mockito.mock(ZipChecksumVerifier.class);
     private final StagerProperties properties =
@@ -67,6 +71,7 @@ class StagingSchedulerTest {
             new StagingScheduler(
                     claimRepository,
                     completionService,
+                    stagingFailureRecorder,
                     zipUnpacker,
                     checksumVerifier,
                     properties,
@@ -74,7 +79,12 @@ class StagingSchedulerTest {
 
     @BeforeEach
     void resetMocks() {
-        Mockito.reset(claimRepository, completionService, zipUnpacker, checksumVerifier);
+        Mockito.reset(
+                claimRepository,
+                completionService,
+                stagingFailureRecorder,
+                zipUnpacker,
+                checksumVerifier);
     }
 
     private static ClaimedWebhookEvent claimed(Path zip, int attempts) {
@@ -114,7 +124,7 @@ class StagingSchedulerTest {
         verify(zipUnpacker).unpack(zip, properties.stagingDir());
         verify(completionService).recordCoordinatesAndMarkProcessed(event, result, "stager-1");
         verify(claimRepository, never()).releaseToAccepted(anyLong(), any(), any());
-        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
+        verify(stagingFailureRecorder, never()).recordAndMarkFailed(any(), any(), any(), anyInt());
     }
 
     @Test
@@ -133,7 +143,7 @@ class StagingSchedulerTest {
         verify(zipUnpacker, never()).unpack(any(), any());
         verify(claimRepository).incrementUnzipAttempt(9L, "stager-1", "Checksum mismatch");
         verify(claimRepository).releaseToAccepted(9L, "stager-1", "Checksum mismatch");
-        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
+        verify(stagingFailureRecorder, never()).recordAndMarkFailed(any(), any(), any(), anyInt());
     }
 
     @Test
@@ -148,12 +158,12 @@ class StagingSchedulerTest {
 
         verify(claimRepository).incrementUnzipAttempt(9L, "stager-1", "boom");
         verify(claimRepository).releaseToAccepted(9L, "stager-1", "boom");
-        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
+        verify(stagingFailureRecorder, never()).recordAndMarkFailed(any(), any(), any(), anyInt());
         verify(completionService, never()).recordCoordinatesAndMarkProcessed(any(), any(), any());
     }
 
     @Test
-    void pollMarksFailedWhenUnzipFailsAtMaxAttempts() throws Exception {
+    void pollRecordsDlqAndMarksFailedWhenUnzipFailsAtMaxAttempts() throws Exception {
         Path zip = Path.of("/farther-feed/landing/feed.zip");
         ClaimedWebhookEvent event = claimed(zip, 2);
         when(claimRepository.claimNextAccepted("stager-1")).thenReturn(Optional.of(event));
@@ -162,7 +172,8 @@ class StagingSchedulerTest {
 
         scheduler.pollAndStage();
 
-        verify(claimRepository).markFailed(9L, "stager-1", "corrupt");
+        verify(stagingFailureRecorder).recordAndMarkFailed(event, "stager-1", "corrupt", 3);
+        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
         verify(claimRepository, never()).releaseToAccepted(anyLong(), any(), any());
         verify(completionService, never()).recordCoordinatesAndMarkProcessed(any(), any(), any());
     }
@@ -180,7 +191,7 @@ class StagingSchedulerTest {
 
         verify(claimRepository).incrementUnzipAttempt(9L, "stager-1", "root-cause");
         verify(claimRepository).releaseToAccepted(9L, "stager-1", "root-cause");
-        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
+        verify(stagingFailureRecorder, never()).recordAndMarkFailed(any(), any(), any(), anyInt());
         verify(completionService, never()).recordCoordinatesAndMarkProcessed(any(), any(), any());
     }
 
@@ -211,7 +222,7 @@ class StagingSchedulerTest {
         verify(claimRepository)
                 .releaseToAccepted(
                         eq(9L), eq("stager-1"), org.mockito.ArgumentMatchers.contains("db down"));
-        verify(claimRepository, never()).markFailed(anyLong(), any(), any());
+        verify(stagingFailureRecorder, never()).recordAndMarkFailed(any(), any(), any(), anyInt());
         verify(claimRepository, never()).releaseToAccepted(anyLong(), any(), isNull());
     }
 }

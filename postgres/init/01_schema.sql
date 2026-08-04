@@ -439,7 +439,8 @@ COMMENT ON TABLE ops.webhook_event IS
 COMMENT ON COLUMN ops.webhook_event.payload IS
   'Full webhook JSON payload as received (snake_case).';
 COMMENT ON COLUMN ops.webhook_event.status IS
-  'Lifecycle: ACCEPTED → PROCESSING → PROCESSED, or FAILED (terminal unzip failure after max attempts).';
+  'Lifecycle: ACCEPTED → PROCESSING → PROCESSED, or FAILED after max unzip attempts '
+  '(paired with ops.feed_dlq STAGING_FAILED; ops may reset to ACCEPTED).';
 COMMENT ON COLUMN ops.webhook_event.owner IS
   'Stager/scheduler instance id that claimed the row for PROCESSING.';
 COMMENT ON COLUMN ops.webhook_event.claimed_at IS
@@ -579,7 +580,8 @@ CREATE INDEX feed_dlq_live_recorded_idx ON ops.feed_dlq (recorded_at DESC)
     WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00';
 
 COMMENT ON TABLE ops.feed_dlq IS
-  'Dead-letter for poison or exhausted unknown ETL failures. Append-only versions per dlq_id; live row has out=9999-12-31.';
+  'Dead-letter for poison / exhausted ETL failures and stager STAGING_FAILED. '
+  'Append-only versions per dlq_id; live row has out=9999-12-31.';
 COMMENT ON COLUMN ops.feed_dlq.dlq_id IS
   'Stable business key across payload repair versions (allocated on first poison insert).';
 COMMENT ON COLUMN ops.feed_dlq.version_number IS
@@ -589,7 +591,8 @@ COMMENT ON COLUMN ops.feed_dlq.status IS
 COMMENT ON COLUMN ops.feed_dlq.payload IS
   'Client JSON text when readable; otherwise null (e.g. missing staging file). Ops may repair and version.';
 COMMENT ON COLUMN ops.feed_dlq.error_code IS
-  'Stable machine code: MALFORMED_JSON, MISSING_FIELD, TYPE_MISMATCH, TOTAL_VALUE, CLOSED_WITH_HOLDINGS, UNKNOWN_STATUS, …';
+  'Stable machine code: MALFORMED_JSON, MISSING_FIELD, TYPE_MISMATCH, TOTAL_VALUE, '
+  'CLOSED_WITH_HOLDINGS, UNKNOWN_STATUS, TRANSIENT_EXHAUSTED, STAGING_FAILED, …';
 COMMENT ON COLUMN ops.feed_dlq.detail IS
   'Human-readable failure description (exception message / validation detail).';
 COMMENT ON COLUMN ops.feed_dlq.resubmit_event_id IS

@@ -14,5 +14,7 @@ public enum FeedErrorCode {
     ACCOUNT_IMMUTABLE,
     PARTIAL_ACCOUNT_FEED,
     TRANSIENT_EXHAUSTED,
+    /** Stager unzip/checksum exhausted attempt budget (written by stager, not ETL). */
+    STAGING_FAILED,
     UNKNOWN
 }

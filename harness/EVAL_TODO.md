@@ -61,6 +61,9 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] `partial_account_feed_dlq` — omit open account → `PARTIAL_ACCOUNT_FEED`
 - [x] Ops-console DLQ page — repair → select REPAIRED → resubmit (zip+webhook) → monitor PROCESSED / ERRORED(related)
 - [x] Ops-console **Requeue outbox** for `TRANSIENT_EXHAUSTED` (`POST /api/dlq/:dlqId/requeue`)
+- [x] Stager terminal unzip → `STAGING_FAILED` DLQ — `poison_pill_zip` (zip-slip)
+- [x] Stager terminal checksum → `STAGING_FAILED` DLQ — `staging_checksum_failed_dlq` (post-accept tamper)
+- [x] Ops-console **Retry staging** for `STAGING_FAILED` (`POST /api/dlq/:dlqId/retry-staging`)
 
 ---
 

@@ -135,6 +135,11 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
         event["type"] == "log" and "SKIPPED poison_pill_zip" in event["payload"]["message"]
         for event in events
     )
+    assert any(
+        event["type"] == "log"
+        and "SKIPPED staging_checksum_failed_dlq" in event["payload"]["message"]
+        for event in events
+    )
 
 
 @respx.mock
@@ -247,6 +252,7 @@ def test_golden_cases_include_expected_ids() -> None:
         "duplicate_absolute_path",
         "duplicate_event_id_idempotent",
         "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "stager_e2e",
         "pipeline_e2e",
         "multi_client_pipeline",
@@ -284,6 +290,8 @@ def test_golden_cases_include_expected_ids() -> None:
     }
     dlq_ids = {case.case_id for case in GOLDEN_CASES if case.section == "dlq"}
     assert dlq_ids == {
+        "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
@@ -308,6 +316,8 @@ def test_cases_for_section_filters_dlq() -> None:
     dlq = cases_for_section("dlq")
     integration = cases_for_section("integration")
     assert {case.case_id for case in dlq} == {
+        "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
@@ -341,6 +351,8 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
         )
     )
 
+    from app.evals.ops_probe import FeedDlqRow
+
     async def immediate_failed(*_args, **_kwargs) -> FailedWebhookSnapshot:
         return FailedWebhookSnapshot(
             status="FAILED",
@@ -350,7 +362,17 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
             feed_files=0,
         )
 
+    async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=42,
+            client_id=None,
+            error_code="STAGING_FAILED",
+            detail="Zip entry escapes extract directory: ../poison.json",
+            absolute_path="/farther-feed/landing/poison.zip",
+        )
+
     monkeypatch.setattr("app.evals.cases.wait_for_webhook_failed", immediate_failed)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq_for_event", immediate_staging_dlq)
 
     runner = EvalRunner(
         access_token="token",
@@ -363,7 +385,63 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
     done = next(event for event in events if event["type"] == "done")
     assert done["payload"]["summary"]["passed"] == 1
     assert any(
-        event["type"] == "log" and "Poison pill ok:" in event["payload"]["message"]
+        event["type"] == "log" and "Staging failure ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_staging_checksum_failed_dlq_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime
+
+    from app.evals.ops_probe import FailedWebhookSnapshot, FeedDlqRow
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-tamper", "status": "accepted", "message": None}
+        )
+    )
+
+    async def immediate_failed(*_args, **_kwargs) -> FailedWebhookSnapshot:
+        return FailedWebhookSnapshot(
+            status="FAILED",
+            attempt_count=3,
+            last_error="Checksum mismatch at stage time for /x.zip expected=abc computed=def",
+            failed_at=datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC),
+            feed_files=0,
+        )
+
+    async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=43,
+            client_id=None,
+            error_code="STAGING_FAILED",
+            detail="Checksum mismatch at stage time",
+            absolute_path="/farther-feed/landing/tamper.zip",
+        )
+
+    monkeypatch.setattr("app.evals.cases.wait_for_webhook_failed", immediate_failed)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq_for_event", immediate_staging_dlq)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "staging_checksum_failed_dlq"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log" and "Staging failure ok:" in event["payload"]["message"]
+        for event in events
+    )
+    assert any(
+        event["type"] == "log" and "Tampered landing zip after accept" in event["payload"]["message"]
         for event in events
     )
 
