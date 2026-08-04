@@ -233,14 +233,7 @@ class PortfolioLoadServiceTest {
                 .thenReturn(Optional.of(new LiveSecurity(7L)));
         when(securityRepository.nextSecurityId()).thenReturn(41L);
         when(securityRepository.insert(
-                        eq(41L),
-                        eq(1),
-                        eq("CASH"),
-                        eq("CASHUSD001"),
-                        any(),
-                        any(),
-                        any(),
-                        any()))
+                        eq(41L), eq(1), eq("CASH"), eq("CASHUSD001"), any(), any(), any(), any()))
                 .thenReturn(false);
 
         service.loadPortfolio(samplePortfolio());

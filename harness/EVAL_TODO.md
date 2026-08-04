@@ -11,7 +11,7 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 
 - [x] `pipeline_e2e` / `multi_client_pipeline` — happy-path load
 - [x] `entity_version_bump` — reload bumps account+holding versions; unchanged advisor/client/security stay v1
-- [x] `duplicate_payload_checksum_skip` — identical client JSON SHA-256 twice; second outbox processed, no DLQ, no portfolio re-apply
+- [x] `duplicate_payload_checksum_skip` — identical client JSON SHA-256 twice; second outbox `terminal_outcome=duplicate_payload`, no DLQ, no portfolio re-apply
 - [x] `duplicate_event_id_idempotent` — re-POST same event_id + path → 202 accepted
 - [x] `holding_snapshot` — update, add, partial sell, full sell, re-add
 - [x] `holding_alternating` — AB → A → B → AB (swap + dual re-open)

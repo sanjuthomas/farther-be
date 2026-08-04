@@ -479,6 +479,10 @@ CREATE TABLE ops.feed_file (
     -- Transient load failures across polls; exhausted → TRANSIENT_EXHAUSTED DLQ + processed_at.
     attempt_count     INT         NOT NULL DEFAULT 0,
     last_error        TEXT,
+    -- Set when processed_at is set: loaded | duplicate_payload | poison | transient_exhausted | unknown
+    terminal_outcome  TEXT,
+    -- SHA-256 of staged JSON when known (loaded / duplicate_payload); NULL for early poison.
+    payload_checksum  TEXT,
     CONSTRAINT feed_file_zip_and_name_uq UNIQUE (zip_file_name, file_name),
     CONSTRAINT feed_file_absolute_path_uq UNIQUE (absolute_path),
     CONSTRAINT feed_file_attempt_count_nonneg CHECK (attempt_count >= 0)
@@ -488,6 +492,9 @@ CREATE INDEX feed_file_event_id_idx ON ops.feed_file (event_id);
 CREATE INDEX feed_file_client_id_idx ON ops.feed_file (client_id);
 CREATE INDEX feed_file_webhook_event_id_idx ON ops.feed_file (webhook_event_id);
 CREATE INDEX feed_file_unprocessed_idx ON ops.feed_file (id) WHERE processed_at IS NULL;
+CREATE INDEX feed_file_duplicate_payload_idx
+    ON ops.feed_file (processed_at DESC)
+    WHERE terminal_outcome = 'duplicate_payload';
 
 COMMENT ON TABLE ops.feed_file IS
   'One row per unzipped feed file. Distinct on (zip_file_name, file_name) for idempotent retries. '
@@ -511,6 +518,12 @@ COMMENT ON COLUMN ops.feed_file.attempt_count IS
   'sets processed_at. Ops may requeue by clearing processed_at and resetting attempt_count.';
 COMMENT ON COLUMN ops.feed_file.last_error IS
   'Most recent transient failure message (cleared on successful load or ops requeue).';
+COMMENT ON COLUMN ops.feed_file.terminal_outcome IS
+  'Why processed_at was set: loaded, duplicate_payload (checksum already applied — no portfolio rewrite), '
+  'poison, transient_exhausted, or unknown. Cleared on ops requeue.';
+COMMENT ON COLUMN ops.feed_file.payload_checksum IS
+  'SHA-256 hex of staged client JSON when known. Set for loaded and duplicate_payload; aids ops '
+  'correlation with ops.feed_payload_applied.';
 
 -- Content-addressed ETL idempotency: identical client JSON bytes apply at most once.
 CREATE TABLE ops.feed_payload_applied (

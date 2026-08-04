@@ -41,7 +41,9 @@ public class FeedFileOutboxRepository {
             SET processed_at = NOW(),
                 process_owner = NULL,
                 process_claimed_at = NULL,
-                last_error = NULL
+                last_error = NULL,
+                terminal_outcome = ?,
+                payload_checksum = ?
             WHERE id = ?
               AND process_owner = ?
               AND processed_at IS NULL
@@ -113,8 +115,14 @@ public class FeedFileOutboxRepository {
                 batch);
     }
 
-    public void markProcessed(long id, String owner) {
-        int updated = jdbcTemplate.update(MARK_PROCESSED, id, owner);
+    /**
+     * Marks the claimed row processed with a durable terminal outcome (and optional payload
+     * checksum for loaded / duplicate_payload).
+     */
+    public void markProcessed(
+            long id, String owner, String terminalOutcome, String payloadChecksum) {
+        int updated =
+                jdbcTemplate.update(MARK_PROCESSED, terminalOutcome, payloadChecksum, id, owner);
         if (updated != 1) {
             throw new IllegalStateException(
                     "Failed to mark feed_file id=" + id + " processed for owner=" + owner);

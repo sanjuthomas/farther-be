@@ -198,6 +198,8 @@ describe("fetchOutboxSnapshot / overview", () => {
     expect(snap.claimedCount).toBe(1);
     expect(snap.feedFileTotal).toBe(20);
     expect(snap.maxFeedFileId).toBe(20);
+    expect(snap.duplicatePayloadLast24h).toBe(0);
+    expect(snap.recentDuplicatePayload).toEqual([]);
 
     const portfolioDb = {
       query: vi.fn(async (sql: string) => {
@@ -227,7 +229,15 @@ describe("fetchOutboxSnapshot / overview", () => {
   });
 
   it("defaults empty feed_file aggregates to zero", async () => {
-    const db = dbFromSql(() => ({ rows: [{}] }));
+    const db = dbFromSql((sql) => {
+      if (sql.includes("ORDER BY")) {
+        return { rows: [] };
+      }
+      if (sql.includes("terminal_outcome = 'duplicate_payload'")) {
+        return { rows: [{ count: "0" }] };
+      }
+      return { rows: [{}] };
+    });
     const snap = await fetchOutboxSnapshot(db);
     expect(snap).toEqual({
       maxFeedFileId: 0,
@@ -235,6 +245,46 @@ describe("fetchOutboxSnapshot / overview", () => {
       unprocessedCount: 0,
       claimedCount: 0,
       outboxLag: 0,
+      duplicatePayloadLast24h: 0,
+      recentDuplicatePayload: [],
     });
+  });
+
+  it("includes checksum skip counts and recent rows", async () => {
+    const processedAt = new Date("2026-08-04T14:00:00.000Z");
+    const db = dbFromSql((sql) => {
+      if (sql.includes("MAX(id)") && sql.includes("unprocessed")) {
+        return { rows: [{ max_id: "5", total: "5", unprocessed: "0", claimed: "0" }] };
+      }
+      if (sql.includes("terminal_outcome = 'duplicate_payload'") && sql.includes("COUNT(*)")) {
+        return { rows: [{ count: "2" }] };
+      }
+      if (sql.includes("terminal_outcome = 'duplicate_payload'") && sql.includes("ORDER BY")) {
+        return {
+          rows: [
+            {
+              id: "5",
+              client_id: "CLT-1",
+              file_name: "CLT-1.json",
+              payload_checksum: "abcdef0123456789",
+              processed_at: processedAt,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const snap = await fetchOutboxSnapshot(db);
+    expect(snap.duplicatePayloadLast24h).toBe(2);
+    expect(snap.recentDuplicatePayload).toEqual([
+      {
+        id: 5,
+        clientId: "CLT-1",
+        fileName: "CLT-1.json",
+        payloadChecksum: "abcdef0123456789",
+        processedAt: "2026-08-04T14:00:00.000Z",
+      },
+    ]);
   });
 });

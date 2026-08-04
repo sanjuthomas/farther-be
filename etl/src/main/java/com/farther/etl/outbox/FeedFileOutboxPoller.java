@@ -131,18 +131,24 @@ public class FeedFileOutboxPoller {
         for (int attempt = 1; attempt <= unknownMax; attempt++) {
             final int attemptNumber = attempt;
             try {
+                final String[] checksumHolder = new String[1];
                 dbRetry.executeCheckedSupplier(
                         () -> {
                             tx.executeWithoutResult(
                                     status -> {
                                         try {
-                                            portfolioLoadService.loadFeedFile(message);
+                                            checksumHolder[0] =
+                                                    portfolioLoadService.loadFeedFile(message);
                                         } catch (RuntimeException runtime) {
                                             throw runtime;
                                         } catch (Exception checked) {
                                             throw new IllegalStateException(checked);
                                         }
-                                        outboxRepository.markProcessed(row.id(), owner);
+                                        outboxRepository.markProcessed(
+                                                row.id(),
+                                                owner,
+                                                FeedTerminalOutcome.LOADED,
+                                                checksumHolder[0]);
                                     });
                             return null;
                         });
@@ -156,7 +162,13 @@ public class FeedFileOutboxPoller {
                         "Duplicate payload for feed_file id={} checksum={}; marking processed",
                         row.id(),
                         ex.getChecksum());
-                tx.executeWithoutResult(status -> outboxRepository.markProcessed(row.id(), owner));
+                tx.executeWithoutResult(
+                        status ->
+                                outboxRepository.markProcessed(
+                                        row.id(),
+                                        owner,
+                                        FeedTerminalOutcome.DUPLICATE_PAYLOAD,
+                                        ex.getChecksum()));
                 EtlMetrics.recordFeedFile(
                         meterRegistry, "duplicate_payload", null, System.nanoTime() - startNanos);
                 EtlMetrics.recordPipelineTerminal(meterRegistry, "duplicate_payload");
@@ -171,13 +183,20 @@ public class FeedFileOutboxPoller {
                     String checksum =
                             root instanceof DuplicatePayloadException dup
                                     ? dup.getChecksum()
-                                    : "unknown";
+                                    : ex instanceof DuplicatePayloadException dupEx
+                                            ? dupEx.getChecksum()
+                                            : null;
                     log.info(
                             "Duplicate payload for feed_file id={} checksum={}; marking processed",
                             row.id(),
                             checksum);
                     tx.executeWithoutResult(
-                            status -> outboxRepository.markProcessed(row.id(), owner));
+                            status ->
+                                    outboxRepository.markProcessed(
+                                            row.id(),
+                                            owner,
+                                            FeedTerminalOutcome.DUPLICATE_PAYLOAD,
+                                            checksum));
                     EtlMetrics.recordFeedFile(
                             meterRegistry,
                             "duplicate_payload",
@@ -195,7 +214,8 @@ public class FeedFileOutboxPoller {
                                         message,
                                         root instanceof Exception ? root : ex,
                                         attemptNumber);
-                                outboxRepository.markProcessed(row.id(), owner);
+                                outboxRepository.markProcessed(
+                                        row.id(), owner, FeedTerminalOutcome.POISON, null);
                             });
                     EtlMetrics.recordFeedFile(
                             meterRegistry, "poison", errorCode, System.nanoTime() - startNanos);
@@ -218,7 +238,8 @@ public class FeedFileOutboxPoller {
                     tx.executeWithoutResult(
                             status -> {
                                 feedDlqService.recordPoison(message, ex, attemptNumber);
-                                outboxRepository.markProcessed(row.id(), owner);
+                                outboxRepository.markProcessed(
+                                        row.id(), owner, FeedTerminalOutcome.UNKNOWN, null);
                             });
                     EtlMetrics.recordFeedFile(
                             meterRegistry, "unknown", "UNKNOWN", System.nanoTime() - startNanos);
@@ -279,7 +300,11 @@ public class FeedFileOutboxPoller {
                                                 + " attempt(s): "
                                                 + ex.getMessage(),
                                         count);
-                                outboxRepository.markProcessed(row.id(), owner);
+                                outboxRepository.markProcessed(
+                                        row.id(),
+                                        owner,
+                                        FeedTerminalOutcome.TRANSIENT_EXHAUSTED,
+                                        null);
                                 log.error(
                                         "TRANSIENT_EXHAUSTED for feed_file id={} after {} attempt(s)",
                                         row.id(),

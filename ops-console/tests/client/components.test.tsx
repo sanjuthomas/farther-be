@@ -44,6 +44,22 @@ describe("panels", () => {
     expect(screen.getByText("Outbox")).toBeTruthy();
     expect(screen.getByText("Outbox lag")).toBeTruthy();
     expect(screen.getByText("Unprocessed")).toBeTruthy();
+    expect(screen.getByText("Checksum skips (24h)")).toBeTruthy();
+
+    overview.outbox.duplicatePayloadLast24h = 1;
+    overview.outbox.recentDuplicatePayload = [
+      {
+        id: 42,
+        clientId: "CLT-DUP",
+        fileName: "CLT-DUP.json",
+        payloadChecksum: "abcdef0123456789deadbeef",
+        processedAt: "2026-08-04T14:00:00.000Z",
+      },
+    ];
+    render(<OutboxPanel data={overview.outbox} />);
+    expect(screen.getByText("Recent checksum skips")).toBeTruthy();
+    expect(screen.getByText("CLT-DUP")).toBeTruthy();
+    expect(screen.getByText("abcdef012345…")).toBeTruthy();
 
     render(<PortfolioPanel data={overview.portfolio} />);
     expect(screen.getByText("Portfolio")).toBeTruthy();

@@ -26,7 +26,9 @@ export async function requeueFeedFileByAbsolutePath(db: Db, absolutePath: string
         process_owner = NULL,
         process_claimed_at = NULL,
         attempt_count = 0,
-        last_error = NULL
+        last_error = NULL,
+        terminal_outcome = NULL,
+        payload_checksum = NULL
     WHERE absolute_path = $1
       AND processed_at IS NOT NULL
     RETURNING id

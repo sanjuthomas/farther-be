@@ -50,8 +50,13 @@ public class PortfolioLoadService {
     private final FeedPayloadAppliedRepository feedPayloadAppliedRepository;
     private final Clock clock;
 
+    /**
+     * Reads staging bytes, records payload SHA-256, and loads the portfolio.
+     *
+     * @return SHA-256 hex of the staged client JSON (for {@code ops.feed_file.payload_checksum})
+     */
     @Transactional
-    public void loadFeedFile(FeedFileMessage message) throws Exception {
+    public String loadFeedFile(FeedFileMessage message) throws Exception {
         Path path = Path.of(message.getAbsolutePath());
         if (!Files.isRegularFile(path)) {
             throw new PoisonFeedException(
@@ -95,6 +100,7 @@ public class PortfolioLoadService {
                 path,
                 portfolio.getAccounts().size(),
                 checksum);
+        return checksum;
     }
 
     @Transactional

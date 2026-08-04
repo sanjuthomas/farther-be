@@ -469,6 +469,8 @@ class FeedFileProcessedSnapshot:
     client_id: str
     processed_at: datetime | None
     attempt_count: int
+    terminal_outcome: str | None = None
+    payload_checksum: str | None = None
 
 
 async def fetch_feed_file_processed(
@@ -484,7 +486,8 @@ async def fetch_feed_file_processed(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, event_id, client_id, processed_at, attempt_count
+                    SELECT id, event_id, client_id, processed_at, attempt_count,
+                           terminal_outcome, payload_checksum
                       FROM ops.feed_file
                      WHERE event_id = %s
                        AND (%s::text IS NULL OR client_id = %s)
@@ -502,6 +505,8 @@ async def fetch_feed_file_processed(
                     client_id=str(row[2]),
                     processed_at=row[3],
                     attempt_count=int(row[4] or 0),
+                    terminal_outcome=str(row[5]) if row[5] is not None else None,
+                    payload_checksum=str(row[6]) if row[6] is not None else None,
                 )
 
     return await asyncio.to_thread(_query)
@@ -528,7 +533,8 @@ async def wait_for_feed_file_processed(
                 await log(
                     "Feed file processed: "
                     f"event_id={event_id} feed_file_id={last.feed_file_id} "
-                    f"client_id={last.client_id} attempt_count={last.attempt_count}"
+                    f"client_id={last.client_id} attempt_count={last.attempt_count} "
+                    f"terminal_outcome={last.terminal_outcome}"
                 )
             return last
         if log is not None and (attempt == 1 or attempt % 5 == 0):

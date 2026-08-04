@@ -53,6 +53,14 @@ export type StagingFile = {
   recordedAt: string;
 };
 
+export type OutboxSkipRow = {
+  id: number;
+  clientId: string;
+  fileName: string;
+  payloadChecksum: string | null;
+  processedAt: string;
+};
+
 export type OutboxSnapshot = {
   maxFeedFileId: number;
   feedFileTotal: number;
@@ -62,6 +70,10 @@ export type OutboxSnapshot = {
   claimedCount: number;
   /** Same as unprocessedCount — honest outbox backlog. */
   outboxLag: number;
+  /** Intentional checksum skips in the last 24h (terminal_outcome = duplicate_payload). */
+  duplicatePayloadLast24h: number;
+  /** Most recent checksum skips (up to 10). */
+  recentDuplicatePayload: OutboxSkipRow[];
 };
 
 export type PortfolioClientRow = {

@@ -667,12 +667,15 @@ async def test_duplicate_payload_checksum_skip_passes(tmp_path: Path, monkeypatc
 
     async def immediate_feed_processed(*_args, **kwargs) -> FeedFileProcessedSnapshot:
         outbox_ids["n"] += 1
+        n = outbox_ids["n"]
         return FeedFileProcessedSnapshot(
-            feed_file_id=outbox_ids["n"],
-            event_id=str(kwargs.get("event_id") or f"evt-{outbox_ids['n']}"),
+            feed_file_id=n,
+            event_id=str(kwargs.get("event_id") or f"evt-{n}"),
             client_id=str(kwargs.get("client_id") or "CLT"),
             processed_at=recorded + timedelta(seconds=2.0),
             attempt_count=0,
+            terminal_outcome="loaded" if n == 1 else "duplicate_payload",
+            payload_checksum="abc",
         )
 
     async def first_versions(*_args, **kwargs) -> PortfolioVersionSnapshot:
@@ -722,6 +725,8 @@ async def test_duplicate_payload_checksum_skip_passes(tmp_path: Path, monkeypatc
     monkeypatch.setattr("app.evals.cases.fetch_portfolio_version_snapshot", stable_snapshot)
     monkeypatch.setattr("app.evals.cases.fetch_payload_applied", payload_applied)
     monkeypatch.setattr("app.evals.cases.count_feed_dlq_for_client", no_dlq)
+    monkeypatch.setattr("app.evals.cases._client_json_sha256", lambda _payload: "abc")
+    monkeypatch.setattr("app.evals.cases._zip_entry_sha256", lambda *_a, **_k: "abc")
 
     runner = EvalRunner(
         access_token="token",

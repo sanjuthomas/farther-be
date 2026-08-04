@@ -43,6 +43,8 @@ Included automatically from the root `docker-compose.yml` (`name: farther-be`).
 
 **Intentional:** poison / `TRANSIENT_EXHAUSTED` do **not** enter `farther_pipeline_e2e_seconds` — failed work must not pollute latency p99 or the ≤30s ratio. Those outcomes increment `farther_pipeline_terminal_total` for the availability SLI instead.
 
+**Duplicate payload skips** (same client JSON SHA-256 already in `ops.feed_payload_applied`) are intentional success: Micrometer `outcome=duplicate_payload`, E2E still recorded, portfolio not rewritten. Grafana has a **Duplicate payload skips** row (rate / share of success / 24h count). Ops Console Outbox shows **Checksum skips (24h)** from `ops.feed_file.terminal_outcome`.
+
 Stage means do not sum exactly to E2E (webhook clock vs `recorded_at`, batching, multi-replica); treat the strip as a diagnostic breakdown.
 Seeds live in [`postgres/seed-slos.sql`](postgres/seed-slos.sql) (applied on first `slo-catalog` volume create). Reset with:
 
@@ -56,7 +58,7 @@ docker compose up -d
 
 Grafana folder **Farther**:
 
-- [Farther pipeline SLO](http://localhost:3000/d/farther-pipeline-slo) — budget, burn, E2E p50/p99, ETL outcomes
+- [Farther pipeline SLO](http://localhost:3000/d/farther-pipeline-slo) — budget, burn, E2E p50/p99, duplicate-payload skips, ETL outcomes
 
 ## Out of scope (this tenant)
 

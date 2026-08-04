@@ -67,6 +67,8 @@ export function sampleOverview(): OverviewSnapshot {
       unprocessedCount: 0,
       claimedCount: 0,
       outboxLag: 0,
+      duplicatePayloadLast24h: 0,
+      recentDuplicatePayload: [],
     },
     portfolio: {
       currentAdvisors: 2,

@@ -218,7 +218,7 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "description": "Mean ETL portfolio load per feed_file (outbox → portfolio.*)",
+      "description": "Mean ETL portfolio load per feed_file (outcome=loaded only; checksum skips are separate)",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -415,6 +415,102 @@
     {
       "collapsed": false,
       "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
+      "id": 104,
+      "title": "Duplicate payload skips",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Rate of intentional checksum skips (identical client JSON already applied — no portfolio rewrite)",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.1 },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 32 },
+      "id": 30,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "area" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_pipeline_terminal_total{outcome=\"duplicate_payload\"}[5m]))",
+          "refId": "A"
+        }
+      ],
+      "title": "Dup skip rate (5m)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Share of successful terminals that were checksum skips vs real loads",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.1 },
+              { "color": "orange", "value": 0.25 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 32 },
+      "id": 31,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_pipeline_terminal_total{outcome=\"duplicate_payload\"}[5m])) / clamp_min(sum(rate(farther_pipeline_terminal_total{outcome=~\"loaded|duplicate_payload\"}[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "Dup share of success (5m)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Count of duplicate_payload terminals over the last 24 hours",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 10 },
+              { "color": "orange", "value": 100 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 32 },
+      "id": 32,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(increase(farther_pipeline_terminal_total{outcome=\"duplicate_payload\"}[24h]))",
+          "refId": "A"
+        }
+      ],
+      "title": "Dup skips (24h)",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 37 },
       "id": 103,
       "title": "Stage outcomes",
       "type": "row"
@@ -427,7 +523,7 @@
           "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
         }
       },
-      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 32 },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 38 },
       "id": 20,
       "targets": [
         {
@@ -447,7 +543,7 @@
           "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
         }
       },
-      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 32 },
+      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 38 },
       "id": 21,
       "targets": [
         {
@@ -467,7 +563,7 @@
           "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
         }
       },
-      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 32 },
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 38 },
       "id": 4,
       "targets": [
         {
@@ -488,7 +584,7 @@
           "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
         }
       },
-      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 32 },
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 38 },
       "id": 18,
       "targets": [
         {
@@ -508,5 +604,5 @@
   "timezone": "browser",
   "title": "Farther pipeline SLO",
   "uid": "farther-pipeline-slo",
-  "version": 3
+  "version": 4
 }

@@ -893,9 +893,19 @@ async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
             "Expected feed_payload_applied.feed_file_id to be the first outbox row: "
             f"applied={applied.feed_file_id} first={first_outbox.feed_file_id}"
         )
+    if first_outbox.terminal_outcome != "loaded":
+        raise AssertionError(
+            f"Expected first feed_file terminal_outcome=loaded, got {first_outbox.terminal_outcome!r}"
+        )
+    if first_outbox.payload_checksum != expected_checksum:
+        raise AssertionError(
+            "Expected first feed_file payload_checksum to match client JSON SHA-256: "
+            f"got={first_outbox.payload_checksum} expected={expected_checksum}"
+        )
     await ctx.log(
         f"First load applied: versions={version_1.summary()} "
-        f"feed_file_id={first_outbox.feed_file_id} checksum={applied.checksum}"
+        f"feed_file_id={first_outbox.feed_file_id} checksum={applied.checksum} "
+        f"terminal_outcome={first_outbox.terminal_outcome}"
     )
 
     event_id_2 = await _post_accepted_webhook(
@@ -922,6 +932,16 @@ async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
     )
     if second_outbox.feed_file_id == first_outbox.feed_file_id:
         raise AssertionError("Expected a distinct feed_file row for the duplicate payload zip")
+    if second_outbox.terminal_outcome != "duplicate_payload":
+        raise AssertionError(
+            "Expected second feed_file terminal_outcome=duplicate_payload, "
+            f"got {second_outbox.terminal_outcome!r}"
+        )
+    if second_outbox.payload_checksum != expected_checksum:
+        raise AssertionError(
+            "Expected second feed_file payload_checksum to match client JSON SHA-256: "
+            f"got={second_outbox.payload_checksum} expected={expected_checksum}"
+        )
 
     dlq_count = await count_feed_dlq_for_client(ops_database_url, client_id=client_id)
     if dlq_count != 0:
@@ -968,6 +988,8 @@ async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
         f"checksum={expected_checksum} "
         f"first_feed_file_id={first_outbox.feed_file_id} "
         f"second_feed_file_id={second_outbox.feed_file_id} "
+        f"first_outcome={first_outbox.terminal_outcome} "
+        f"second_outcome={second_outbox.terminal_outcome} "
         f"dlq_count=0 versions={version_2.summary()}"
     )
 
@@ -3367,8 +3389,9 @@ GOLDEN_CASES: list[EvalCase] = [
         name="Identical client JSON skips reload without DLQ",
         description=(
             "Stage the same client JSON bytes twice via distinct landing zips. "
-            "Payload SHA-256 matches; the second outbox row is marked processed "
-            "with no ops.feed_dlq and no portfolio version bump."
+            "Payload SHA-256 matches; the second outbox row is marked processed with "
+            "terminal_outcome=duplicate_payload (and matching payload_checksum), "
+            "no ops.feed_dlq, and no portfolio version bump."
         ),
         run=_duplicate_payload_checksum_skip,
         labels=(

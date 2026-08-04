@@ -64,7 +64,7 @@ class FeedFileOutboxPollerTest {
     private FeedFileOutboxPoller poller;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         EtlProperties properties = new EtlProperties();
         properties.setInstanceId("etl-1");
         properties.setOutboxBatchSize(20);
@@ -80,6 +80,7 @@ class FeedFileOutboxPollerTest {
         when(outboxRepository.heartbeat(anyLong(), eq("etl-1"))).thenReturn(true);
         when(outboxRepository.incrementAttempt(anyLong(), eq("etl-1"), any()))
                 .thenReturn(java.util.OptionalInt.of(1));
+        when(portfolioLoadService.loadFeedFile(any())).thenReturn("checksum-loaded");
 
         meterRegistry.clear();
         poller =
@@ -124,7 +125,8 @@ class FeedFileOutboxPollerTest {
 
         verify(outboxRepository).heartbeat(9L, "etl-1");
         verify(portfolioLoadService).loadFeedFile(any(FeedFileMessage.class));
-        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository)
+                .markProcessed(9L, "etl-1", FeedTerminalOutcome.LOADED, "checksum-loaded");
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
     }
 
@@ -136,7 +138,7 @@ class FeedFileOutboxPollerTest {
         poller.drainOutbox();
 
         verify(portfolioLoadService, never()).loadFeedFile(any());
-        verify(outboxRepository, never()).markProcessed(anyLong(), any());
+        verify(outboxRepository, never()).markProcessed(anyLong(), any(), any(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
     }
 
@@ -150,7 +152,7 @@ class FeedFileOutboxPollerTest {
         poller.drainOutbox();
 
         verify(feedDlqService).recordPoison(any(), any(), eq(1));
-        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository).markProcessed(9L, "etl-1", FeedTerminalOutcome.POISON, null);
         verify(outboxRepository, never()).releaseClaim(anyLong(), any());
     }
 
@@ -167,7 +169,7 @@ class FeedFileOutboxPollerTest {
 
         verify(outboxRepository).incrementAttempt(eq(9L), eq("etl-1"), any());
         verify(outboxRepository).releaseClaim(9L, "etl-1");
-        verify(outboxRepository, never()).markProcessed(anyLong(), any());
+        verify(outboxRepository, never()).markProcessed(anyLong(), any(), any(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
         verify(feedDlqService, never()).record(any(), any(), any(), any(), anyInt());
     }
@@ -185,7 +187,8 @@ class FeedFileOutboxPollerTest {
 
         verify(feedDlqService)
                 .record(any(), eq(null), eq(FeedErrorCode.TRANSIENT_EXHAUSTED), any(), eq(3));
-        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository)
+                .markProcessed(9L, "etl-1", FeedTerminalOutcome.TRANSIENT_EXHAUSTED, null);
         verify(outboxRepository, never()).releaseClaim(anyLong(), any());
     }
 
@@ -200,7 +203,7 @@ class FeedFileOutboxPollerTest {
 
         verify(outboxRepository).incrementAttempt(eq(9L), eq("etl-1"), any());
         verify(outboxRepository).releaseClaim(9L, "etl-1");
-        verify(outboxRepository, never()).markProcessed(anyLong(), any());
+        verify(outboxRepository, never()).markProcessed(anyLong(), any(), any(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
     }
 
@@ -211,12 +214,14 @@ class FeedFileOutboxPollerTest {
         when(outboxRepository.heartbeat(1L, "etl-1"))
                 .thenThrow(new IllegalStateException("heartbeat tx blew up"));
         when(outboxRepository.heartbeat(2L, "etl-1")).thenReturn(true);
+        when(portfolioLoadService.loadFeedFile(any())).thenReturn("checksum-2");
 
         poller.drainOutbox();
 
         verify(outboxRepository).releaseClaim(1L, "etl-1");
         verify(portfolioLoadService).loadFeedFile(any(FeedFileMessage.class));
-        verify(outboxRepository).markProcessed(2L, "etl-1");
+        verify(outboxRepository)
+                .markProcessed(2L, "etl-1", FeedTerminalOutcome.LOADED, "checksum-2");
     }
 
     @Test
@@ -228,7 +233,8 @@ class FeedFileOutboxPollerTest {
 
         poller.drainOutbox();
 
-        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository)
+                .markProcessed(9L, "etl-1", FeedTerminalOutcome.DUPLICATE_PAYLOAD, "abc123");
         verify(outboxRepository, never()).releaseClaim(anyLong(), any());
         verify(feedDlqService, never()).recordPoison(any(), any(), anyInt());
     }
@@ -243,7 +249,7 @@ class FeedFileOutboxPollerTest {
         poller.drainOutbox();
 
         verify(outboxRepository).releaseClaim(9L, "etl-1");
-        verify(outboxRepository, never()).markProcessed(anyLong(), any());
+        verify(outboxRepository, never()).markProcessed(anyLong(), any(), any(), any());
     }
 
     @Test
@@ -255,6 +261,6 @@ class FeedFileOutboxPollerTest {
 
         verify(portfolioLoadService, times(3)).loadFeedFile(any());
         verify(feedDlqService).recordPoison(any(), any(), eq(3));
-        verify(outboxRepository).markProcessed(9L, "etl-1");
+        verify(outboxRepository).markProcessed(9L, "etl-1", FeedTerminalOutcome.UNKNOWN, null);
     }
 }
