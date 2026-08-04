@@ -82,6 +82,9 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     home = client.get("/")
     assert home.status_code == 200
     assert "Generate zip" in home.text
+    assert "Upload feed zip" in home.text
+    assert "Upload zip" in home.text
+    assert 'action="/upload"' in home.text
     assert "Load test" in home.text
     assert "Start load test" in home.text
     assert "Stress tests" in home.text
@@ -176,6 +179,62 @@ def test_generate_flow_for_admin(tmp_path: Path) -> None:
     assert "Start integration tests" in response.text
     zips = list(tmp_path.glob("client-portfolio-*.zip"))
     assert len(zips) == 1
+
+
+@respx.mock
+def test_upload_flow_for_admin(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "id_token": "id-token",
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(202, json={"event_id": "evt-upload", "status": "accepted"})
+    )
+
+    response = client.post(
+        "/upload",
+        files={"zip_file": ("sample-feed.zip", b"PK\x03\x04payload", "application/zip")},
+    )
+    assert response.status_code == 200
+    assert "Upload feed zip" in response.text
+    assert "Landing path:" in response.text
+    assert "Checksum (SHA-256)" in response.text
+    assert "evt-upload" in response.text
+    zips = list(tmp_path.glob("client-portfolio-*-upload-*.zip"))
+    assert len(zips) == 1
+    assert zips[0].read_bytes() == b"PK\x03\x04payload"
+
+
+@respx.mock
+def test_upload_rejects_non_zip_for_admin(tmp_path: Path) -> None:
+    client = TestClient(create_app(_settings(tmp_path)))
+    _login_as_admin(client)
+    respx.post("http://keycloak:8080/realms/farther/protocol/openid-connect/token").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "access_token": _admin_token(),
+                "id_token": "id-token",
+                "refresh_token": "refresh-2",
+            },
+        )
+    )
+
+    response = client.post(
+        "/upload",
+        files={"zip_file": ("notes.txt", b"not-a-zip", "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "Upload a .zip file." in response.text
+    assert list(tmp_path.iterdir()) == []
 
 
 @respx.mock
@@ -373,11 +432,18 @@ def test_logout_redirects_to_keycloak(tmp_path: Path) -> None:
     _login_as_admin(client)
     response = client.post("/logout", follow_redirects=False)
     assert response.status_code == 302
-    assert "protocol/openid-connect/logout" in response.headers["location"]
+    location = response.headers["location"]
+    assert "protocol/openid-connect/logout" in location
+    assert "client_id=harness" in location
+    assert "post_logout_redirect_uri=http%3A%2F%2Ftestserver%2F" in location
+    assert "id_token_hint" not in location
 
 
-def test_logout_without_id_token(tmp_path: Path) -> None:
+def test_logout_without_session_still_hits_keycloak(tmp_path: Path) -> None:
     client = TestClient(create_app(_settings(tmp_path)))
     response = client.post("/logout", follow_redirects=False)
     assert response.status_code == 302
-    assert response.headers["location"] == "/"
+    location = response.headers["location"]
+    assert "protocol/openid-connect/logout" in location
+    assert "client_id=harness" in location
+    assert "post_logout_redirect_uri=http%3A%2F%2Ftestserver%2F" in location

@@ -4,8 +4,9 @@ import asyncio
 import json
 import secrets
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -24,6 +25,7 @@ from app.evals import GOLDEN_CASES, EvalRunner
 from app.evals.cases import all_labels, cases_for_section
 from app.feed_generator import generate_zip
 from app.health import check_dependencies
+from app.landing_upload import save_zip_to_landing
 from app.load_runner import LoadTestRunner
 from app.stress_runner import StressTestRunner
 from app.webhook_client import post_feed_arrived
@@ -38,6 +40,8 @@ def _index_context(
     roles: list,
     result=None,
     error=None,
+    upload_result=None,
+    upload_error=None,
 ) -> dict:
     return {
         "title": "Farther Feed Harness",
@@ -45,6 +49,8 @@ def _index_context(
         "roles": roles,
         "result": result,
         "error": error,
+        "upload_result": upload_result,
+        "upload_error": upload_error,
         "eval_cases": [
             {
                 "case_id": case.case_id,
@@ -144,19 +150,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/logout")
     async def logout(request: Request) -> RedirectResponse:
         settings = request.app.state.settings
-        id_token = request.session.get("id_token")
         request.session.clear()
-        if id_token:
-            from urllib.parse import urlencode
+        from urllib.parse import urlencode
 
-            query = urlencode(
-                {
-                    "id_token_hint": id_token,
-                    "post_logout_redirect_uri": settings.harness_public_base_url,
-                }
-            )
-            return RedirectResponse(f"{settings.oidc_logout_url}?{query}", status_code=302)
-        return RedirectResponse("/", status_code=302)
+        # Match ops-console / portfolio-ui: client_id + trailing-slash redirect so
+        # Keycloak's post.logout.redirect.uris pattern (http://localhost:8081/*) accepts it
+        # and shows the logout confirmation UI.
+        query = urlencode(
+            {
+                "client_id": settings.keycloak_client_id,
+                "post_logout_redirect_uri": f"{settings.harness_public_base_url.rstrip('/')}/",
+            }
+        )
+        return RedirectResponse(f"{settings.oidc_logout_url}?{query}", status_code=302)
 
     @app.post("/generate", response_class=HTMLResponse)
     async def generate(request: Request, client_count: int = Form(...)) -> HTMLResponse:
@@ -215,6 +221,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 error=error,
             ),
             status_code=400 if error and result is None else 200,
+        )
+
+    @app.post("/upload", response_class=HTMLResponse)
+    async def upload(
+        request: Request,
+        zip_file: Annotated[UploadFile, File()],
+    ) -> HTMLResponse:
+        settings = request.app.state.settings
+        upload_error = None
+        upload_result = None
+        session_user = {
+            "username": request.session.get("username", "admin"),
+            "roles": request.session.get("roles") or [],
+        }
+
+        try:
+            session_user = await ensure_fresh_admin_session(
+                request,
+                settings,
+                force_refresh=True,
+            )
+            original_filename = zip_file.filename
+            saved = await save_zip_to_landing(zip_file, Path(settings.output_dir))
+            checksum = sha256_file(saved)
+            absolute_path = str(saved.resolve())
+            response = await post_feed_arrived(
+                settings.ingest_api_base_url,
+                session_user["access_token"],
+                absolute_path,
+                checksum,
+            )
+            upload_result = {
+                "zip_path": absolute_path,
+                "original_filename": original_filename,
+                "checksum": checksum,
+                "checksum_algorithm": CHECKSUM_ALGORITHM,
+                "webhook_status": response.status_code,
+                "webhook_body": response.text,
+            }
+            if response.status_code >= 400:
+                upload_error = f"Webhook failed with HTTP {response.status_code}"
+        except HTTPException as exc:
+            upload_error = str(exc.detail)
+        except Exception as exc:
+            upload_error = str(exc)
+
+        if not request.session.get("access_token"):
+            return RedirectResponse("/login", status_code=302)
+
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            _index_context(
+                request.app.state.settings,
+                username=session_user["username"],
+                roles=session_user["roles"],
+                upload_result=upload_result,
+                upload_error=upload_error,
+            ),
+            status_code=400 if upload_error and upload_result is None else 200,
         )
 
     @app.get("/evals/run")

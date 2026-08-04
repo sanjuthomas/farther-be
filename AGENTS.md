@@ -17,7 +17,7 @@ Architecture and design rationale: **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)*
 |---|---|---|---|
 | `postgres` | PostgreSQL 16 | `5433` (host) → `5432` (container) | DB `farther` (`portfolio.*` + `ops.*`) |
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
-| `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
+| `harness` | Python FastAPI + HTML | `8081` | Test UI: generate/upload zip, call webhook |
 | `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, outbox lag, DLQ repair/resubmit/requeue |
 | `portfolio-ui` | TypeScript (Hono + React) | `8095` | Portfolio read UI: client + as-of date → `v_client_holding` |
 | `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; landing path jail + checksum; writes `ops.webhook_event` |

@@ -51,7 +51,8 @@
       margin-bottom: 1.25rem;
     }
     label { display: block; margin-bottom: 0.4rem; }
-    input[type="number"] {
+    input[type="number"],
+    input[type="file"] {
       width: 100%;
       padding: 0.7rem 0.8rem;
       border: 1px solid var(--line);
@@ -349,6 +350,33 @@
           <div><strong>Checksum ({{ result.checksum_algorithm }}):</strong> <code>{{ result.checksum }}</code></div>
           <div><strong>Webhook HTTP:</strong> {{ result.webhook_status }}</div>
           <pre>{{ result.webhook_body }}</pre>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2>Upload feed zip</h2>
+      <p class="hint">
+        Drop a client-portfolio zip into the shared landing directory and POST the
+        webhook to ingest-api (SHA-256, max 10&nbsp;MiB — same limit as ingest).
+      </p>
+      <form method="post" action="/upload" enctype="multipart/form-data">
+        <label for="zip_file">Zip file</label>
+        <input id="zip_file" name="zip_file" type="file" accept=".zip,application/zip" required />
+        <button type="submit">Upload zip &amp; notify ingest-api</button>
+      </form>
+
+      {% if upload_error %}
+        <div class="error">{{ upload_error }}</div>
+      {% endif %}
+
+      {% if upload_result %}
+        <div class="ok">
+          <div><strong>Uploaded as:</strong> <code>{{ upload_result.original_filename }}</code></div>
+          <div><strong>Landing path:</strong> <code>{{ upload_result.zip_path }}</code></div>
+          <div><strong>Checksum ({{ upload_result.checksum_algorithm }}):</strong> <code>{{ upload_result.checksum }}</code></div>
+          <div><strong>Webhook HTTP:</strong> {{ upload_result.webhook_status }}</div>
+          <pre>{{ upload_result.webhook_body }}</pre>
         </div>
       {% endif %}
     </section>
