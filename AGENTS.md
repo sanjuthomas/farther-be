@@ -28,6 +28,7 @@ Architecture and design rationale: **[architecture/DESIGN_DECISIONS.md](architec
 Bring everything up with:
 
 ```bash
+mkdir -p .farther-feed/landing .farther-feed/staging
 docker compose up --build
 ```
 
@@ -70,7 +71,7 @@ ingest-api reads the file at `absolute_path` **only if it resolves under `INGEST
 On checksum match: persist the full webhook payload to `ops.webhook_event` (DB status `ACCEPTED`), then return `202`. If persistence fails, the caller does not get accepted. Later lifecycle values: `PROCESSING`, `PROCESSED` (`ops.webhook_event_status` enum).
 
 Zip naming: `/farther-feed/landing/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
-Host dir (default): `/Users/sanjuthomas/work/farther-feed/landing` → mounted in harness + ingest-api as `/farther-feed/landing` (`FEED_LANDING_HOST_PATH` overrides the host side).  
+Host dir (default): `./.farther-feed/landing` (relative to the compose file) → mounted in harness + ingest-api as `/farther-feed/landing` (`FEED_LANDING_HOST_PATH` overrides the host side).  
 JSON entries inside zip: `{client_id}.json`.
 
 ## Golden evals (harness)
@@ -143,7 +144,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 
   Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts as of the feed day:** omitting any non-`CLOSED` account whose latest version has `as_of_date <=` feed day → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **`last_updated` must be ≤ current UTC** (historic snapshots only) or → `ops.feed_dlq` (`FUTURE_LAST_UPDATED`). **Poison** failures insert `ops.feed_dlq` then set `processed_at`. **Duplicate payload** (same client JSON SHA-256 already in `ops.feed_payload_applied`) marks `processed_at` without DLQ. Unique day-version conflicts and other transient DB errors burn `attempt_count` then release (or `TRANSIENT_EXHAUSTED` DLQ when exhausted; ops may requeue). Soft-claim lease is heartbeated per row before load. Single DS = **`farther`** (portfolio + ops). Load and `processed_at` share one TX. Staging mount is read-only.
 - **Ops Console:** `ops-console/` — reads `ops.*` (+ `portfolio.*` counts) on `farther`. Outbox lag = unprocessed `ops.feed_file` rows (`processed_at IS NULL`). UI auto-refresh 2s. **DLQ page** (`#/dlq`): list/repair/select REPAIRED rows → **Resubmit** writes a zip under `FEED_LANDING_DIR`, POSTs ingest webhook (user JWT), marks `RESUBMITTED`. **Requeue outbox** (`POST /api/dlq/:dlqId/requeue`) for `TRANSIENT_EXHAUSTED` (NEW/ERRORED): clears `feed_file.processed_at` / `attempt_count` so ETL retries. **Retry staging** (`POST /api/dlq/:dlqId/retry-staging`) for `STAGING_FAILED` (NEW/ERRORED): resets webhook to `ACCEPTED` (clears `attempt_count` / `failed_at`). Background monitor: portfolio load → `PROCESSED`; new poison for same `event_id`/`client_id` (or webhook `FAILED`) → `ERRORED` with `related_dlq_id` shown as `ERRORED (id)`.
-- Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
+- Host dirs: landing `./.farther-feed/landing`, staging `./.farther-feed/staging` (relative to compose file; override with `FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: advisor/client/security use SCD2 `"in"`/`"out"` (`CURRENT_OUT`); account/holding use `as_of_date` + `version_number` (no `"out"`). Never DELETE.
 - Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` requires an empty book (non-empty → `ops.feed_dlq`).
 - Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Holding requires an account row for the same `(account_id, as_of_date, account_version_number)`; client/security parents use live SCD2 rows at COMMIT. **Client requires a current advisor** (`advisor_id` NOT NULL + trigger); missing/blank feed `advisor_id` → `MISSING_FIELD` DLQ. Advisors may have zero current clients after reassignment.

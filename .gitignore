@@ -11,3 +11,4 @@
 **/venv/
 *.log
 **/coverage.xml
+.farther-feed/

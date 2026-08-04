@@ -21,7 +21,7 @@ Python **FastAPI** test UI for generating feeds, driving the webhook, and runnin
 8. **Stress tests** — N zips × M clients; webhooks ~100 ms apart
 9. **Dependency health** — probes Keycloak, ingest, stager (2/2), etl (4/4), ops-console, portfolio-ui, SLO dashboard (Grafana), farther Postgres
 
-Case catalog: [AGENTS.md](../AGENTS.md) (Harness section) and [EVAL_TODO.md](EVAL_TODO.md). Bind mount: `FEED_LANDING_HOST_PATH` (default host path under `~/work/farther-feed/landing`).
+Case catalog: [AGENTS.md](../AGENTS.md) (Harness section) and [EVAL_TODO.md](EVAL_TODO.md). Bind mount: `FEED_LANDING_HOST_PATH` (default `./.farther-feed/landing` relative to the compose file).
 
 ## Local tests
 

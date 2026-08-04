@@ -58,8 +58,9 @@ services:
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: http://localhost:8083/realms/farther
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
     volumes:
+      # Host path relative to this compose file (override with FEED_LANDING_HOST_PATH).
       # Same landing mount as harness so webhook absolute_path is readable here (:ro — checksum only).
-      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
+      - ${FEED_LANDING_HOST_PATH:-./.farther-feed/landing}:/farther-feed/landing:ro
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:
@@ -86,8 +87,8 @@ services:
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
-      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing:ro
-      - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
+      - ${FEED_LANDING_HOST_PATH:-./.farther-feed/landing}:/farther-feed/landing:ro
+      - ${FEED_STAGING_HOST_PATH:-./.farther-feed/staging}:/farther-feed/staging
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,7 +126,7 @@ services:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
       # Read staging JSON paths from ops.feed_file.absolute_path.
-      - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging:ro
+      - ${FEED_STAGING_HOST_PATH:-./.farther-feed/staging}:/farther-feed/staging:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -160,7 +161,7 @@ services:
       INGEST_API_BASE_URL: http://ingest-api:8080
       RESUBMIT_MONITOR_INTERVAL_MS: "5000"
     volumes:
-      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
+      - ${FEED_LANDING_HOST_PATH:-./.farther-feed/landing}:/farther-feed/landing
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:
@@ -217,7 +218,7 @@ services:
       SESSION_SECRET: change-me-local-dev-only
       OUTPUT_DIR: /farther-feed/landing
     volumes:
-      - ${FEED_LANDING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/landing}:/farther-feed/landing
+      - ${FEED_LANDING_HOST_PATH:-./.farther-feed/landing}:/farther-feed/landing
     extra_hosts:
       - "localhost:host-gateway"
     depends_on:

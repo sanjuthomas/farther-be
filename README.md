@@ -25,6 +25,7 @@ Detailed diagram (ports, volumes, tables): **[architecture/data-flow.md](archite
 ## Quick start
 
 ```bash
+mkdir -p .farther-feed/landing .farther-feed/staging
 docker compose up --build
 # Scaled workers (default in compose deploy / typical local):
 #   docker compose up --build --scale stager=2 --scale etl=4
@@ -41,7 +42,7 @@ docker compose up --build
 | http://localhost:8086–8089/actuator/health | etl (×4) | No |
 | `localhost:5433` | Postgres (`farther`: portfolio + ops) | No — CLI: `farther` / `farther` |
 
-Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
+Bind mounts: host `./.farther-feed/landing` and `./.farther-feed/staging` (relative to the compose file / repo root). Override with `FEED_LANDING_HOST_PATH` / `FEED_STAGING_HOST_PATH`.
 
 ## Deep dive
 
