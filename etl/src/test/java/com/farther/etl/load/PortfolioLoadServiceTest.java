@@ -72,6 +72,7 @@ class PortfolioLoadServiceTest {
                         feedPayloadAppliedRepository,
                         clock);
         when(advisorRepository.existsLive(anyString())).thenReturn(false);
+        when(advisorRepository.insert(anyString(), anyInt(), any(), any())).thenReturn(true);
         when(clientRepository.findLive(anyString())).thenReturn(Optional.empty());
         when(accountRepository.findLatest(anyString())).thenReturn(Optional.empty());
         when(accountRepository.findLatestNonClosedByClientId(anyString(), any(LocalDate.class)))
@@ -81,6 +82,9 @@ class PortfolioLoadServiceTest {
         when(securityRepository.findLiveByCusipAndTicker(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(securityRepository.nextSecurityId()).thenReturn(41L, 42L, 43L, 44L);
+        when(securityRepository.insert(
+                        anyLong(), anyInt(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(true);
         when(holdingRepository.findMaxVersionForDay(anyString(), anyLong(), any(LocalDate.class)))
                 .thenReturn(Optional.empty());
     }
@@ -213,6 +217,54 @@ class PortfolioLoadServiceTest {
                         eq(AS_OF),
                         eq(5),
                         eq(7),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+    }
+
+    @Test
+    void loadPortfolioReusesPeerSecurityIdWhenInsertConflicts() {
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.empty(), Optional.of(new LiveSecurity(91L)));
+        when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
+        when(securityRepository.nextSecurityId()).thenReturn(41L);
+        when(securityRepository.insert(
+                        eq(41L),
+                        eq(1),
+                        eq("CASH"),
+                        eq("CASHUSD001"),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
+                .thenReturn(false);
+
+        service.loadPortfolio(samplePortfolio());
+
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(91L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
                         any(),
                         any(),
                         any(),

@@ -18,7 +18,7 @@ Spring Boot **4.1.0** (+ Lombok) worker that drains the `ops.feed_file` outbox a
 2. For each row: read staging bytes; SHA-256 → insert `ops.feed_payload_applied` in the load TX (duplicate checksum → mark processed, skip portfolio write)
 3. Parse JSON; validate account `total_value` ≈ sum(holdings) (±0.02) with cash as a CASH holding; reject `CLOSED` with holdings; reject partial account feeds
 4. In **one transaction** (with the checksum insert): upsert advisor → client → securities → accounts → holdings
-5. Versioning: advisor/security insert-if-missing; client versions on attribute change; account/holding always append a new `(as_of_date, version_number)`
+5. Versioning: advisor/security insert-if-missing (`ON CONFLICT DO NOTHING`; security re-reads live `security_id` on conflict); client versions on attribute change; account/holding always append a new `(as_of_date, version_number)`
 6. On success: set `processed_at` (clear soft claim)
 7. On **poison** data: insert `ops.feed_dlq` (payload + reason) then set `processed_at` — never silent-skip without DLQ
 8. On **transient** DB/version conflict: increment `attempt_count`, release claim (or `TRANSIENT_EXHAUSTED` DLQ + mark processed when budget exhausted). Ops Console may **Requeue outbox** for that DLQ so ETL retries.

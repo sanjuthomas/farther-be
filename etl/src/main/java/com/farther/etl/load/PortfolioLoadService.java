@@ -218,7 +218,11 @@ public class PortfolioLoadService {
         }
     }
 
-    /** Insert if missing; never version (advisor has no mutable attributes). */
+    /**
+     * Insert if missing; never version (advisor has no mutable attributes). Concurrent first-seen
+     * inserts use {@code ON CONFLICT DO NOTHING} so peer workers converge without unique-violation
+     * transients.
+     */
     private void upsertAdvisor(Advisor advisor, Instant eventTs, Instant now) {
         String advisorId = advisor.getAdvisorId();
         if (advisorRepository.existsLive(advisorId)) {
@@ -258,7 +262,9 @@ public class PortfolioLoadService {
 
     /**
      * Resolve security by (cusip, ticker). Never versions an existing row — identity attributes do
-     * not change via the portfolio feed in this demo. Unknown pair → new security_id.
+     * not change via the portfolio feed in this demo. Unknown pair → new security_id. Concurrent
+     * first-seen inserts use {@code ON CONFLICT DO NOTHING} then re-read the live row so peer
+     * workers share one security_id.
      */
     private long resolveSecurity(Security security, Instant eventTs, Instant now) {
         var current =
@@ -270,17 +276,33 @@ public class PortfolioLoadService {
             return securityId;
         }
         long securityId = securityRepository.nextSecurityId();
-        securityRepository.insert(
-                securityId,
-                1,
-                security.getTicker(),
-                security.getCusip(),
-                security.getDescription(),
-                security.getAssetClass(),
-                eventTs,
-                now);
-        security.setSecurityId(securityId);
-        return securityId;
+        boolean inserted =
+                securityRepository.insert(
+                        securityId,
+                        1,
+                        security.getTicker(),
+                        security.getCusip(),
+                        security.getDescription(),
+                        security.getAssetClass(),
+                        eventTs,
+                        now);
+        if (inserted) {
+            security.setSecurityId(securityId);
+            return securityId;
+        }
+        long peerId =
+                securityRepository
+                        .findLiveByCusipAndTicker(security.getCusip(), security.getTicker())
+                        .orElseThrow(
+                                () ->
+                                        new IllegalStateException(
+                                                "security insert conflict but no live row for cusip="
+                                                        + security.getCusip()
+                                                        + " ticker="
+                                                        + security.getTicker()))
+                        .getSecurityId();
+        security.setSecurityId(peerId);
+        return peerId;
     }
 
     /**

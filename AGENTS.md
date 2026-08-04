@@ -133,10 +133,10 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 - **ETL (`etl/`):** outbox poller claims `ops.feed_file` coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging bytes, records SHA-256 in `ops.feed_payload_applied` (duplicate → mark processed, no portfolio write), validates account `total_value` ≈ `sum(holdings.market_value)` (±0.02) — cash is a holding (`ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`) — then in **one transaction** upserts advisor → client → securities → accounts → holdings.
 
   **Versioning policy (demo):**
-  - **Advisor** — insert if missing; never version (only `advisor_id`). SCD2 `"in"`/`"out"`.
+  - **Advisor** — insert if missing (`ON CONFLICT DO NOTHING` on live `(advisor_id, out)`); never version (only `advisor_id`). SCD2 `"in"`/`"out"`.
   - **Client** — insert if missing; new version if `first_name` / `last_name` / `email` / `advisor_id` change. SCD2 `"in"`/`"out"`.
   - **Account** — day-scoped append-only (no `"out"`). Unique `(account_id, as_of_date, version_number DESC)`. Same-day corrections bump `version_number`; view takes latest for that day. Immutable fields `client_id`, `account_type`, `custodian`, `opened_date` must match latest prior version or → `ops.feed_dlq` (`ACCOUNT_IMMUTABLE`).
-  - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id`. SCD2 `"in"`/`"out"`. Description/`asset_class` do not version via the portfolio feed.
+  - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id` and insert with `ON CONFLICT DO NOTHING` on the live `(cusip, ticker)` index, then re-read the live row so concurrent ETL workers converge. SCD2 `"in"`/`"out"`. Description/`asset_class` do not version via the portfolio feed.
   - **Holding** — day-scoped append-only (no `"out"`), with `as_of_date` and `account_version_number` (ties to `account.version_number` for that day). Unique `(account_id, security_id, as_of_date, version_number DESC)`. Present in feed → insert next version for that day; absent → no row for that day (closed for the day). Duplicate `(cusip, ticker)` lines → last-wins after `total_value` validation.
 
   Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts as of the feed day:** omitting any non-`CLOSED` account whose latest version has `as_of_date <=` feed day → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **Poison** failures insert `ops.feed_dlq` then set `processed_at`. **Duplicate payload** (same client JSON SHA-256 already in `ops.feed_payload_applied`) marks `processed_at` without DLQ. Unique day-version conflicts and other transient DB errors burn `attempt_count` then release (or `TRANSIENT_EXHAUSTED` DLQ when exhausted; ops may requeue). Soft-claim lease is heartbeated per row before load. Single DS = **`farther`** (portfolio + ops). Load and `processed_at` share one TX. Staging mount is read-only.
@@ -188,11 +188,12 @@ farther-be/
   - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
   - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
   - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches **70**)
-  - **Golden evals** (`.github/workflows/golden-evals.yml`): boots compose pipeline from scratch (postgres, Keycloak, ingest, stager, etl, ops-console, harness), password-grants an admin JWT, runs **integration then DLQ** suites via `python -m app.evals.cli --section all --fail-on-skip`. Also included in manual **ci**. Local:
+  - **Golden evals** (`.github/workflows/golden-evals.yml`): boots compose pipeline from scratch (postgres, Keycloak, ingest, **1× stager**, **1× etl**, ops-console, harness), password-grants an admin JWT, runs **integration then DLQ** suites via `python -m app.evals.cli --section all --fail-on-skip`. Also included in manual **ci**. Local:
     ```bash
     mkdir -p /tmp/farther-feed/{landing,staging}
     export FEED_LANDING_HOST_PATH=/tmp/farther-feed/landing FEED_STAGING_HOST_PATH=/tmp/farther-feed/staging
     docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build -d \
+      --scale stager=1 --scale etl=1 \
       postgres keycloak ingest-api stager etl ops-console harness
     docker compose -f docker-compose.yml -f docker-compose.ci.yml exec harness \
       python -m app.evals.cli --section all --fail-on-skip

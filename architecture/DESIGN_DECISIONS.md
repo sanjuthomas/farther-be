@@ -103,10 +103,10 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 | Entity | Policy | Rationale |
 |--------|--------|-----------|
-| **Advisor** | Insert if missing; **never** version | Feed carries only `advisor_id`; no advisor attributes to historize |
+| **Advisor** | Insert if missing (`ON CONFLICT DO NOTHING` on live out); **never** version | Feed carries only `advisor_id`; no advisor attributes to historize. Concurrent ETL first-seen inserts converge without unique-violation transients |
 | **Client** | New version if name / email / `advisor_id` change | Profile history matters; churn without change should not inflate versions. **No event-time guard** on `last_updated` vs live `event_timestamp` — accepted under one ordered opening-balance feed per client per day ([assumptions.md](../assumptions.md)); late older-day replay with a profile/`advisor_id` change is out of scope |
 | **Account** | Append day-scoped version (`as_of_date` + `version_number`); **no `"out"`** | Same-day corrections bump version; view = latest for that day |
-| **Security** | Identity `(cusip, ticker)`; reuse; **never** version via feed | Instrument master is not this feed’s job |
+| **Security** | Identity `(cusip, ticker)`; insert if missing (`ON CONFLICT DO NOTHING` then re-read); **never** version via feed | Instrument master is not this feed’s job; concurrent first-seen inserts converge on one `security_id` |
 | **Holding** | Append day-scoped version when present; absent ⇒ no row for that day | Full snapshot without close-current; `as_of_date` on holding |
 
 **Temporal model.** Advisor/client/security: SCD2 `"in"`/`"out"` with live `"out" = 9999-12-31…`. Account/holding: `"in"` + `version_number` per `as_of_date` (unique DESC index); never `DELETE`. Immutable account fields (`client_id`, `account_type`, `custodian`, `opened_date`) → `ACCOUNT_IMMUTABLE` DLQ rather than silent overwrite.

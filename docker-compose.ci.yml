@@ -2,10 +2,12 @@
 # Usage:
 #   FEED_LANDING_HOST_PATH=... FEED_STAGING_HOST_PATH=... \
 #     docker compose -f docker-compose.yml -f docker-compose.ci.yml \
-#     up --build -d postgres keycloak ingest-api stager etl ops-console harness
+#     up --build -d --scale stager=1 --scale etl=1 \
+#     postgres keycloak ingest-api stager etl ops-console harness
 #
-# Smaller replica counts keep GitHub Actions runners under memory pressure while still
-# exercising SKIP LOCKED across ETL workers.
+# Single stager + single ETL: port ranges in the base compose force multi-replica
+# allocation; CI runners hit "all ports are allocated" with even two ETL hosts.
+# Golden evals do not need SKIP LOCKED fan-out — one of each is enough.
 
 services:
   stager:
@@ -16,15 +18,15 @@ services:
 
   etl:
     deploy:
-      replicas: 2
+      replicas: 1
     ports:
-      - "8086-8087:8086"
+      - "8086:8086"
 
   harness:
     environment:
-      # CI probes only the scaled-down replicas.
+      # CI probes only the single replicas.
       STAGER_HEALTH_URLS: http://farther-be-stager-1:8082
-      ETL_HEALTH_URLS: http://farther-be-etl-1:8086,http://farther-be-etl-2:8086
+      ETL_HEALTH_URLS: http://farther-be-etl-1:8086
       # Optional UI/SLO health links are not required for golden evals.
       PORTFOLIO_UI_BASE_URL: ""
       SLO_DASHBOARD_BASE_URL: ""

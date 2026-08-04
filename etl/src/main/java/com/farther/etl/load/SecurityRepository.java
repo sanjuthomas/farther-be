@@ -38,7 +38,14 @@ public class SecurityRepository {
         return id;
     }
 
-    public void insert(
+    /**
+     * Insert a live security row. Concurrent first-seen inserts for the same {@code (cusip,
+     * ticker)} converge via {@code ON CONFLICT DO NOTHING} on {@code
+     * security_current_cusip_ticker_uq}.
+     *
+     * @return {@code true} if this call inserted a row; {@code false} if a live row already existed
+     */
+    public boolean insert(
             long securityId,
             int versionNumber,
             String ticker,
@@ -47,21 +54,26 @@ public class SecurityRepository {
             String assetClass,
             Instant eventTimestamp,
             Instant in) {
-        jdbc.update(
-                """
-                INSERT INTO portfolio.security
-                    (security_id, version_number, ticker, cusip, description, asset_class,
-                     event_timestamp, "in", "out")
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                securityId,
-                versionNumber,
-                ticker,
-                cusip,
-                description,
-                assetClass,
-                Timestamp.from(eventTimestamp),
-                Timestamp.from(in),
-                Timestamp.from(Versioning.CURRENT_OUT));
+        int rows =
+                jdbc.update(
+                        """
+                        INSERT INTO portfolio.security
+                            (security_id, version_number, ticker, cusip, description, asset_class,
+                             event_timestamp, "in", "out")
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (cusip, ticker)
+                            WHERE ("out" = TIMESTAMPTZ '9999-12-31 23:59:59+00')
+                        DO NOTHING
+                        """,
+                        securityId,
+                        versionNumber,
+                        ticker,
+                        cusip,
+                        description,
+                        assetClass,
+                        Timestamp.from(eventTimestamp),
+                        Timestamp.from(in),
+                        Timestamp.from(Versioning.CURRENT_OUT));
+        return rows > 0;
     }
 }

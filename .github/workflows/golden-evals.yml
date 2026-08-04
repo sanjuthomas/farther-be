@@ -57,7 +57,9 @@ jobs:
 
       - name: Build and start pipeline services
         run: |
-          docker compose up --build -d \
+          # Explicit --scale 1: base compose port ranges otherwise allocate multiple
+          # replicas and CI runners fail with "all ports are allocated".
+          docker compose up --build -d --scale stager=1 --scale etl=1 \
             postgres keycloak ingest-api stager etl ops-console harness
 
       - name: Wait for Keycloak, Postgres, ingest, stager, ETL, ops-console

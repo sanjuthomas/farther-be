@@ -27,17 +27,26 @@ public class AdvisorRepository {
         return !rows.isEmpty();
     }
 
-    public void insert(String advisorId, int versionNumber, Instant eventTimestamp, Instant in) {
-        jdbc.update(
-                """
-                INSERT INTO portfolio.advisor
-                    (advisor_id, version_number, event_timestamp, "in", "out")
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                advisorId,
-                versionNumber,
-                Timestamp.from(eventTimestamp),
-                Timestamp.from(in),
-                Timestamp.from(Versioning.CURRENT_OUT));
+    /**
+     * Insert a live advisor row. Concurrent first-seen inserts for the same {@code advisor_id}
+     * converge via {@code ON CONFLICT DO NOTHING} on {@code advisor_business_out_uq}.
+     *
+     * @return {@code true} if this call inserted a row; {@code false} if a live row already existed
+     */
+    public boolean insert(String advisorId, int versionNumber, Instant eventTimestamp, Instant in) {
+        int rows =
+                jdbc.update(
+                        """
+                        INSERT INTO portfolio.advisor
+                            (advisor_id, version_number, event_timestamp, "in", "out")
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT ON CONSTRAINT advisor_business_out_uq DO NOTHING
+                        """,
+                        advisorId,
+                        versionNumber,
+                        Timestamp.from(eventTimestamp),
+                        Timestamp.from(in),
+                        Timestamp.from(Versioning.CURRENT_OUT));
+        return rows > 0;
     }
 }

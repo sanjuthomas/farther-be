@@ -47,11 +47,11 @@ class AdvisorRepositoryTest {
     }
 
     @Test
-    void insertWritesRow() {
+    void insertWritesRowWithOnConflictDoNothing() {
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
         Instant in = Instant.parse("2026-08-02T12:00:00Z");
         when(jdbc.update(
-                        contains("INSERT INTO portfolio.advisor"),
+                        contains("ON CONFLICT ON CONSTRAINT advisor_business_out_uq DO NOTHING"),
                         any(),
                         any(),
                         any(),
@@ -59,15 +59,31 @@ class AdvisorRepositoryTest {
                         any()))
                 .thenReturn(1);
 
-        repository.insert("ADV-1", 1, event, in);
+        assertThat(repository.insert("ADV-1", 1, event, in)).isTrue();
 
         verify(jdbc)
                 .update(
-                        contains("INSERT INTO portfolio.advisor"),
+                        contains("ON CONFLICT ON CONSTRAINT advisor_business_out_uq DO NOTHING"),
                         eq("ADV-1"),
                         eq(1),
                         eq(Timestamp.from(event)),
                         eq(Timestamp.from(in)),
                         eq(Timestamp.from(Versioning.CURRENT_OUT)));
+    }
+
+    @Test
+    void insertReturnsFalseWhenConflict() {
+        Instant event = Instant.parse("2025-03-02T14:30:00Z");
+        Instant in = Instant.parse("2026-08-02T12:00:00Z");
+        when(jdbc.update(
+                        contains("ON CONFLICT ON CONSTRAINT advisor_business_out_uq DO NOTHING"),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any()))
+                .thenReturn(0);
+
+        assertThat(repository.insert("ADV-1", 1, event, in)).isFalse();
     }
 }
