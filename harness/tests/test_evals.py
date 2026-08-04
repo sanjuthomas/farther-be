@@ -441,7 +441,8 @@ async def test_staging_checksum_failed_dlq_passes(tmp_path: Path, monkeypatch) -
         for event in events
     )
     assert any(
-        event["type"] == "log" and "Tampered landing zip after accept" in event["payload"]["message"]
+        event["type"] == "log"
+        and "Tampered landing zip after accept" in event["payload"]["message"]
         for event in events
     )
 

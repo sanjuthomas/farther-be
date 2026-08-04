@@ -3509,7 +3509,7 @@ GOLDEN_CASES: list[EvalCase] = [
         name="Post-accept checksum tamper → STAGING_FAILED DLQ",
         description=(
             "Valid zip is accepted with matching SHA-256, then landing bytes are tampered. "
-            "Stager re-verify fails 3× → webhook FAILED + ops.feed_dlq (STAGING_FAILED)."
+            "Stager re-verify fails 3x -> webhook FAILED + ops.feed_dlq (STAGING_FAILED)."
         ),
         run=_staging_checksum_failed_dlq,
         section="dlq",
