@@ -10,8 +10,8 @@ Conceptual scale-out variants (not what compose runs today): **[architecture/](a
 
 ```mermaid
 flowchart LR
-  Zip[Feed zip] --> Landing[Landing]
-  Landing --> Ingest[Ingest]
+  Harness[Test harness] -->|write zip| Landing[Landing Zone]
+  Harness -->|notify| Ingest[Ingest]
   Ingest -->|ACCEPTED event| Event[Webhook event]
   Event -->|claim| Stager[Stager]
   Landing -->|read zip| Stager
@@ -21,7 +21,7 @@ flowchart LR
   Book --> Read[Portfolio UI]
 ```
 
-Zip lands in the landing zone → ingest verifies the zip and records an accepted webhook event (it does not call stager) → stager claims the event, reads the zip from landing, and writes outbox rows → ETL loads a versioned portfolio book → Portfolio UI reads it.
+Test harness writes a zip to the landing zone and notifies ingest → ingest verifies the zip and records an accepted webhook event (it does not call stager) → stager claims the event, reads the zip from landing, and writes outbox rows → ETL loads a versioned portfolio book → Portfolio UI reads it.
 
 Detailed diagram (ports, volumes, tables): **[architecture/data-flow.md](architecture/data-flow.md)**.
 
