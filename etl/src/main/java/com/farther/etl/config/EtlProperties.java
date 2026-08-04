@@ -9,7 +9,7 @@ public class EtlProperties {
     /** Prefer explicit ETL_INSTANCE_ID; otherwise container hostname (unique per replica). */
     private String instanceId = "etl-1";
 
-    private int outboxBatchSize = 20;
+    private int outboxBatchSize = 50;
     private long outboxFixedDelayMs = 1000;
 
     /** Max age of a soft outbox claim before another replica may reclaim the row (~2× E2E SLO). */

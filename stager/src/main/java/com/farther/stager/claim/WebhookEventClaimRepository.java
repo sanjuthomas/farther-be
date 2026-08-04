@@ -1,6 +1,8 @@
 package com.farther.stager.claim;
 
 import java.nio.file.Path;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -30,7 +32,8 @@ public class WebhookEventClaimRepository {
             ) AS candidate
             WHERE target.id = candidate.id
             RETURNING target.id, target.event_id, target.absolute_path, target.checksum,
-                      target.checksum_algorithm, target.owner, target.attempt_count
+                      target.checksum_algorithm, target.owner, target.attempt_count,
+                      target.recorded_at
             """;
 
     private static final String MARK_PROCESSED =
@@ -120,15 +123,19 @@ public class WebhookEventClaimRepository {
             return Optional.ofNullable(
                     jdbcTemplate.queryForObject(
                             CLAIM_ONE,
-                            (rs, rowNum) ->
-                                    new ClaimedWebhookEvent(
-                                            rs.getLong("id"),
-                                            rs.getString("event_id"),
-                                            Path.of(rs.getString("absolute_path")),
-                                            rs.getString("checksum"),
-                                            rs.getString("checksum_algorithm"),
-                                            rs.getString("owner"),
-                                            rs.getInt("attempt_count")),
+                            (rs, rowNum) -> {
+                                Timestamp recorded = rs.getTimestamp("recorded_at");
+                                Instant recordedAt = recorded == null ? null : recorded.toInstant();
+                                return new ClaimedWebhookEvent(
+                                        rs.getLong("id"),
+                                        rs.getString("event_id"),
+                                        Path.of(rs.getString("absolute_path")),
+                                        rs.getString("checksum"),
+                                        rs.getString("checksum_algorithm"),
+                                        rs.getString("owner"),
+                                        rs.getInt("attempt_count"),
+                                        recordedAt);
+                            },
                             owner));
         } catch (EmptyResultDataAccessException ex) {
             return Optional.empty();

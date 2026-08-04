@@ -29,3 +29,7 @@ def test_settings_urls() -> None:
     )
     assert "openid-connect/auth" in settings.oidc_authorize_url
     assert settings.oidc_token_url.startswith("http://keycloak:8080")
+    links = settings.health_ui_links()
+    assert links["ops-console"] == "http://localhost:8085"
+    assert links["slo-dashboard"].endswith("/d/farther-pipeline-slo")
+    assert "etl" not in links

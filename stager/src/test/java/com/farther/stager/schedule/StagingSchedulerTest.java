@@ -22,6 +22,7 @@ import com.farther.stager.unzip.ZipUnpacker;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -54,6 +55,7 @@ class StagingSchedulerTest {
                     60_000L,
                     15_000L,
                     new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final Retry retry =
             Retry.of(
                     "dbRetry",
@@ -75,7 +77,8 @@ class StagingSchedulerTest {
                     zipUnpacker,
                     checksumVerifier,
                     properties,
-                    retry);
+                    retry,
+                    meterRegistry);
 
     @BeforeEach
     void resetMocks() {
@@ -85,11 +88,19 @@ class StagingSchedulerTest {
                 stagingFailureRecorder,
                 zipUnpacker,
                 checksumVerifier);
+        meterRegistry.clear();
     }
 
     private static ClaimedWebhookEvent claimed(Path zip, int attempts) {
         return new ClaimedWebhookEvent(
-                9L, "evt-1", zip, "deadbeef", "SHA-256", "stager-1", attempts);
+                9L,
+                "evt-1",
+                zip,
+                "deadbeef",
+                "SHA-256",
+                "stager-1",
+                attempts,
+                java.time.Instant.parse("2026-08-01T17:40:00Z"));
     }
 
     @Test

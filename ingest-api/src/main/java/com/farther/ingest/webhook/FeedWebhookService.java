@@ -1,8 +1,11 @@
 package com.farther.ingest.webhook;
 
 import com.farther.ingest.config.IngestProperties;
+import com.farther.ingest.observability.IngestMetrics;
+import com.farther.ingest.observability.PipelineMdc;
 import com.farther.ingest.ops.WebhookEventRepository;
 import io.github.resilience4j.retry.Retry;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,17 +23,40 @@ public class FeedWebhookService {
     private final WebhookEventRepository webhookEventRepository;
     private final IngestProperties properties;
     private final Retry dbRetry;
+    private final MeterRegistry meterRegistry;
 
     public FeedWebhookService(
             WebhookEventRepository webhookEventRepository,
             IngestProperties properties,
-            @Qualifier("dbRetry") Retry dbRetry) {
+            @Qualifier("dbRetry") Retry dbRetry,
+            MeterRegistry meterRegistry) {
         this.webhookEventRepository = webhookEventRepository;
         this.properties = properties;
         this.dbRetry = dbRetry;
+        this.meterRegistry = meterRegistry;
     }
 
     public FeedArrivedResponse accept(FeedArrivedRequest request) {
+        long start = System.nanoTime();
+        PipelineMdc.putEventId(request.eventId());
+        try {
+            FeedArrivedResponse response = acceptInternal(request);
+            IngestMetrics.recordWebhook(meterRegistry, "accepted", "ok", System.nanoTime() - start);
+            return response;
+        } catch (FeedVerificationException ex) {
+            IngestMetrics.recordWebhook(
+                    meterRegistry, "rejected", rejectReason(ex), System.nanoTime() - start);
+            throw ex;
+        } catch (RuntimeException ex) {
+            IngestMetrics.recordWebhook(
+                    meterRegistry, "error", "unexpected", System.nanoTime() - start);
+            throw ex;
+        } finally {
+            PipelineMdc.clear();
+        }
+    }
+
+    private FeedArrivedResponse acceptInternal(FeedArrivedRequest request) {
         Path absolutePath;
         try {
             absolutePath =
@@ -149,6 +175,31 @@ public class FeedWebhookService {
                 requestedPath,
                 registeredPath);
         throw new DuplicateEventIdException(request.eventId(), requestedPath);
+    }
+
+    private static String rejectReason(FeedVerificationException ex) {
+        if (ex instanceof FeedPathNotAllowedException) {
+            return "path_outside_landing";
+        }
+        if (ex instanceof FeedFileNotFoundException) {
+            return "file_missing";
+        }
+        if (ex instanceof FeedZipTooLargeException) {
+            return "zip_too_large";
+        }
+        if (ex instanceof ChecksumMismatchException) {
+            return "checksum_mismatch";
+        }
+        if (ex instanceof DuplicateFeedPathException) {
+            return "duplicate_absolute_path";
+        }
+        if (ex instanceof DuplicateEventIdException) {
+            return "duplicate_event_id_path_mismatch";
+        }
+        if (ex instanceof FeedFileReadException) {
+            return "file_read";
+        }
+        return "verification";
     }
 
     private static boolean isAbsolutePathConflict(DataIntegrityViolationException ex) {

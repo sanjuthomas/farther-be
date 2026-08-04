@@ -1,0 +1,427 @@
+{
+  "annotations": { "list": [] },
+  "description": "Farther feed pipeline OpenSLO + stage latencies matching harness load breakdown (webhook / stager claim+process / portfolio).",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    { "title": "SLO author", "url": "http://localhost:9090/ui/", "type": "link", "icon": "external link" },
+    { "title": "SLO provisioner", "url": "http://localhost:9097/ui/", "type": "link", "icon": "external link" }
+  ],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "SLO control plane",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Provisioned farther-feed-pipeline SLOs",
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto", "displayMode": "auto" } },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Objective" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "decimals", "value": 2 }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Budget remaining" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "decimals", "value": 2 }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 1 },
+      "id": 1,
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "expr": "sloth_slo_info{sloth_service=\"farther-feed-pipeline\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        },
+        {
+          "expr": "slo:objective:ratio{sloth_service=\"farther-feed-pipeline\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "B"
+        },
+        {
+          "expr": "slo:sli_error:ratio_rate5m{sloth_service=\"farther-feed-pipeline\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "C"
+        },
+        {
+          "expr": "slo:current_burn_rate:ratio{sloth_service=\"farther-feed-pipeline\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "D"
+        },
+        {
+          "expr": "slo:period_error_budget_remaining:ratio{sloth_service=\"farther-feed-pipeline\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "E"
+        }
+      ],
+      "title": "SLO overview",
+      "transformations": [
+        { "id": "seriesToColumns", "options": { "byField": "sloth_slo" } },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "sloth_service": true },
+            "renameByName": {
+              "Value #B": "Objective",
+              "Value #C": "Current error ratio (5m)",
+              "Value #D": "Burn rate (5m)",
+              "Value #E": "Budget remaining",
+              "sloth_slo": "SLO"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 8 },
+      "id": 101,
+      "title": "Stage latencies (harness load model)",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean webhook accept latency (ingest-api)",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.5 },
+              { "color": "red", "value": 2 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 5, "x": 0, "y": 9 },
+      "id": 10,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_ingest_webhook_seconds_sum{outcome=\"accepted\"}[5m])) / clamp_min(sum(rate(farther_ingest_webhook_seconds_count{outcome=\"accepted\"}[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "webhook",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean queue wait: webhook recorded_at → stager claim",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 5 },
+              { "color": "red", "value": 15 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 5, "x": 5, "y": 9 },
+      "id": 11,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_stager_claim_seconds_sum[5m])) / clamp_min(sum(rate(farther_stager_claim_seconds_count[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "stager claim",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean stager work after claim (checksum / unzip / outbox)",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 5 },
+              { "color": "red", "value": 15 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 5, "x": 10, "y": 9 },
+      "id": 12,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_stager_process_seconds_sum{outcome=\"staged\"}[5m])) / clamp_min(sum(rate(farther_stager_process_seconds_count{outcome=\"staged\"}[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "stager process",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean ETL portfolio load per feed_file (outbox → portfolio.*)",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 5 },
+              { "color": "red", "value": 15 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 5, "x": 15, "y": 9 },
+      "id": 13,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_etl_feed_file_seconds_sum{outcome=\"loaded\"}[5m])) / clamp_min(sum(rate(farther_etl_feed_file_seconds_count{outcome=\"loaded\"}[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "portfolio",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean E2E: webhook recorded_at → portfolio available",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 15 },
+              { "color": "red", "value": 30 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 5, "w": 4, "x": 20, "y": 9 },
+      "id": 14,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background", "graphMode": "none" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_pipeline_e2e_seconds_sum[5m])) / clamp_min(sum(rate(farther_pipeline_e2e_seconds_count[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "e2e",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Mean stage latencies over time — same stages as harness Load duration line (generate is harness-only).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "spanNulls": true }
+        }
+      },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 14 },
+      "id": 15,
+      "targets": [
+        {
+          "expr": "sum(rate(farther_ingest_webhook_seconds_sum{outcome=\"accepted\"}[5m])) / clamp_min(sum(rate(farther_ingest_webhook_seconds_count{outcome=\"accepted\"}[5m])), 1e-9)",
+          "legendFormat": "webhook",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(farther_stager_claim_seconds_sum[5m])) / clamp_min(sum(rate(farther_stager_claim_seconds_count[5m])), 1e-9)",
+          "legendFormat": "stager claim",
+          "refId": "B"
+        },
+        {
+          "expr": "sum(rate(farther_stager_process_seconds_sum{outcome=\"staged\"}[5m])) / clamp_min(sum(rate(farther_stager_process_seconds_count{outcome=\"staged\"}[5m])), 1e-9)",
+          "legendFormat": "stager process",
+          "refId": "C"
+        },
+        {
+          "expr": "sum(rate(farther_etl_feed_file_seconds_sum{outcome=\"loaded\"}[5m])) / clamp_min(sum(rate(farther_etl_feed_file_seconds_count{outcome=\"loaded\"}[5m])), 1e-9)",
+          "legendFormat": "portfolio",
+          "refId": "D"
+        },
+        {
+          "expr": "sum(rate(farther_pipeline_e2e_seconds_sum[5m])) / clamp_min(sum(rate(farther_pipeline_e2e_seconds_count[5m])), 1e-9)",
+          "legendFormat": "e2e",
+          "refId": "E"
+        }
+      ],
+      "title": "Stage mean latency (5m)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "id": 102,
+      "title": "Pipeline SLI",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Share of E2E observations under 30s (good / total)",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 0.95 },
+              { "color": "green", "value": 0.99 }
+            ]
+          }
+        }
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 23 },
+      "id": 2,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "orientation": "auto" },
+      "targets": [
+        {
+          "expr": "sum(rate(farther_pipeline_e2e_seconds_bucket{le=\"30\"}[5m])) / clamp_min(sum(rate(farther_pipeline_e2e_seconds_count[5m])), 1e-9)",
+          "refId": "A"
+        }
+      ],
+      "title": "E2E ≤30s ratio (5m)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "spanNulls": true }
+        }
+      },
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 23 },
+      "id": 3,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(farther_pipeline_e2e_seconds_bucket[5m])))",
+          "legendFormat": "p99",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(farther_pipeline_e2e_seconds_bucket[5m])))",
+          "legendFormat": "p50",
+          "refId": "B"
+        }
+      ],
+      "title": "E2E latency (webhook → queryable)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
+      "id": 103,
+      "title": "Stage outcomes",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
+        }
+      },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 32 },
+      "id": 20,
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(farther_ingest_webhook_seconds_count[5m]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "title": "ingest webhook outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
+        }
+      },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 32 },
+      "id": 21,
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(farther_stager_process_seconds_count[5m]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "title": "stager process outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "drawStyle": "bars", "fillOpacity": 50, "stacking": { "mode": "normal" } }
+        }
+      },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 32 },
+      "id": 4,
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(farther_etl_feed_file_seconds_count[5m]))",
+          "legendFormat": "{{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "title": "ETL / portfolio outcomes",
+      "type": "timeseries"
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["farther", "slo", "sloth", "pipeline"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "timezone": "browser",
+  "title": "Farther pipeline SLO",
+  "uid": "farther-pipeline-slo",
+  "version": 2
+}

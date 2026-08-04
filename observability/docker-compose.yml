@@ -1,0 +1,80 @@
+# Observability Mesh tenant for farther-be (metrics + OpenSLO catalog).
+# Included from the root docker-compose.yml — shares the default network with ingest/stager/etl.
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+      - "8889:8889"   # Prometheus exporter (scraped by Prometheus)
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    depends_on:
+      ingest-api:
+        condition: service_started
+      stager:
+        condition: service_started
+      etl:
+        condition: service_started
+    restart: unless-stopped
+
+  slo-catalog:
+    image: sanjuthomas/observability-mesh-slo-catalog:0.1.2
+    ports:
+      # Host 5434 — farther app Postgres already owns 5433.
+      - "5434:5432"
+      - "9090:9090"
+      - "9097:9097"
+    environment:
+      OBSERVABILITY_MESH_AUTH_ENABLED: "false"
+      OBSERVABILITY_MESH_SLO_PROVISIONER_DATASOURCE_NAMES: prometheus
+      PROMETHEUS_RELOAD_URL: http://prometheus:9090/-/reload
+      OTEL_SDK_DISABLED: "true"
+    volumes:
+      - slo-catalog-pg:/var/lib/postgresql/data
+      - prometheus-sloth-rules:/rules
+      - ./postgres/seed-slos.sql:/docker-entrypoint-initdb.d/02-seed-slos.sql:ro
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "9092:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-sloth-rules:/etc/prometheus/rules-sloth
+      - prometheus-data:/prometheus
+    depends_on:
+      - otel-collector
+      - slo-catalog
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_DEFAULT_THEME: light
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  slo-catalog-pg:
+  prometheus-sloth-rules:
+  prometheus-data:
+  grafana-data:

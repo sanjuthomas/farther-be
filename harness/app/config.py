@@ -24,6 +24,11 @@ class Settings:
     stager_health_urls: str = ""
     etl_health_urls: str = ""
     portfolio_ui_base_url: str = "http://localhost:8095"
+    slo_dashboard_base_url: str = "http://localhost:3000"
+    # Browser-facing URLs for Dependency health label links (host ports, not Docker DNS).
+    ops_console_public_base_url: str = "http://localhost:8085"
+    portfolio_ui_public_base_url: str = "http://localhost:8095"
+    slo_dashboard_public_base_url: str = "http://localhost:3000"
 
     @property
     def oidc_authorize_url(self) -> str:
@@ -49,6 +54,16 @@ class Settings:
     @property
     def callback_url(self) -> str:
         return f"{self.harness_public_base_url}/auth/callback"
+
+    def health_ui_links(self) -> dict[str, str]:
+        """Host-facing UI URLs keyed by Dependency health ``data-service`` name."""
+        return {
+            "ops-console": self.ops_console_public_base_url.rstrip("/"),
+            "portfolio-ui": self.portfolio_ui_public_base_url.rstrip("/"),
+            "slo-dashboard": (
+                f"{self.slo_dashboard_public_base_url.rstrip('/')}/d/farther-pipeline-slo"
+            ),
+        }
 
 
 def load_settings() -> Settings:
@@ -78,4 +93,14 @@ def load_settings() -> Settings:
         stager_health_urls=os.getenv("STAGER_HEALTH_URLS", ""),
         etl_health_urls=os.getenv("ETL_HEALTH_URLS", ""),
         portfolio_ui_base_url=os.getenv("PORTFOLIO_UI_BASE_URL", "http://localhost:8095"),
+        slo_dashboard_base_url=os.getenv("SLO_DASHBOARD_BASE_URL", "http://localhost:3000"),
+        ops_console_public_base_url=os.getenv(
+            "OPS_CONSOLE_PUBLIC_BASE_URL", "http://localhost:8085"
+        ),
+        portfolio_ui_public_base_url=os.getenv(
+            "PORTFOLIO_UI_PUBLIC_BASE_URL", "http://localhost:8095"
+        ),
+        slo_dashboard_public_base_url=os.getenv(
+            "SLO_DASHBOARD_PUBLIC_BASE_URL", "http://localhost:3000"
+        ),
     )

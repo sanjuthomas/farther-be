@@ -21,6 +21,7 @@ import com.farther.etl.load.PortfolioLoadService;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -59,6 +60,7 @@ class FeedFileOutboxPollerTest {
                                     EmptyResultDataAccessException.class)
                             .build());
 
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private FeedFileOutboxPoller poller;
 
     @BeforeEach
@@ -79,6 +81,7 @@ class FeedFileOutboxPollerTest {
         when(outboxRepository.incrementAttempt(anyLong(), eq("etl-1"), any()))
                 .thenReturn(java.util.OptionalInt.of(1));
 
+        meterRegistry.clear();
         poller =
                 new FeedFileOutboxPoller(
                         outboxRepository,
@@ -86,7 +89,8 @@ class FeedFileOutboxPollerTest {
                         feedDlqService,
                         properties,
                         dbRetry,
-                        opsTxManager);
+                        opsTxManager,
+                        meterRegistry);
     }
 
     private static FeedFileOutboxRow row(long id) {
@@ -97,7 +101,8 @@ class FeedFileOutboxPollerTest {
                 "feed.zip",
                 "CLT-1.json",
                 "CLT-1",
-                "/farther-feed/staging/feed.zip/CLT-1.json");
+                "/farther-feed/staging/feed.zip/CLT-1.json",
+                java.time.Instant.parse("2026-08-01T17:40:00Z"));
     }
 
     @Test

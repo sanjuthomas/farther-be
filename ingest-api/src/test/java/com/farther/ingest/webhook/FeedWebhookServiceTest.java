@@ -14,6 +14,7 @@ import com.farther.ingest.ops.WebhookEventRepository;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -47,6 +48,7 @@ class FeedWebhookServiceTest {
                                     DataIntegrityViolationException.class,
                                     EmptyResultDataAccessException.class)
                             .build());
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private FeedWebhookService service;
 
     @TempDir Path tempDir;
@@ -54,6 +56,7 @@ class FeedWebhookServiceTest {
     @BeforeEach
     void resetMocks() {
         Mockito.reset(webhookEventRepository);
+        meterRegistry.clear();
         service =
                 new FeedWebhookService(
                         webhookEventRepository,
@@ -62,7 +65,8 @@ class FeedWebhookServiceTest {
                                 1_048_576L,
                                 new com.farther.ingest.config.IngestProperties.DbRetry(
                                         3, 1L, 2.0, 0.0)),
-                        dbRetry);
+                        dbRetry,
+                        meterRegistry);
     }
 
     @Test
@@ -78,6 +82,15 @@ class FeedWebhookServiceTest {
         assertThat(response.status()).isEqualTo("accepted");
         assertThat(response.message()).isNull();
         verify(webhookEventRepository).saveAccepted(request);
+        assertThat(meterRegistry.find("farther.ingest.webhook").tag("outcome", "accepted").timer())
+                .isNotNull();
+        assertThat(
+                        meterRegistry
+                                .find("farther.ingest.webhook")
+                                .tag("outcome", "accepted")
+                                .timer()
+                                .count())
+                .isEqualTo(1);
     }
 
     @Test
@@ -120,7 +133,8 @@ class FeedWebhookServiceTest {
                                 8L,
                                 new com.farther.ingest.config.IngestProperties.DbRetry(
                                         3, 1L, 2.0, 0.0)),
-                        dbRetry);
+                        dbRetry,
+                        meterRegistry);
         Path zip = tempDir.resolve("client-portfolio-20260801T174008Z.zip");
         Files.writeString(zip, "twelve-bytes"); // 12 > 8
         String checksum = sha256(Files.readAllBytes(zip));
@@ -144,7 +158,8 @@ class FeedWebhookServiceTest {
                                 12L,
                                 new com.farther.ingest.config.IngestProperties.DbRetry(
                                         3, 1L, 2.0, 0.0)),
-                        dbRetry);
+                        dbRetry,
+                        meterRegistry);
         Path zip = tempDir.resolve("client-portfolio-20260801T174009Z.zip");
         Files.writeString(zip, "twelve-bytes"); // exactly 12
         String checksum = sha256(Files.readAllBytes(zip));

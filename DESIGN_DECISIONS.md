@@ -83,7 +83,8 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 - `ops.feed_dlq`: poison / exhausted-unknown with error code, detail, path; lifecycle `NEW` → `REPAIRED` → `RESUBMITTED` → `PROCESSED` | `ERRORED` (related new `dlq_id` when resubmit fails again).
 - **Ops console:** arrival, staging, outbox lag (unprocessed `feed_file`), and a **DLQ page** (`#/dlq`) for live poison cases (inspect / repair / select / resubmit via landing zip + webhook; monitor advances status).
 - Harness eval SSE logs for integration/DLQ runs.
-- **Next phase:** [Observability Mesh](http://observabilitymesh.com/) for correlated traces/metrics/logs across ingest → stager → ETL → query (not implemented in this phase).
+- **Java SLIs:** Micrometer timers — `farther.ingest.webhook` (outcome/reason), `farther.stager.stage` (outcome), `farther.etl.feed_file` (outcome/error_code), plus E2E `farther.pipeline.e2e` (webhook `recorded_at` → ETL processed, histogram with 30s SLO bucket). Logs include MDC `event_id` (and `client_id` / `feed_file_id` / `webhook_event_id` where known). Cardinality stays on outcomes, never raw IDs.
+- **Observability Mesh tenant** ([observabilitymesh.com](http://observabilitymesh.com/)): `observability/` compose — OTel Collector scrapes actuator, Prometheus + Sloth rules from OpenSLO catalog (`farther-pipeline-e2e-30s-30d` = 99% under 30s / 30d), Grafana dashboard. See [observability/README.md](observability/README.md).
 
 **Retryable.**
 
@@ -166,7 +167,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 | Stage | Fan-out | Coordination |
 |-------|---------|--------------|
 | **Stager** | Compose **×2** (1 CPU / 1 GiB each) | `FOR UPDATE SKIP LOCKED` claims one `ACCEPTED` webhook per worker |
-| **ETL** | Compose **×4** | Soft-claim unprocessed `feed_file` rows (`SKIP LOCKED`, batch default **20**, lease **60s**) |
+| **ETL** | Compose **×4** | Soft-claim unprocessed `feed_file` rows (`SKIP LOCKED`, batch default **50**, lease **60s**) |
 
 **Why.** Staging is zip/disk bound; ETL is per-client-file bound. Replicas + SKIP LOCKED scale throughput without one giant process. **No per-`client_id` advisory lock** — accepted under one JSON file ↔ one client and no concurrent in-flight outbox rows for the same `client_id` ([assumptions.md](assumptions.md)).
 
@@ -195,7 +196,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 1. **Per-process lock:** `synchronized` around claim + unzip + complete so one JVM never overlaps two poll ticks (`StagingScheduler`).
 2. **Scheduling pool size 2:** poll and **stale-claim sweeper** can run on separate threads (`application.yml`).
-3. **Stale-claim sweeper (every ~15 s):** `PROCESSING` rows with `claimed_at` older than lease (**60s**, ~2× E2E SLO) → back to `ACCEPTED` **without** bumping `attempt_count`, under a Postgres advisory lock so replicas don’t fight. ETL outbox soft-claim lease is the same **60s**; batch default **20** so a claimed set finishes inside the lease (only the current row is heartbeated).
+3. **Stale-claim sweeper (every ~15 s):** `PROCESSING` rows with `claimed_at` older than lease (**60s**, ~2× E2E SLO) → back to `ACCEPTED` **without** bumping `attempt_count`, under a Postgres advisory lock so replicas don’t fight. ETL outbox soft-claim lease is the same **60s**; batch default **50** so a claimed set finishes inside the lease (only the current row is heartbeated).
 4. **Bounded unzip attempts:** bad zips go `FAILED` + `STAGING_FAILED` DLQ after 3 tries instead of infinite reclaim loops.
 
 **Why.** Schedulers that “just keep going” are a classic production failure mode (thread pile-up, stuck leases). Explicit lease reclaim + mutual exclusion keeps the queue moving after crashes. Lease/sweep tuned to the 30s SLO so SIGKILL recovery is ~60–75s, not minutes.

@@ -5,6 +5,7 @@ Spring Boot **4.1.0** webhook receiver. Confines `absolute_path` to the landing 
 | | |
 |---|---|
 | Health | http://localhost:8080/actuator/health |
+| Metrics | http://localhost:8080/actuator/prometheus (Micrometer; no auth) |
 | Auth | OAuth2 resource server (JWT); realm role `admin` |
 | UI | No |
 | DB | `farther` (`ops.*`) |

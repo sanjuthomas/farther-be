@@ -4,11 +4,17 @@ import com.farther.etl.config.EtlProperties;
 import com.farther.etl.dlq.FeedDlqService;
 import com.farther.etl.dlq.FeedErrorCode;
 import com.farther.etl.dlq.FeedFailureClassifier;
+import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.feed.FeedFileMessage;
 import com.farther.etl.load.ConcurrentVersionException;
 import com.farther.etl.load.DuplicatePayloadException;
 import com.farther.etl.load.PortfolioLoadService;
+import com.farther.etl.observability.EtlMetrics;
+import com.farther.etl.observability.PipelineMdc;
 import io.github.resilience4j.retry.Retry;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.OptionalInt;
 import lombok.extern.slf4j.Slf4j;
@@ -41,6 +47,7 @@ public class FeedFileOutboxPoller {
     private final EtlProperties properties;
     private final Retry dbRetry;
     private final TransactionTemplate tx;
+    private final MeterRegistry meterRegistry;
 
     public FeedFileOutboxPoller(
             FeedFileOutboxRepository outboxRepository,
@@ -48,13 +55,15 @@ public class FeedFileOutboxPoller {
             FeedDlqService feedDlqService,
             EtlProperties properties,
             @Qualifier("dbRetry") Retry dbRetry,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            MeterRegistry meterRegistry) {
         this.outboxRepository = outboxRepository;
         this.portfolioLoadService = portfolioLoadService;
         this.feedDlqService = feedDlqService;
         this.properties = properties;
         this.dbRetry = dbRetry;
         this.tx = new TransactionTemplate(transactionManager);
+        this.meterRegistry = meterRegistry;
     }
 
     @Scheduled(fixedDelayString = "${etl.outbox-fixed-delay-ms:1000}")
@@ -96,8 +105,20 @@ public class FeedFileOutboxPoller {
      * @return true when the row was marked processed (loaded or DLQ'd)
      */
     private boolean processClaimed(FeedFileOutboxRow row, String owner) {
+        long start = System.nanoTime();
+        PipelineMdc.putFeedFile(row.id(), row.webhookEventId(), row.eventId(), row.clientId());
+        try {
+            return processClaimedInternal(row, owner, start);
+        } finally {
+            PipelineMdc.clear();
+        }
+    }
+
+    private boolean processClaimedInternal(FeedFileOutboxRow row, String owner, long startNanos) {
         Boolean stillOwned = tx.execute(status -> outboxRepository.heartbeat(row.id(), owner));
         if (!Boolean.TRUE.equals(stillOwned)) {
+            EtlMetrics.recordFeedFile(
+                    meterRegistry, "claim_lost", null, System.nanoTime() - startNanos);
             log.info("Skipping feed_file id={} — claim lost or already processed", row.id());
             return false;
         }
@@ -124,6 +145,9 @@ public class FeedFileOutboxPoller {
                                     });
                             return null;
                         });
+                EtlMetrics.recordFeedFile(
+                        meterRegistry, "loaded", null, System.nanoTime() - startNanos);
+                recordPipelineE2e(row);
                 return true;
             } catch (DuplicatePayloadException ex) {
                 log.info(
@@ -131,9 +155,12 @@ public class FeedFileOutboxPoller {
                         row.id(),
                         ex.getChecksum());
                 tx.executeWithoutResult(status -> outboxRepository.markProcessed(row.id(), owner));
+                EtlMetrics.recordFeedFile(
+                        meterRegistry, "duplicate_payload", null, System.nanoTime() - startNanos);
+                recordPipelineE2e(row);
                 return true;
             } catch (ConcurrentVersionException ex) {
-                return handleTransient(row, owner, message, ex);
+                return handleTransient(row, owner, message, ex, startNanos);
             } catch (Exception ex) {
                 Throwable root = FeedFailureClassifier.root(ex);
                 if (FeedFailureClassifier.isDuplicatePayload(root)
@@ -148,9 +175,16 @@ public class FeedFileOutboxPoller {
                             checksum);
                     tx.executeWithoutResult(
                             status -> outboxRepository.markProcessed(row.id(), owner));
+                    EtlMetrics.recordFeedFile(
+                            meterRegistry,
+                            "duplicate_payload",
+                            null,
+                            System.nanoTime() - startNanos);
+                    recordPipelineE2e(row);
                     return true;
                 }
                 if (FeedFailureClassifier.isPoison(root) || FeedFailureClassifier.isPoison(ex)) {
+                    String errorCode = poisonErrorCode(root, ex);
                     tx.executeWithoutResult(
                             status -> {
                                 feedDlqService.recordPoison(
@@ -159,11 +193,13 @@ public class FeedFileOutboxPoller {
                                         attemptNumber);
                                 outboxRepository.markProcessed(row.id(), owner);
                             });
+                    EtlMetrics.recordFeedFile(
+                            meterRegistry, "poison", errorCode, System.nanoTime() - startNanos);
                     return true;
                 }
                 if (FeedFailureClassifier.isTransient(root)
                         || FeedFailureClassifier.isTransient(ex)) {
-                    return handleTransient(row, owner, message, ex);
+                    return handleTransient(row, owner, message, ex, startNanos);
                 }
                 log.error(
                         "Unknown failure loading feed_file id={} clientId={} path={} attempt={}/{}: {}",
@@ -179,6 +215,8 @@ public class FeedFileOutboxPoller {
                                 feedDlqService.recordPoison(message, ex, attemptNumber);
                                 outboxRepository.markProcessed(row.id(), owner);
                             });
+                    EtlMetrics.recordFeedFile(
+                            meterRegistry, "unknown", "UNKNOWN", System.nanoTime() - startNanos);
                     return true;
                 }
                 sleepQuietly(unknownIntervalMs);
@@ -199,7 +237,11 @@ public class FeedFileOutboxPoller {
      * @return true when marked processed (exhausted)
      */
     private boolean handleTransient(
-            FeedFileOutboxRow row, String owner, FeedFileMessage message, Exception ex) {
+            FeedFileOutboxRow row,
+            String owner,
+            FeedFileMessage message,
+            Exception ex,
+            long startNanos) {
         int maxAttempts = Math.max(1, properties.getTransientRetry().getMaxAttempts());
         log.error(
                 "Transient failure loading feed_file id={} clientId={} path={}: {}",
@@ -246,7 +288,17 @@ public class FeedFileOutboxPoller {
                                     maxAttempts);
                             return false;
                         });
-        return Boolean.TRUE.equals(exhausted);
+        if (Boolean.TRUE.equals(exhausted)) {
+            EtlMetrics.recordFeedFile(
+                    meterRegistry,
+                    "transient_exhausted",
+                    FeedErrorCode.TRANSIENT_EXHAUSTED.name(),
+                    System.nanoTime() - startNanos);
+            return true;
+        }
+        EtlMetrics.recordFeedFile(
+                meterRegistry, "transient_release", null, System.nanoTime() - startNanos);
+        return false;
     }
 
     private void releaseClaim(long id, String owner) {
@@ -255,6 +307,25 @@ public class FeedFileOutboxPoller {
         } catch (Exception releaseEx) {
             log.error("Failed to release outbox claim for feed_file id={}", id, releaseEx);
         }
+    }
+
+    /** E2E SLI: webhook accept → data available for query (successful load / duplicate skip). */
+    private void recordPipelineE2e(FeedFileOutboxRow row) {
+        Instant started = row.webhookRecordedAt();
+        if (started == null) {
+            return;
+        }
+        EtlMetrics.recordPipelineE2e(meterRegistry, Duration.between(started, Instant.now()));
+    }
+
+    private static String poisonErrorCode(Throwable root, Exception ex) {
+        if (root instanceof PoisonFeedException poison) {
+            return poison.getErrorCode().name();
+        }
+        if (ex instanceof PoisonFeedException poison) {
+            return poison.getErrorCode().name();
+        }
+        return FeedFailureClassifier.errorCode(root != null ? root : ex).name();
     }
 
     private static void sleepQuietly(long millis) {

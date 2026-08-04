@@ -17,7 +17,7 @@ etl:
   instance-id: ${ETL_INSTANCE_ID:${HOSTNAME:etl-1}}
   outbox-fixed-delay-ms: ${ETL_OUTBOX_FIXED_DELAY_MS:1000}
   # Small enough that a claimed batch finishes inside the soft-claim lease.
-  outbox-batch-size: ${ETL_OUTBOX_BATCH_SIZE:20}
+  outbox-batch-size: ${ETL_OUTBOX_BATCH_SIZE:50}
   # Soft claims older than this may be reclaimed (~2× 30s E2E SLO).
   outbox-lease-ms: ${ETL_OUTBOX_LEASE_MS:60000}
   db-retry:
@@ -36,11 +36,16 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
 
 logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{36} [event_id=%X{event_id:-} client_id=%X{client_id:-} feed_file_id=%X{feed_file_id:-}] %msg%n"
   level:
     com.farther.etl: INFO

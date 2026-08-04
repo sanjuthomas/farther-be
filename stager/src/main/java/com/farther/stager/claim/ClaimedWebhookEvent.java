@@ -1,6 +1,7 @@
 package com.farther.stager.claim;
 
 import java.nio.file.Path;
+import java.time.Instant;
 
 public record ClaimedWebhookEvent(
         long id,
@@ -9,4 +10,5 @@ public record ClaimedWebhookEvent(
         String checksum,
         String checksumAlgorithm,
         String owner,
-        int attemptCount) {}
+        int attemptCount,
+        Instant recordedAt) {}

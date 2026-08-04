@@ -91,6 +91,15 @@ def test_auth_callback_and_index_for_admin(tmp_path: Path) -> None:
     assert 'data-service="stager"' in home.text
     assert 'data-service="ops-console"' in home.text
     assert 'data-service="postgres"' in home.text
+    assert 'data-service="slo-dashboard"' in home.text
+    assert 'data-service="slo-author"' not in home.text
+    assert 'data-service="slo-provisioner"' not in home.text
+    assert 'href="http://localhost:8085"' in home.text
+    assert 'href="http://localhost:8095"' in home.text
+    assert 'href="http://localhost:3000/d/farther-pipeline-slo"' in home.text
+    assert 'href="http://localhost:9090/ui/"' not in home.text
+    assert 'href="http://localhost:9097/ui/"' not in home.text
+    assert 'href="http://localhost:8086/actuator/health"' not in home.text
     assert 'data-service="kafka"' not in home.text
     assert 'data-service="kafka-connect"' not in home.text
     assert "admin" in home.text
@@ -119,6 +128,9 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
     respx.get("http://localhost:8095/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
+    respx.get("http://localhost:3000/api/health").mock(
+        return_value=httpx.Response(200, json={"database": "ok"})
+    )
     response = client.get("/api/dependencies/health")
     assert response.status_code == 200
     payload = response.json()
@@ -130,6 +142,7 @@ def test_dependencies_health_endpoint(tmp_path: Path, monkeypatch) -> None:
         "etl",
         "ops-console",
         "portfolio-ui",
+        "slo-dashboard",
         "postgres",
     }
     statuses = {item["name"]: item["status"] for item in payload["services"]}

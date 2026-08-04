@@ -31,7 +31,8 @@ class StagingCompletionServiceTest {
                         "abc",
                         "SHA-256",
                         "stager-1",
-                        0);
+                        0,
+                        java.time.Instant.parse("2026-08-01T17:40:00Z"));
         StagingResult result =
                 new StagingResult(
                         Path.of("/farther-feed/staging/feed.zip"),

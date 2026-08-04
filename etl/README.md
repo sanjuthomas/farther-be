@@ -5,10 +5,11 @@ Spring Boot **4.1.0** (+ Lombok) worker that drains the `ops.feed_file` outbox a
 | | |
 |---|---|
 | Health | http://localhost:8086–8089 `/actuator/health` (one port per replica) |
+| Metrics | `/actuator/prometheus` — `farther.etl.feed_file` + E2E `farther.pipeline.e2e` (mesh SLO) |
 | Replicas | **4** |
 | UI | No |
 | DB | `farther` (`portfolio.*` + `ops.*`) |
-| Outbox | soft-claim unprocessed `ops.feed_file` (`SKIP LOCKED`, batch default **20**, lease **60s**) |
+| Outbox | soft-claim unprocessed `ops.feed_file` (`SKIP LOCKED`, batch default **50**, lease **60s**) |
 | Mark done | set `processed_at` after successful load, duplicate payload skip, **or** successful `ops.feed_dlq` insert |
 
 ## Flow

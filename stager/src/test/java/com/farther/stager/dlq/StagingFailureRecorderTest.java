@@ -25,7 +25,8 @@ class StagingFailureRecorderTest {
                         "deadbeef",
                         "SHA-256",
                         "stager-1",
-                        2);
+                        2,
+                        java.time.Instant.parse("2026-08-01T17:40:00Z"));
 
         recorder.recordAndMarkFailed(event, "stager-1", "corrupt", 3);
 

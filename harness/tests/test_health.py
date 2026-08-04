@@ -13,6 +13,7 @@ from app.health import (
     check_ops_console,
     check_portfolio_ui,
     check_postgres,
+    check_slo_dashboard,
     check_stager,
     redact_database_url,
 )
@@ -153,6 +154,16 @@ async def test_check_portfolio_ui_up() -> None:
     assert result.name == "portfolio-ui"
 
 
+@respx.mock
+async def test_check_slo_dashboard_up() -> None:
+    respx.get("http://localhost:3000/api/health").mock(
+        return_value=httpx.Response(200, json={"database": "ok", "version": "11.3.0"})
+    )
+    result = await check_slo_dashboard(_settings())
+    assert result.status == "up"
+    assert result.name == "slo-dashboard"
+
+
 def test_redact_database_url() -> None:
     assert (
         redact_database_url("postgresql://farther:secret@postgres:5432/farther")
@@ -198,6 +209,9 @@ async def test_check_dependencies_degraded(monkeypatch) -> None:
     respx.get("http://localhost:8095/health").mock(
         return_value=httpx.Response(200, json={"status": "ok"})
     )
+    respx.get("http://localhost:3000/api/health").mock(
+        return_value=httpx.Response(200, json={"database": "ok"})
+    )
     payload = await check_dependencies(_settings())
     assert payload["status"] == "degraded"
     statuses = {item["name"]: item["status"] for item in payload["services"]}
@@ -207,6 +221,7 @@ async def test_check_dependencies_degraded(monkeypatch) -> None:
     assert statuses["etl"] == "up"
     assert statuses["ops-console"] == "up"
     assert statuses["portfolio-ui"] == "up"
+    assert statuses["slo-dashboard"] == "up"
     assert statuses["postgres"] == "up"
 
 

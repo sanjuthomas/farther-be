@@ -1,5 +1,7 @@
 package com.farther.etl.outbox;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -14,20 +16,22 @@ public class FeedFileOutboxRepository {
             SET process_owner = ?,
                 process_claimed_at = NOW()
             FROM (
-                SELECT id
-                FROM ops.feed_file
-                WHERE processed_at IS NULL
+                SELECT ff.id
+                FROM ops.feed_file ff
+                WHERE ff.processed_at IS NULL
                   AND (
-                      process_claimed_at IS NULL
-                      OR process_claimed_at < NOW() - make_interval(secs => ?)
+                      ff.process_claimed_at IS NULL
+                      OR ff.process_claimed_at < NOW() - make_interval(secs => ?)
                   )
-                ORDER BY id ASC
+                ORDER BY ff.id ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT ?
             ) AS candidate
             WHERE target.id = candidate.id
             RETURNING target.id, target.webhook_event_id, target.event_id, target.zip_file_name,
-                      target.file_name, target.client_id, target.absolute_path
+                      target.file_name, target.client_id, target.absolute_path,
+                      (SELECT we.recorded_at FROM ops.webhook_event we
+                       WHERE we.id = target.webhook_event_id) AS webhook_recorded_at
             """;
 
     private static final String MARK_PROCESSED =
@@ -87,15 +91,19 @@ public class FeedFileOutboxRepository {
         int lease = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, leaseSeconds));
         return jdbcTemplate.query(
                 CLAIM_UNPROCESSED,
-                (rs, rowNum) ->
-                        new FeedFileOutboxRow(
-                                rs.getLong("id"),
-                                rs.getLong("webhook_event_id"),
-                                rs.getString("event_id"),
-                                rs.getString("zip_file_name"),
-                                rs.getString("file_name"),
-                                rs.getString("client_id"),
-                                rs.getString("absolute_path")),
+                (rs, rowNum) -> {
+                    Timestamp recorded = rs.getTimestamp("webhook_recorded_at");
+                    Instant webhookRecordedAt = recorded == null ? null : recorded.toInstant();
+                    return new FeedFileOutboxRow(
+                            rs.getLong("id"),
+                            rs.getLong("webhook_event_id"),
+                            rs.getString("event_id"),
+                            rs.getString("zip_file_name"),
+                            rs.getString("file_name"),
+                            rs.getString("client_id"),
+                            rs.getString("absolute_path"),
+                            webhookRecordedAt);
+                },
                 owner,
                 lease,
                 batch);

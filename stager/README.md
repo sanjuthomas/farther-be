@@ -5,6 +5,7 @@ Spring Boot **4.1.0** worker that claims `ACCEPTED` webhooks, unzips feeds, and 
 | | |
 |---|---|
 | Health | http://localhost:8090 and http://localhost:8091 (`/actuator/health`) |
+| Metrics | `/actuator/prometheus` on each replica (Micrometer `farther.stager.stage`) |
 | Replicas | **2** (1 CPU / 1GiB each) |
 | UI | No |
 | DB | `farther` (`ops.*`) |

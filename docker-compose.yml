@@ -1,3 +1,8 @@
+name: farther-be
+
+include:
+  - path: ./observability/docker-compose.yml
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -112,7 +117,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      ETL_OUTBOX_BATCH_SIZE: "20"
+      ETL_OUTBOX_BATCH_SIZE: "50"
       ETL_OUTBOX_LEASE_MS: "60000"
       ETL_OUTBOX_FIXED_DELAY_MS: "1000"
       ETL_UNKNOWN_RETRY_MAX_ATTEMPTS: "3"
@@ -206,6 +211,7 @@ services:
       ETL_HEALTH_URLS: http://farther-be-etl-1:8086,http://farther-be-etl-2:8086,http://farther-be-etl-3:8086,http://farther-be-etl-4:8086
       OPS_CONSOLE_BASE_URL: http://ops-console:8085
       PORTFOLIO_UI_BASE_URL: http://portfolio-ui:8095
+      SLO_DASHBOARD_BASE_URL: http://grafana:3000
       PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       OPS_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       SESSION_SECRET: change-me-local-dev-only
@@ -228,6 +234,8 @@ services:
       ops-console:
         condition: service_started
       portfolio-ui:
+        condition: service_started
+      grafana:
         condition: service_started
 
 volumes:

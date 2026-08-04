@@ -44,7 +44,8 @@ class WebhookEventClaimRepositoryTest {
                         "abc",
                         "SHA-256",
                         "stager-1",
-                        1);
+                        1,
+                        java.time.Instant.parse("2026-08-01T17:40:00Z"));
         when(jdbcTemplate.queryForObject(
                         contains("FOR UPDATE SKIP LOCKED"), any(RowMapper.class), eq("stager-1")))
                 .thenReturn(claimed);

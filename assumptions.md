@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 1 | What does the webhook payload look like exactly? Is it only a URL, or does it also include auth material, a checksum, timestamp, etc.? | The webhook is more than a URL. `POST /webhooks/v1/feeds/client-portfolio` requires a **Bearer JWT**. The JSON body includes `event_id`, `event_type` (`feed.arrived`), `occurred_at`, `source`, and a `feed` object with `absolute_path` (landing zip path), `checksum` (hex), and `checksum_algorithm` (`SHA-256`). Auth is in the header, not the body. ingest-api recomputes the checksum against the file at `absolute_path` before writing `ops.webhook_event`; mismatch or missing file rejects without persisting. | TODO |
 | 2 | How do we verify file integrity? | The producer (harness) computes a **SHA-256** hex digest of the landing zip and sends it in the webhook as `feed.checksum` with `feed.checksum_algorithm = "SHA-256"`. ingest-api reads the file at `absolute_path`, recomputes the digest with the declared algorithm, and compares. **Match** → persist to `ops.webhook_event` (`ACCEPTED`) and return `202`. **Mismatch** → `422 rejected`, no DB write. **Missing/unreadable file** → `400 rejected`. Unsupported algorithms fail validation (`400`) with the accepted list. Integrity is checked **before** any ops persistence. | TODO |
-| 3 | Is there an SLO for processing latency? | Yes. I created one: feeds of **1,000 clients or fewer**, end-to-end processing (feed arrived → data available for query) must complete in **under 30 seconds for 99% of occasions**, measured over a **rolling 30-day window**. | TODO |
+| 3 | Is there an SLO for processing latency? | Yes. I created one: feeds of **1,000 clients or fewer**, end-to-end processing (feed arrived → data available for query) must complete in **under 30 seconds for 99% of occasions**, measured over a **rolling 30-day window**. OpenSLO: SLI `farther-pipeline-e2e-30s` / SLO `farther-pipeline-e2e-30s-30d` (seeded in `observability/postgres/seed-slos.sql`); Micrometer histogram `farther.pipeline.e2e` from webhook `recorded_at` → ETL mark processed. | CLOSED |
 | 4 | What is the holdings cardinality? | I came up with this number: At least **1** holding per account/client context in a valid feed file; worst case up to **1,000** holdings. | TODO |
 
 ## Privacy/Security Questions
@@ -38,7 +38,7 @@
 
 | # | Question | Sanju's Solution | Bob's comment |
 |---|---|---|---|
-| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → outbox → ETL → query)? | **This phase:** ops-console lag/status/DLQ + actuator health (no Micrometer/MDC/`event_id` correlation yet). **Next phase:** **360° observability** using [Observability Mesh](http://observabilitymesh.com/) so traces, metrics, and logs correlate across services. | TODO |
+| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → outbox → ETL → query)? | Java SLIs via Micrometer → `/actuator/prometheus` + MDC; tenant [Observability Mesh](http://observabilitymesh.com/) beside compose (`observability/`): OTel Collector scrape → Prometheus → Grafana + packed OpenSLO catalog (`slo-catalog` image) with provisioned E2E SLO. | CLOSED |
 
 ### Assumptions (unless you tell me otherwise)
 * One JSON file ↔ one client (party). Work unit is already per-client (`ops.feed_file`); ETL does **not** take a per-`client_id` advisory lock across replicas. Accepted: the vendor contract is one file per client per delivery, and the same `client_id` is not expected to have concurrent in-flight outbox rows (no multi-day overlap / concurrent reload for one client).

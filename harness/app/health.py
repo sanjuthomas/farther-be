@@ -123,6 +123,20 @@ async def check_portfolio_ui(
     )
 
 
+async def check_slo_dashboard(
+    settings: Settings, client: httpx.AsyncClient | None = None
+) -> ServiceHealth:
+    """Grafana hosts the Farther pipeline SLO dashboard."""
+    url = f"{settings.slo_dashboard_base_url.rstrip('/')}/api/health"
+    return await _probe(
+        name="slo-dashboard",
+        url=url,
+        client=client,
+        ok_when=lambda response: response.status_code == 200
+        and str(_safe_json(response).get("database", "")).lower() == "ok",
+    )
+
+
 def redact_database_url(database_url: str) -> str:
     """Hide password in a Postgres DSN for health UI / logs."""
     parsed = urlparse(database_url)
@@ -207,6 +221,7 @@ async def check_dependencies(settings: Settings) -> dict[str, Any]:
                 check_etl(settings, client),
                 check_ops_console(settings, client),
                 check_portfolio_ui(settings, client),
+                check_slo_dashboard(settings, client),
                 check_postgres(settings, client),
             )
         )

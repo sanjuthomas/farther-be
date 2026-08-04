@@ -35,11 +35,16 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
 
 logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{36} [event_id=%X{event_id:-} webhook_event_id=%X{webhook_event_id:-}] %msg%n"
   level:
     com.farther.stager: INFO

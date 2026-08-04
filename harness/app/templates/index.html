@@ -214,15 +214,18 @@
     }
     .hint { color: #405064; margin: 0 0 1rem; }
     .health-grid {
-      display: grid;
-      grid-template-columns: repeat(9, minmax(0, 1fr));
-      gap: 0.4rem;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      gap: 0.45rem;
+      overflow-x: auto;
     }
     .health-card {
+      flex: 1 1 0;
+      min-width: 6.5rem;
       border: 1px solid var(--line);
       background: #fff;
       padding: 0.4rem 0.45rem;
-      min-width: 0;
     }
     .health-card .row {
       display: flex;
@@ -235,6 +238,14 @@
       line-height: 1.15;
       word-break: break-word;
     }
+    .health-card a.health-link {
+      color: inherit;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .health-card a.health-link:hover {
+      color: #1a5fb4;
+    }
     .health-card .badge {
       font-size: 0.72rem;
       padding: 0.2rem 0.4rem;
@@ -246,12 +257,8 @@
     .badge.up { color: var(--pass); border-color: #b7dcc8; background: #eef8f2; }
     .badge.down { color: var(--fail); border-color: #e2b4b4; background: #f8e8e8; }
     .badge.checking { color: var(--pending); }
-    @media (max-width: 1200px) {
-      .health-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    }
     @media (max-width: 720px) {
       .dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -269,7 +276,7 @@
 
     <section class="panel">
       <h2>Dependency health</h2>
-      <p class="hint">Live status for core services and Postgres. Refreshes every 5 seconds.</p>
+      <p class="hint">Live status for pipeline services, Observability Mesh SLO surfaces, and Postgres. Refreshes every 5 seconds.</p>
       <div class="health-grid">
         <div class="health-card" data-service="keycloak">
           <div class="row">
@@ -297,19 +304,25 @@
         </div>
         <div class="health-card" data-service="ops-console">
           <div class="row">
-            <strong>ops-console</strong>
+            <strong>{% if health_ui_links.get('ops-console') %}<a class="health-link" href="{{ health_ui_links['ops-console'] }}" target="_blank" rel="noopener noreferrer">ops-console</a>{% else %}ops-console{% endif %}</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>
         <div class="health-card" data-service="portfolio-ui">
           <div class="row">
-            <strong>portfolio-ui</strong>
+            <strong>{% if health_ui_links.get('portfolio-ui') %}<a class="health-link" href="{{ health_ui_links['portfolio-ui'] }}" target="_blank" rel="noopener noreferrer">portfolio-ui</a>{% else %}portfolio-ui{% endif %}</strong>
+            <span class="badge checking" data-role="status">checking</span>
+          </div>
+        </div>
+        <div class="health-card" data-service="slo-dashboard">
+          <div class="row">
+            <strong>{% if health_ui_links.get('slo-dashboard') %}<a class="health-link" href="{{ health_ui_links['slo-dashboard'] }}" target="_blank" rel="noopener noreferrer">SLO dashboard</a>{% else %}SLO dashboard{% endif %}</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>
         <div class="health-card" data-service="postgres">
           <div class="row">
-            <strong>postgres</strong>
+            <strong>farther postgres</strong>
             <span class="badge checking" data-role="status">checking</span>
           </div>
         </div>

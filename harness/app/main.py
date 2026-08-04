@@ -31,6 +31,36 @@ from app.webhook_client import post_feed_arrived
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+def _index_context(
+    settings: Settings,
+    *,
+    username: str,
+    roles: list,
+    result=None,
+    error=None,
+) -> dict:
+    return {
+        "title": "Farther Feed Harness",
+        "username": username,
+        "roles": roles,
+        "result": result,
+        "error": error,
+        "eval_cases": [
+            {
+                "case_id": case.case_id,
+                "name": case.name,
+                "description": case.description,
+                "section": case.section,
+                "labels": list(case.labels),
+            }
+            for case in GOLDEN_CASES
+        ],
+        "integration_labels": all_labels(section="integration"),
+        "dlq_labels": all_labels(section="dlq"),
+        "health_ui_links": settings.health_ui_links(),
+    }
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or load_settings()
     app = FastAPI(title="Farther Feed Harness", version="0.1.0")
@@ -63,25 +93,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "index.html",
-            {
-                "title": "Farther Feed Harness",
-                "username": session.get("username", "admin"),
-                "roles": session.get("roles", []),
-                "result": None,
-                "error": None,
-                "eval_cases": [
-                    {
-                        "case_id": case.case_id,
-                        "name": case.name,
-                        "description": case.description,
-                        "section": case.section,
-                        "labels": list(case.labels),
-                    }
-                    for case in GOLDEN_CASES
-                ],
-                "integration_labels": all_labels(section="integration"),
-                "dlq_labels": all_labels(section="dlq"),
-            },
+            _index_context(
+                request.app.state.settings,
+                username=session.get("username", "admin"),
+                roles=session.get("roles", []),
+            ),
         )
 
     @app.get("/login")
@@ -191,25 +207,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "index.html",
-            {
-                "title": "Farther Feed Harness",
-                "username": session_user["username"],
-                "roles": session_user["roles"],
-                "result": result,
-                "error": error,
-                "eval_cases": [
-                    {
-                        "case_id": case.case_id,
-                        "name": case.name,
-                        "description": case.description,
-                        "section": case.section,
-                        "labels": list(case.labels),
-                    }
-                    for case in GOLDEN_CASES
-                ],
-                "integration_labels": all_labels(section="integration"),
-                "dlq_labels": all_labels(section="dlq"),
-            },
+            _index_context(
+                request.app.state.settings,
+                username=session_user["username"],
+                roles=session_user["roles"],
+                result=result,
+                error=error,
+            ),
             status_code=400 if error and result is None else 200,
         )
 

@@ -9,7 +9,7 @@ class EtlPropertiesTest {
     @Test
     void defaultsOutboxSettings() {
         EtlProperties properties = new EtlProperties();
-        assertThat(properties.getOutboxBatchSize()).isEqualTo(20);
+        assertThat(properties.getOutboxBatchSize()).isEqualTo(50);
         assertThat(properties.outboxLeaseSeconds()).isEqualTo(60L);
         properties.setOutboxBatchSize(50);
         properties.setOutboxLeaseMs(30_000L);
