@@ -125,7 +125,7 @@ class LoadTestRunner:
 
         stager_timeout = _scaled_timeout_s(n, base_s=120.0, per_client_s=0.25, cap_s=1800.0)
         await log(
-            "Polling farther_ops for stager claim/process "
+            "Polling farther ops schema for stager claim/process "
             f"(event_id={event_id}, expected_files={n}, timeout={stager_timeout:.0f}s)..."
         )
         stager_snap = await wait_for_stager(
@@ -170,7 +170,7 @@ class LoadTestRunner:
         portfolio_s = time.perf_counter() - t0
         await log(
             f"Load stage portfolio: {portfolio_s:.2f}s "
-            f"(kafka → etl → portfolio.*) "
+            f"(outbox → etl → portfolio.*) "
             f"advisor={snapshot.advisors} client={snapshot.clients} "
             f"accounts={snapshot.accounts} holdings={snapshot.holdings} "
             f"securities={snapshot.securities}"

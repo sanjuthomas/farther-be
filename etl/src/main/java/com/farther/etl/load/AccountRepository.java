@@ -2,7 +2,6 @@ package com.farther.etl.load;
 
 import com.farther.etl.versioning.LiveAccount;
 import com.farther.etl.versioning.LiveClientAccount;
-import com.farther.etl.versioning.Versioning;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -19,63 +18,69 @@ public class AccountRepository {
 
     private final JdbcTemplate jdbc;
 
-    public Optional<LiveAccount> findLive(String accountId) {
+    /**
+     * Latest account version overall (any day) — used for immutable-field checks and "current book"
+     * coverage.
+     */
+    public Optional<LiveAccount> findLatest(String accountId) {
         var rows =
                 jdbc.query(
                         """
-                SELECT version_number, client_id, account_type, custodian, opened_date, status::text AS status
+                SELECT DISTINCT ON (account_id)
+                       client_id, account_type, custodian, opened_date
                 FROM portfolio.account
-                WHERE account_id = ? AND "out" = ?
+                WHERE account_id = ?
+                ORDER BY account_id, as_of_date DESC, version_number DESC
                 """,
                         (rs, i) ->
                                 new LiveAccount(
-                                        rs.getInt("version_number"),
                                         rs.getString("client_id"),
                                         rs.getString("account_type"),
                                         rs.getString("custodian"),
-                                        rs.getDate("opened_date").toLocalDate(),
-                                        rs.getString("status")),
-                        accountId,
-                        Timestamp.from(Versioning.CURRENT_OUT));
+                                        rs.getDate("opened_date").toLocalDate()),
+                        accountId);
         return rows.stream().findFirst();
     }
 
     /**
-     * Live non-{@code CLOSED} accounts for a client. Used to enforce all-or-nothing account
-     * coverage on each client feed.
+     * Latest non-{@code CLOSED} account per account_id for a client as of {@code asOfDate}
+     * (inclusive). Used to enforce all-or-nothing account coverage on each client feed without
+     * comparing against newer days' books.
      */
-    public List<LiveClientAccount> findLiveNonClosedByClientId(String clientId) {
+    public List<LiveClientAccount> findLatestNonClosedByClientId(
+            String clientId, LocalDate asOfDate) {
         return jdbc.query(
                 """
-                SELECT account_id, status::text AS status
-                FROM portfolio.account
-                WHERE client_id = ?
-                  AND "out" = ?
-                  AND status <> 'CLOSED'::portfolio.account_status
+                SELECT account_id
+                FROM (
+                    SELECT DISTINCT ON (account_id)
+                           account_id, status::text AS status
+                    FROM portfolio.account
+                    WHERE client_id = ?
+                      AND as_of_date <= ?
+                    ORDER BY account_id, as_of_date DESC, version_number DESC
+                ) latest
+                WHERE status <> 'CLOSED'
                 ORDER BY account_id
                 """,
-                (rs, i) ->
-                        new LiveClientAccount(rs.getString("account_id"), rs.getString("status")),
+                (rs, i) -> new LiveClientAccount(rs.getString("account_id")),
                 clientId,
-                Timestamp.from(Versioning.CURRENT_OUT));
+                Date.valueOf(asOfDate));
     }
 
-    public void closeCurrent(String accountId, int versionNumber, Instant out) {
-        int updated =
-                jdbc.update(
+    /** Highest version for this account on {@code asOfDate} (same-day corrections). */
+    public Optional<Integer> findMaxVersionForDay(String accountId, LocalDate asOfDate) {
+        Integer max =
+                jdbc.query(
                         """
-                UPDATE portfolio.account
-                SET "out" = ?
-                WHERE account_id = ? AND version_number = ? AND "out" = ?
+                SELECT MAX(version_number) AS max_version
+                FROM portfolio.account
+                WHERE account_id = ? AND as_of_date = ?
                 """,
-                        Timestamp.from(out),
+                        rs -> rs.next() ? (Integer) rs.getObject("max_version") : null,
                         accountId,
-                        versionNumber,
-                        Timestamp.from(Versioning.CURRENT_OUT));
-        if (updated != 1) {
-            throw new ConcurrentVersionException(
-                    "Failed to close account " + accountId + " v" + versionNumber);
-        }
+                        Date.valueOf(asOfDate));
+        return Optional.ofNullable(max);
     }
 
     public void insert(
@@ -93,8 +98,8 @@ public class AccountRepository {
                 """
                 INSERT INTO portfolio.account
                     (account_id, client_id, version_number, account_type, custodian, opened_date,
-                     status, as_of_date, event_timestamp, "in", "out")
-                VALUES (?, ?, ?, ?, ?, ?, ?::portfolio.account_status, ?, ?, ?, ?)
+                     status, as_of_date, event_timestamp, "in")
+                VALUES (?, ?, ?, ?, ?, ?, ?::portfolio.account_status, ?, ?, ?)
                 """,
                 accountId,
                 clientId,
@@ -105,7 +110,6 @@ public class AccountRepository {
                 status,
                 Date.valueOf(asOfDate),
                 Timestamp.from(eventTimestamp),
-                Timestamp.from(in),
-                Timestamp.from(Versioning.CURRENT_OUT));
+                Timestamp.from(in));
     }
 }

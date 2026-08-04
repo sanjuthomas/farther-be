@@ -112,3 +112,39 @@ export async function resubmitDlqs(
   await throwIfBad(res, "dlq resubmit");
   return res.json();
 }
+
+export async function requeueDlqOutbox(
+  tokens: Tokens | null,
+  authDisabled: boolean,
+  dlqId: number,
+): Promise<{
+  feedFileId: number;
+  entry: import("../shared/types").DlqEntry;
+  versions: import("../shared/types").DlqVersionSummary[];
+}> {
+  const headers = authHeaders(tokens, authDisabled);
+  const res = await fetch(`/api/dlq/${dlqId}/requeue`, {
+    method: "POST",
+    headers,
+  });
+  await throwIfBad(res, "dlq requeue");
+  return res.json();
+}
+
+export async function retryDlqStaging(
+  tokens: Tokens | null,
+  authDisabled: boolean,
+  dlqId: number,
+): Promise<{
+  webhookEventId: number;
+  entry: import("../shared/types").DlqEntry;
+  versions: import("../shared/types").DlqVersionSummary[];
+}> {
+  const headers = authHeaders(tokens, authDisabled);
+  const res = await fetch(`/api/dlq/${dlqId}/retry-staging`, {
+    method: "POST",
+    headers,
+  });
+  await throwIfBad(res, "dlq retry-staging");
+  return res.json();
+}

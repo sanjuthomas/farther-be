@@ -17,7 +17,7 @@ After feeds have loaded:
 2. Pick a **client** and **as-of date**
 3. Click **Load** to show holdings for that feed day
 
-Read model: Postgres view `portfolio.v_client_holding` (denormalized account/holding/security/client rows aligned to each account snapshot window). Schema notes: [postgres/README.md](../postgres/README.md).
+Read model: Postgres view `portfolio.v_client_holding` — latest account/holding for the chosen `as_of_date`, joined on `holding.account_version_number = account.version_number`, with client/security point-in-time at `account.in`. Schema notes: [postgres/README.md](../postgres/README.md).
 
 ## API
 

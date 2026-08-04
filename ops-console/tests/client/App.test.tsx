@@ -68,7 +68,7 @@ describe("App", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("Arrival")).toBeTruthy());
     expect(screen.getByText("Staging")).toBeTruthy();
-    expect(screen.getByText("Kafka")).toBeTruthy();
+    expect(screen.getByText("Outbox")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(fetchOverview).toHaveBeenCalled();
   });
@@ -102,9 +102,6 @@ describe("App", () => {
           payload: "{}",
           errorCode: "MALFORMED_JSON",
           detail: "bad",
-          kafkaTopic: "portfolio",
-          kafkaPartition: 0,
-          kafkaOffset: 1,
           attemptCount: 1,
           resubmitEventId: null,
           relatedDlqId: null,
@@ -126,9 +123,6 @@ describe("App", () => {
           payload: "{}",
           errorCode: "MALFORMED_JSON",
           detail: "fixed",
-          kafkaTopic: "portfolio",
-          kafkaPartition: 0,
-          kafkaOffset: 2,
           attemptCount: 1,
           resubmitEventId: null,
           relatedDlqId: null,

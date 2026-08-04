@@ -53,35 +53,15 @@ export type StagingFile = {
   recordedAt: string;
 };
 
-export type PartitionOffset = {
-  partition: number;
-  endOffset: string;
-};
-
-export type ConsumerGroupLag = {
-  groupId: string;
-  lag: number;
-  partitions: Array<{
-    partition: number;
-    endOffset: string;
-    committedOffset: string | null;
-    lag: number;
-  }>;
-};
-
-export type KafkaSnapshot = {
-  topic: string;
+export type OutboxSnapshot = {
   maxFeedFileId: number;
   feedFileTotal: number;
-  /** Rows in ops.feed_file with published_at IS NULL. */
-  unpublishedCount: number;
-  /** Same as unpublishedCount — honest outbox backlog. */
-  publishLag: number;
-  partitionEndOffsets: PartitionOffset[];
-  topicMessages: number;
-  consumerGroups: ConsumerGroupLag[];
-  /** Sum of consumer group lags (0 when no ETL consumers yet). */
-  consumerLagTotal: number;
+  /** Rows in ops.feed_file with processed_at IS NULL. */
+  unprocessedCount: number;
+  /** Unprocessed rows currently claimed by an ETL instance. */
+  claimedCount: number;
+  /** Same as unprocessedCount — honest outbox backlog. */
+  outboxLag: number;
 };
 
 export type PortfolioClientRow = {
@@ -109,7 +89,7 @@ export type OverviewSnapshot = {
   generatedAt: string;
   arrival: ArrivalSnapshot;
   staging: StagingSnapshot;
-  kafka: KafkaSnapshot;
+  outbox: OutboxSnapshot;
   portfolio: PortfolioSnapshot;
 };
 
@@ -131,9 +111,6 @@ export type DlqEntry = {
   payload: string | null;
   errorCode: string;
   detail: string;
-  kafkaTopic: string | null;
-  kafkaPartition: number | null;
-  kafkaOffset: number | null;
   attemptCount: number;
   resubmitEventId: string | null;
   relatedDlqId: number | null;

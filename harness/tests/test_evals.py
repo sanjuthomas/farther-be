@@ -24,6 +24,8 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     )
 
     seen_paths: set[str] = set()
+    # event_id → absolute_path for at-least-once idempotent re-POST
+    accepted_by_event_id: dict[str, str] = {}
 
     def webhook_response(request: httpx.Request) -> httpx.Response:
         import json
@@ -68,6 +70,23 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
                     "message": "Checksum mismatch: expected=... computed=...",
                 },
             )
+        registered = accepted_by_event_id.get(event_id)
+        if registered is not None:
+            if registered == path:
+                return httpx.Response(
+                    202,
+                    json={"event_id": event_id, "status": "accepted", "message": None},
+                )
+            return httpx.Response(
+                400,
+                json={
+                    "event_id": event_id,
+                    "status": "rejected",
+                    "message": (
+                        "event_id already registered with a different absolute_path: " + path
+                    ),
+                },
+            )
         if path in seen_paths:
             return httpx.Response(
                 400,
@@ -78,6 +97,7 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
                 },
             )
         seen_paths.add(path)
+        accepted_by_event_id[event_id] = path
         return httpx.Response(
             202,
             json={"event_id": event_id, "status": "accepted", "message": None},
@@ -99,8 +119,9 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     assert "done" in types
     done = next(event for event in events if event["type"] == "done")
     # Pipeline/stager/view cases skip when portfolio/ops DSN is unset; webhook cases still pass.
-    assert done["payload"]["summary"]["passed"] == 6
-    assert done["payload"]["summary"]["skipped"] == len(GOLDEN_CASES) - 6
+    webhook_only_passes = 7
+    assert done["payload"]["summary"]["passed"] == webhook_only_passes
+    assert done["payload"]["summary"]["skipped"] == len(GOLDEN_CASES) - webhook_only_passes
     assert done["payload"]["summary"]["failed"] == 0
     assert any(
         event["type"] == "log" and "SKIPPED pipeline_e2e" in event["payload"]["message"]
@@ -112,6 +133,11 @@ async def test_runner_passes_all_golden_cases(tmp_path: Path) -> None:
     )
     assert any(
         event["type"] == "log" and "SKIPPED poison_pill_zip" in event["payload"]["message"]
+        for event in events
+    )
+    assert any(
+        event["type"] == "log"
+        and "SKIPPED staging_checksum_failed_dlq" in event["payload"]["message"]
         for event in events
     )
 
@@ -224,11 +250,14 @@ def test_golden_cases_include_expected_ids() -> None:
         "unsupported_checksum_algorithm",
         "blank_event_id",
         "duplicate_absolute_path",
+        "duplicate_event_id_idempotent",
         "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "stager_e2e",
         "pipeline_e2e",
         "multi_client_pipeline",
         "entity_version_bump",
+        "duplicate_payload_checksum_skip",
         "holding_snapshot",
         "holding_alternating",
         "client_profile_change",
@@ -261,6 +290,8 @@ def test_golden_cases_include_expected_ids() -> None:
     }
     dlq_ids = {case.case_id for case in GOLDEN_CASES if case.section == "dlq"}
     assert dlq_ids == {
+        "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
@@ -285,6 +316,8 @@ def test_cases_for_section_filters_dlq() -> None:
     dlq = cases_for_section("dlq")
     integration = cases_for_section("integration")
     assert {case.case_id for case in dlq} == {
+        "poison_pill_zip",
+        "staging_checksum_failed_dlq",
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
@@ -318,6 +351,8 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
         )
     )
 
+    from app.evals.ops_probe import FeedDlqRow
+
     async def immediate_failed(*_args, **_kwargs) -> FailedWebhookSnapshot:
         return FailedWebhookSnapshot(
             status="FAILED",
@@ -327,20 +362,87 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
             feed_files=0,
         )
 
+    async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=42,
+            client_id=None,
+            error_code="STAGING_FAILED",
+            detail="Zip entry escapes extract directory: ../poison.json",
+            absolute_path="/farther-feed/landing/poison.zip",
+        )
+
     monkeypatch.setattr("app.evals.cases.wait_for_webhook_failed", immediate_failed)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq_for_event", immediate_staging_dlq)
 
     runner = EvalRunner(
         access_token="token",
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "poison_pill_zip"],
     )
     events = await _collect(runner)
     done = next(event for event in events if event["type"] == "done")
     assert done["payload"]["summary"]["passed"] == 1
     assert any(
-        event["type"] == "log" and "Poison pill ok:" in event["payload"]["message"]
+        event["type"] == "log" and "Staging failure ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_staging_checksum_failed_dlq_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime
+
+    from app.evals.ops_probe import FailedWebhookSnapshot, FeedDlqRow
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-tamper", "status": "accepted", "message": None}
+        )
+    )
+
+    async def immediate_failed(*_args, **_kwargs) -> FailedWebhookSnapshot:
+        return FailedWebhookSnapshot(
+            status="FAILED",
+            attempt_count=3,
+            last_error="Checksum mismatch at stage time for /x.zip expected=abc computed=def",
+            failed_at=datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC),
+            feed_files=0,
+        )
+
+    async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=43,
+            client_id=None,
+            error_code="STAGING_FAILED",
+            detail="Checksum mismatch at stage time",
+            absolute_path="/farther-feed/landing/tamper.zip",
+        )
+
+    monkeypatch.setattr("app.evals.cases.wait_for_webhook_failed", immediate_failed)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq_for_event", immediate_staging_dlq)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "staging_checksum_failed_dlq"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert any(
+        event["type"] == "log" and "Staging failure ok:" in event["payload"]["message"]
+        for event in events
+    )
+    assert any(
+        event["type"] == "log"
+        and "Tampered landing zip after accept" in event["payload"]["message"]
         for event in events
     )
 
@@ -376,7 +478,7 @@ async def test_stager_e2e_passes_with_ops_url(tmp_path: Path, monkeypatch) -> No
         access_token="token",
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "stager_e2e"],
     )
     events = await _collect(runner)
@@ -421,7 +523,7 @@ async def test_multi_client_pipeline_passes(tmp_path: Path, monkeypatch) -> None
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "multi_client_pipeline"],
     )
     events = await _collect(runner)
@@ -508,7 +610,7 @@ async def test_entity_version_bump_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "entity_version_bump"],
     )
     events = await _collect(runner)
@@ -516,6 +618,121 @@ async def test_entity_version_bump_passes(tmp_path: Path, monkeypatch) -> None:
     assert done["payload"]["summary"]["passed"] == 1
     assert any(
         event["type"] == "log" and "Entity version bump ok:" in event["payload"]["message"]
+        for event in events
+    )
+
+
+@respx.mock
+async def test_duplicate_payload_checksum_skip_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta
+
+    from app.evals.ops_probe import (
+        FeedFileProcessedSnapshot,
+        FeedPayloadAppliedRow,
+        StagerSnapshot,
+    )
+    from app.evals.portfolio_probe import EntityVersion, PortfolioVersionSnapshot
+
+    event_ids = {"n": 0}
+    outbox_ids = {"n": 0}
+
+    def _next_event_id() -> str:
+        event_ids["n"] += 1
+        return f"evt-dedupe-{event_ids['n']}"
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        side_effect=lambda request: httpx.Response(
+            202,
+            json={"event_id": _next_event_id(), "status": "accepted", "message": None},
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_feed_processed(*_args, **kwargs) -> FeedFileProcessedSnapshot:
+        outbox_ids["n"] += 1
+        return FeedFileProcessedSnapshot(
+            feed_file_id=outbox_ids["n"],
+            event_id=str(kwargs.get("event_id") or f"evt-{outbox_ids['n']}"),
+            client_id=str(kwargs.get("client_id") or "CLT"),
+            processed_at=recorded + timedelta(seconds=2.0),
+            attempt_count=0,
+        )
+
+    async def first_versions(*_args, **kwargs) -> PortfolioVersionSnapshot:
+        account_ids = list(kwargs.get("account_ids") or ["ACC"])
+        cusips = list(kwargs.get("cusips") or ["CUSIP"])
+        holding_n = int(kwargs.get("expected_holdings") or 1)
+        identity = EntityVersion(1, 0)
+        return PortfolioVersionSnapshot(
+            advisor=identity,
+            client=identity,
+            accounts=tuple(identity for _ in account_ids),
+            securities=tuple(identity for _ in cusips),
+            holdings=tuple(identity for _ in range(holding_n)),
+        )
+
+    async def stable_snapshot(*_args, **kwargs) -> PortfolioVersionSnapshot:
+        account_ids = list(kwargs.get("account_ids") or ["ACC"])
+        cusips = list(kwargs.get("cusips") or ["CUSIP"])
+        # Snapshot builder uses holding_offsets=[0,1] → 2 securities + cash → 3 holdings.
+        holding_n = max(1, len(account_ids) * 3)
+        identity = EntityVersion(1, 0)
+        return PortfolioVersionSnapshot(
+            advisor=identity,
+            client=identity,
+            accounts=tuple(identity for _ in account_ids),
+            securities=tuple(identity for _ in cusips),
+            holdings=tuple(identity for _ in range(holding_n)),
+        )
+
+    applied_calls = {"n": 0}
+
+    async def payload_applied(*_args, **_kwargs) -> FeedPayloadAppliedRow:
+        applied_calls["n"] += 1
+        return FeedPayloadAppliedRow(
+            checksum="abc",
+            checksum_algorithm="SHA-256",
+            feed_file_id=1,
+            client_id="CLT",
+        )
+
+    async def no_dlq(*_args, **_kwargs) -> int:
+        return 0
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_file_processed", immediate_feed_processed)
+    monkeypatch.setattr("app.evals.cases.wait_for_portfolio_versions", first_versions)
+    monkeypatch.setattr("app.evals.cases.fetch_portfolio_version_snapshot", stable_snapshot)
+    monkeypatch.setattr("app.evals.cases.fetch_payload_applied", payload_applied)
+    monkeypatch.setattr("app.evals.cases.count_feed_dlq_for_client", no_dlq)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
+        cases=[case for case in GOLDEN_CASES if case.case_id == "duplicate_payload_checksum_skip"],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    assert applied_calls["n"] >= 2
+    assert any(
+        event["type"] == "log"
+        and "Duplicate payload checksum skip ok:" in event["payload"]["message"]
         for event in events
     )
 
@@ -563,7 +780,7 @@ async def test_client_profile_change_passes(tmp_path: Path, monkeypatch) -> None
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "client_profile_change"],
     )
     events = await _collect(runner)
@@ -648,7 +865,7 @@ async def test_client_advisor_and_malformed_json_cases_pass(tmp_path: Path, monk
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -700,7 +917,7 @@ async def test_holding_alternating_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "holding_alternating"],
     )
     events = await _collect(runner)
@@ -754,7 +971,7 @@ async def test_holding_snapshot_passes(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "holding_snapshot"],
     )
     events = await _collect(runner)
@@ -834,7 +1051,7 @@ async def test_view_golden_cases_pass(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in view_case_ids],
     )
     events = await _collect(runner)
@@ -897,7 +1114,7 @@ async def test_account_status_cases_pass(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in status_case_ids],
     )
     events = await _collect(runner)
@@ -1018,7 +1235,7 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1106,7 +1323,7 @@ async def test_account_immutable_and_field_dlq_cases_pass(tmp_path: Path, monkey
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1187,7 +1404,7 @@ async def test_partial_account_feed_dlq_case_passes(tmp_path: Path, monkeypatch)
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "partial_account_feed_dlq"],
     )
     events = await _collect(runner)
@@ -1287,7 +1504,7 @@ async def test_partial_feed_and_integrity_cases_pass(tmp_path: Path, monkeypatch
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id in case_ids],
     )
     events = await _collect(runner)
@@ -1337,7 +1554,7 @@ async def test_pipeline_e2e_logs_duration(tmp_path: Path, monkeypatch) -> None:
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         cases=[case for case in GOLDEN_CASES if case.case_id == "pipeline_e2e"],
     )
     events = await _collect(runner)

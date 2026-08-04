@@ -8,10 +8,7 @@ public record StagerProperties(
         String instanceId,
         Path landingDir,
         Path stagingDir,
-        String kafkaTopic,
         long fixedDelayMs,
-        long publishFixedDelayMs,
-        int publishBatchSize,
         int maxUnzipAttempts,
         /** Max age of a PROCESSING claim before the sweeper returns it to ACCEPTED. */
         long claimLeaseMs,

@@ -5,5 +5,4 @@ import lombok.Value;
 @Value
 public class LiveSecurity {
     long securityId;
-    int versionNumber;
 }

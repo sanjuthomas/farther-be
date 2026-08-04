@@ -1,56 +1,53 @@
 # Postgres
 
-Two databases share one Postgres 16 instance (host port **5433**).
+One Postgres 16 database **`farther`** (host port **5433**) holds two schemas:
 
-| Database | Purpose | Credentials | Init |
-|---|---|---|---|
-| `farther` | Portfolio user data (`portfolio.*`) | `farther` / `farther` | [`init/01_schema.sql`](init/01_schema.sql) |
-| `farther_ops` | Ops / ingest tracking (`ops.*`) | `farther` / `farther` | [`init/00_create_ops_db.sql`](init/00_create_ops_db.sql) + [`init/02_ops_schema.sh`](init/02_ops_schema.sh) |
+| Schema | Purpose | Init |
+|---|---|---|
+| `portfolio` | Versioned user book | [`init/01_schema.sql`](init/01_schema.sql) |
+| `ops` | Webhooks, `feed_file` outbox, payload checksums, DLQ | same file |
+
+Credentials: `farther` / `farther`.
 
 Connect:
 
 ```bash
 docker compose up -d postgres
+psql postgresql://farther:farther@localhost:5433/farther -c '\dn'
 psql postgresql://farther:farther@localhost:5433/farther -c '\dt portfolio.*'
-psql postgresql://farther:farther@localhost:5433/farther_ops -c '\dt ops.*'
+psql postgresql://farther:farther@localhost:5433/farther -c '\dt ops.*'
 ```
 
 ### DDL policy
 
-Schema DDL is **CREATE-only** under [`init/`](init/). There is no `migrations/` ALTER trail.
+Schema DDL is **CREATE-only** under [`init/`](init/). There is no `migrations/` ALTER trail. One script drops both schemas and recreates them.
 
 - First boot: Docker entrypoint runs `init/` once on an empty data volume.
-- Schema change: edit the CREATE scripts, then re-apply (destructive — wipes that schema’s data):
+- Schema change: edit [`01_schema.sql`](init/01_schema.sql), then re-apply (destructive — wipes portfolio + ops data):
 
 ```bash
-# portfolio (farther)
 docker compose exec -T postgres psql -U farther -d farther -v ON_ERROR_STOP=1 \
   < postgres/init/01_schema.sql
-
-# ops (farther_ops) — script connects to farther_ops itself
-docker compose exec -T -e POSTGRES_USER=farther postgres \
-  bash /docker-entrypoint-initdb.d/02_ops_schema.sh
 ```
 
 Or wipe the whole volume: `docker compose down -v && docker compose up -d postgres`.
 
-Each init script starts with `DROP SCHEMA IF EXISTS … CASCADE` then recreates types, tables, indexes, triggers, and views.
-
 ---
 
-## Ops schema (`farther_ops`)
+## Ops schema (`ops`)
 
 - **`ops.webhook_event`** — persisted only after checksum verification succeeds. Status enum: `ACCEPTED` → `PROCESSING` → `PROCESSED`, or terminal `FAILED` after unzip exhaustion. Columns include `owner`, `claimed_at`, `attempt_count`, `last_error`.
-- **`ops.feed_file`** — one row per extracted client JSON (coordinates for Kafka). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `published_at` NULL until stager produces to Kafka.
-- **`ops.feed_dlq`** — ETL dead letters (poison or exhausted unknown). Stores client JSON payload when readable, `error_code`, and detail. Kafka offset advances only after a successful insert.
+- **`ops.feed_file`** — one row per extracted client JSON (ETL outbox coordinates). Unique on `(zip_file_name, file_name)` (`ON CONFLICT DO NOTHING` on retry). `processed_at` NULL until ETL loads successfully, durable-DLQs, or skips as a duplicate payload checksum. `attempt_count` / `last_error` track across-poll transient failures; exhausted → `TRANSIENT_EXHAUSTED` DLQ (ops may requeue).
+- **`ops.feed_payload_applied`** — content-addressed ETL idempotency. PK is SHA-256 of the staged client JSON bytes. Inserted in the same TX as the portfolio load; a duplicate checksum means “already applied” → mark the outbox row processed, do not DLQ.
+- **`ops.feed_dlq`** — Dead letters for ETL poison / exhausted unknown failures and stager `STAGING_FAILED`. Stores client JSON payload when readable, `error_code`, and detail. ETL outbox rows get `processed_at` only after a successful DLQ insert (or successful load) in the same TX.
 
-`ingest-api` and `stager` use **`farther_ops`**. `etl` uses **`farther`**.
+`ingest-api`, `stager`, and `etl` all use **`farther`**.
 
 ---
 
-## Portfolio database schema (`farther` / `portfolio`)
+## Portfolio schema (`portfolio`)
 
-DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first Postgres container init.
+DDL: [`init/01_schema.sql`](init/01_schema.sql) (portfolio section). Applied automatically on first Postgres container init.
 
 ### Design choices
 
@@ -58,25 +55,31 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql). Applied automatically on first 
 |---|---|
 | Vocabulary | **client** (not party) — matches feed `client_id` |
 | Entities | `advisor`, `client`, `account`, `security`, `holding` |
-| History | Append-only **`in` / `out`** versioning. **Never DELETE.** Closing a version updates **only** `"out"`, then inserts the next row. |
-| Current row | `"out" = timestamptz '9999-12-31 23:59:59+00'` (`CURRENT_OUT`) |
+| History | Advisor/client/security: SCD2 **`in`/`out`**. Account/holding: **`as_of_date` + `version_number`** (no `"out"`). **Never DELETE.** |
+| Current row | SCD2: `"out" = CURRENT_OUT`. Account/holding: latest `version_number` for the day |
 | Feed time | Feed `last_updated` → column **`event_timestamp`** |
 | Money | Custodian values are truth; store `quantity`, `price`, `market_value`, `cost_basis` as sent. Cash is a holding (`asset_class=CASH`, cusip `CASHUSD001`) |
 | Currency | Assumed **USD** (no currency column yet) |
 | `total_value` | Feed checksum only (not stored on `account`). ETL validates feed `total_value` ≈ `sum(holdings.market_value)` (±0.02). View column `account_total_value` is that sum; `cash_balance` is the CASH holding sum |
-| `as_of_date` | On `account`: UTC date of feed `last_updated` |
-| Removed holdings | Per account: feed list is a full snapshot — ETL closes current holdings whose security is absent from the feed (no replacement row) |
-| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — point-in-time at `account.in` (filter `client_id` + `as_of_date`) |
-| Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s require a **current** parent at **COMMIT** |
+| `as_of_date` | On `account` and `holding`: UTC date of feed `last_updated` |
+| Removed holdings | Absent from a day snapshot ⇒ no holding row for that `as_of_date` |
+| CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — latest account/holding for `as_of_date`, joined on `holding.account_version_number = account.version_number` |
+| Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s at **COMMIT** |
 
 ### Versioning mechanics
 
+**SCD2 (advisor / client / security):**
 1. **Create:** insert version `1` with `"in" = now`, `"out" = CURRENT_OUT`.
-2. **Change:** in one transaction, `UPDATE` current row setting `"out" = now`, then `INSERT` next `version_number` with open `CURRENT_OUT`.
-3. **Remove (holding):** when a security disappears from an account’s feed snapshot, `UPDATE` current holding `"out" = now` only — no next version.
-4. **Read current:** `WHERE "out" = TIMESTAMPTZ '9999-12-31 23:59:59+00'`.
+2. **Change:** `UPDATE` current `"out" = now`, then `INSERT` next version with open `CURRENT_OUT`.
+3. **Read current:** `WHERE "out" = CURRENT_OUT`.
 
-Uniques per versioned table: `(business_key…, version_number)` and `(business_key…, out)` (the latter also enforces at most one current row via `CURRENT_OUT`). Securities additionally have a partial unique on `(cusip, ticker) WHERE out = CURRENT_OUT`. New securities allocate `security_id` from `portfolio.security_id_seq`.
+**Day-scoped (account / holding):**
+1. **Create / correct:** `INSERT` next `version_number` for that `as_of_date` (no `"out"`).
+2. **Same-day correction:** bump `version_number`; view takes latest.
+3. **Remove holding for a day:** omit from snapshot.
+4. **Read for day D:** `DISTINCT ON (…) WHERE as_of_date = D ORDER BY … version_number DESC`.
+
+Uniques: account `(account_id, as_of_date, version_number DESC)`; holding `(account_id, security_id, as_of_date, version_number DESC)`. Securities also have partial unique `(cusip, ticker) WHERE out = CURRENT_OUT`.
 
 ### Referential integrity (deferred triggers)
 
@@ -86,7 +89,7 @@ Checked at **COMMIT** (insert order inside the transaction does not matter):
 |---|---|---|
 | `client_requires_current_advisor` | `client.advisor_id` | `advisor` |
 | `account_requires_current_client` | `account.client_id` | `client` |
-| `holding_requires_current_account` | `holding.account_id` | `account` |
+| `holding_requires_account_for_day` | `holding.(account_id, as_of_date, account_version_number)` | `account` same day + version |
 | `holding_requires_current_security` | `holding.security_id` | `security` |
 
 ### ER diagram
@@ -97,7 +100,7 @@ Surrogate `id` is the version-row PK. Business keys are plain columns. Edges are
 erDiagram
     advisor {
         bigint id PK
-        text advisor_id UK
+        text advisor_id
         int version_number
         timestamptz event_timestamp
         timestamptz in
@@ -106,7 +109,7 @@ erDiagram
 
     client {
         bigint id PK
-        text client_id UK
+        text client_id
         int version_number
         text first_name
         text last_name
@@ -119,7 +122,7 @@ erDiagram
 
     account {
         bigint id PK
-        text account_id UK
+        text account_id
         text client_id
         int version_number
         text account_type
@@ -129,12 +132,11 @@ erDiagram
         date as_of_date
         timestamptz event_timestamp
         timestamptz in
-        timestamptz out
     }
 
     security {
         bigint id PK
-        bigint security_id UK
+        bigint security_id
         int version_number
         text ticker
         text cusip
@@ -149,6 +151,8 @@ erDiagram
         bigint id PK
         text account_id
         bigint security_id
+        date as_of_date
+        int account_version_number
         int version_number
         numeric quantity
         numeric cost_basis
@@ -156,12 +160,11 @@ erDiagram
         numeric price
         timestamptz event_timestamp
         timestamptz in
-        timestamptz out
     }
 
     advisor ||--o{ client : "advisor_id (trigger)"
     client ||--o{ account : "client_id (trigger)"
-    account ||--o{ holding : "account_id (trigger)"
+    account ||--o{ holding : "account_id + as_of_date + account_version_number"
     security ||--o{ holding : "security_id (trigger)"
 ```
 
@@ -196,14 +199,14 @@ erDiagram
 | `id` | bigserial | Version-row PK |
 | `account_id` | text | Business key from feed |
 | `client_id` | text | Must reference a **current** client at commit |
-| `version_number` | int | |
+| `version_number` | int | Per `(account_id, as_of_date)` |
 | `account_type` | text | e.g. `INDIVIDUAL`, `ROTH_IRA` |
 | `custodian` | text | |
 | `opened_date` | date | |
 | `status` | `portfolio.account_status` | `ACTIVE` / `PENDING` / `UPDATING` / `INACTIVE` / `SUSPENDED` / `CLOSED` |
 | `as_of_date` | date | UTC date of feed `last_updated` |
 | `event_timestamp` | timestamptz | Full feed `last_updated` |
-| `in` / `out` | timestamptz | |
+| `in` | timestamptz | When this version was written |
 
 Cash and account total are **not** stored on `account`. Cash is a holding (`asset_class=CASH`, cusip `CASHUSD001`); `v_client_holding.cash_balance` / `account_total_value` are computed.
 
@@ -215,7 +218,7 @@ Cash and account total are **not** stored on `account`. Cash is a holding (`asse
 | `security_id` | bigint | Stable id; `nextval('portfolio.security_id_seq')` for new securities |
 | `version_number` | int | |
 | `ticker` | text | Indexed |
-| `cusip` | text | Indexed; **unique among current** rows |
+| `cusip` | text | Indexed; current uniqueness is **`(cusip, ticker)`** (partial unique where `"out" = CURRENT_OUT`) |
 | `description` | text | From feed |
 | `asset_class` | text | e.g. `US_EQUITY` |
 | `event_timestamp` | timestamptz | |
@@ -228,17 +231,19 @@ ETL resolve: match current row by **(cusip, ticker)**; else allocate new `securi
 | Column | Type | Notes |
 |---|---|---|
 | `id` | bigserial | Version-row PK |
-| `account_id` | text | Must reference a **current** account at commit |
+| `account_id` | text | Business account id |
 | `security_id` | bigint | Must reference a **current** security at commit |
-| `version_number` | int | Unique with `(account_id, security_id)` |
+| `as_of_date` | date | Same business day as the account snapshot |
+| `account_version_number` | int | Ties this holding to `account.version_number` for that day (view join; RI) |
+| `version_number` | int | Unique with `(account_id, security_id, as_of_date)` |
 | `quantity` | numeric(28,8) | Feed |
 | `cost_basis` | numeric(20,4) | Feed (USD) |
 | `market_value` | numeric(20,4) | Feed (USD) — authoritative |
 | `price` | numeric(20,8) | Feed (USD) |
 | `event_timestamp` | timestamptz | |
-| `in` / `out` | timestamptz | |
+| `in` | timestamptz | When this version was written |
 
-Business key for a position: `(account_id, security_id)`.
+Business key for a position: `(account_id, security_id)` within a day.
 
 ### Example feed → tables
 

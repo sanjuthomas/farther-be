@@ -15,14 +15,10 @@ class Settings:
     stager_base_url: str
     etl_base_url: str
     ops_console_base_url: str
-    kafka_bootstrap_servers: str
-    kafka_connect_url: str
-    kafka_connector_name: str
     portfolio_database_url: str
     ops_database_url: str
     session_secret: str
     output_dir: str
-    port: int
     # Comma-separated base URLs for replica health (e.g. farther-be-stager-1:8082,…).
     # Empty → fall back to stager_base_url / etl_base_url (single probe).
     stager_health_urls: str = ""
@@ -44,22 +40,11 @@ class Settings:
         )
 
     @property
-    def oidc_userinfo_url(self) -> str:
-        return (
-            f"{self.keycloak_internal_base_url}/realms/{self.keycloak_realm}"
-            "/protocol/openid-connect/userinfo"
-        )
-
-    @property
     def oidc_logout_url(self) -> str:
         return (
             f"{self.keycloak_public_base_url}/realms/{self.keycloak_realm}"
             "/protocol/openid-connect/logout"
         )
-
-    @property
-    def oidc_issuer(self) -> str:
-        return f"{self.keycloak_public_base_url}/realms/{self.keycloak_realm}"
 
     @property
     def callback_url(self) -> str:
@@ -80,20 +65,16 @@ def load_settings() -> Settings:
         stager_base_url=os.getenv("STAGER_BASE_URL", "http://localhost:8082"),
         etl_base_url=os.getenv("ETL_BASE_URL", "http://localhost:8086"),
         ops_console_base_url=os.getenv("OPS_CONSOLE_BASE_URL", "http://localhost:8085"),
-        kafka_bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-        kafka_connect_url=os.getenv("KAFKA_CONNECT_URL", "http://localhost:8084"),
-        kafka_connector_name=os.getenv("KAFKA_CONNECTOR_NAME", "feed-file-connector"),
         portfolio_database_url=os.getenv(
             "PORTFOLIO_DATABASE_URL",
             "postgresql://farther:farther@localhost:5433/farther",
         ),
         ops_database_url=os.getenv(
             "OPS_DATABASE_URL",
-            "postgresql://farther:farther@localhost:5433/farther_ops",
+            "postgresql://farther:farther@localhost:5433/farther",
         ),
         session_secret=os.getenv("SESSION_SECRET", "change-me-local-dev-only"),
         output_dir=os.getenv("OUTPUT_DIR", "/farther-feed/landing"),
-        port=int(os.getenv("HARNESS_PORT", "8081")),
         stager_health_urls=os.getenv("STAGER_HEALTH_URLS", ""),
         etl_health_urls=os.getenv("ETL_HEALTH_URLS", ""),
         portfolio_ui_base_url=os.getenv("PORTFOLIO_UI_BASE_URL", "http://localhost:8095"),

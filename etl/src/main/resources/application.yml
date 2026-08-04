@@ -8,23 +8,18 @@ spring:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/farther}
     username: ${SPRING_DATASOURCE_USERNAME:farther}
     password: ${SPRING_DATASOURCE_PASSWORD:farther}
-  kafka:
-    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    consumer:
-      group-id: ${SPRING_KAFKA_CONSUMER_GROUP_ID:farther-etl}
-      auto-offset-reset: earliest
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      enable-auto-commit: false
-    listener:
-      ack-mode: manual
+  task:
+    scheduling:
+      pool:
+        size: 1
 
 etl:
-  topic: ${ETL_TOPIC:portfolio}
-  ops-datasource:
-    url: ${ETL_OPS_DATASOURCE_URL:jdbc:postgresql://localhost:5433/farther_ops}
-    username: ${ETL_OPS_DATASOURCE_USERNAME:farther}
-    password: ${ETL_OPS_DATASOURCE_PASSWORD:farther}
+  instance-id: ${ETL_INSTANCE_ID:${HOSTNAME:etl-1}}
+  outbox-fixed-delay-ms: ${ETL_OUTBOX_FIXED_DELAY_MS:1000}
+  # Small enough that a claimed batch finishes inside the soft-claim lease.
+  outbox-batch-size: ${ETL_OUTBOX_BATCH_SIZE:20}
+  # Soft claims older than this may be reclaimed (~2× 30s E2E SLO).
+  outbox-lease-ms: ${ETL_OUTBOX_LEASE_MS:60000}
   db-retry:
     max-attempts: ${ETL_DB_RETRY_MAX_ATTEMPTS:3}
     initial-interval-ms: ${ETL_DB_RETRY_INITIAL_MS:200}
@@ -33,6 +28,9 @@ etl:
   unknown-retry:
     max-attempts: ${ETL_UNKNOWN_RETRY_MAX_ATTEMPTS:3}
     initial-interval-ms: ${ETL_UNKNOWN_RETRY_INITIAL_MS:200}
+  transient-retry:
+    # Across-poll budget for transient failures before TRANSIENT_EXHAUSTED DLQ.
+    max-attempts: ${ETL_TRANSIENT_RETRY_MAX_ATTEMPTS:3}
 
 management:
   endpoints:

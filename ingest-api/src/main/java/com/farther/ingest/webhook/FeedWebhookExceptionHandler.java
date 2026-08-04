@@ -16,10 +16,17 @@ public class FeedWebhookExceptionHandler {
                 .body(FeedArrivedResponse.rejected(ex.eventId(), ex.getMessage()));
     }
 
+    @ExceptionHandler(FeedZipTooLargeException.class)
+    ResponseEntity<FeedArrivedResponse> handleZipTooLarge(FeedZipTooLargeException ex) {
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                .body(FeedArrivedResponse.rejected(ex.eventId(), ex.getMessage()));
+    }
+
     @ExceptionHandler({
         FeedFileNotFoundException.class,
         FeedFileReadException.class,
         DuplicateFeedPathException.class,
+        DuplicateEventIdException.class,
         FeedPathNotAllowedException.class
     })
     ResponseEntity<FeedArrivedResponse> handleInvalidInput(FeedVerificationException ex) {

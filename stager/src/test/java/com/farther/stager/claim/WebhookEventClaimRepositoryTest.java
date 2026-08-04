@@ -83,7 +83,7 @@ class WebhookEventClaimRepositoryTest {
 
     @Test
     void releaseToAcceptedUpdatesRow() {
-        repository.releaseToAccepted(3L, "stager-1");
+        repository.releaseToAccepted(3L, "stager-1", null);
 
         verify(jdbcTemplate).update(contains("ACCEPTED"), isNull(), eq(3L), eq("stager-1"));
     }

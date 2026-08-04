@@ -5,6 +5,7 @@ import {
   DLQ_CURRENT_OUT,
   fetchDlqList,
   fetchLiveDlqEntry,
+  portfolioClientLoadedSince,
   saveRepairedDlqPayload,
 } from "../../src/server/metrics/dlq";
 
@@ -26,9 +27,6 @@ function sampleLiveRow(overrides: Record<string, unknown> = {}) {
     payload: '{"client_id":"CLT-1"}',
     error_code: "MALFORMED_JSON",
     detail: "Unexpected end-of-input",
-    kafka_topic: "portfolio",
-    kafka_partition: 1,
-    kafka_offset: 9,
     attempt_count: 1,
     resubmit_event_id: null,
     related_dlq_id: null,
@@ -182,5 +180,19 @@ describe("dlq metrics", () => {
     await expect(saveRepairedDlqPayload(db as never, 7, "{}")).rejects.toBeInstanceOf(
       DlqConflictError,
     );
+  });
+
+  it("detects portfolio load via account.in (day-scoped, no out)", async () => {
+    const since = new Date("2026-08-03T21:27:31.000Z");
+    const query = vi.fn(async (sql: string, params: unknown[]) => {
+      expect(sql).toContain("portfolio.account");
+      expect(sql).toContain('"in" >= $2');
+      expect(sql).not.toContain('"out"');
+      expect(params).toEqual(["CLT-1", since]);
+      return { rows: [{ ok: true }] };
+    });
+    await expect(
+      portfolioClientLoadedSince({ query } as never, "CLT-1", since),
+    ).resolves.toBe(true);
   });
 });

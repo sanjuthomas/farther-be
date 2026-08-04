@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchOverview, fetchPublicConfig } from "../../src/client/api";
+import {
+  fetchDlqDetail,
+  fetchDlqList,
+  fetchOverview,
+  fetchPublicConfig,
+  resubmitDlqs,
+  saveDlqPayload,
+} from "../../src/client/api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -54,5 +61,98 @@ describe("client api", () => {
   it("throws on other overview errors", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 503 }));
     await expect(fetchOverview(null, true)).rejects.toThrow("overview 503");
+  });
+
+  it("fetches DLQ list and detail", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ total: 1, entries: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ entry: { dlqId: 7 }, versions: [] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchDlqList(null, true)).resolves.toMatchObject({ total: 1 });
+    await expect(fetchDlqDetail(null, true, 7)).resolves.toMatchObject({
+      entry: { dlqId: 7 },
+    });
+  });
+
+  it("saves repaired payload and resubmits", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ entry: { status: "REPAIRED" }, versions: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ eventId: "e1", entries: [] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(saveDlqPayload(null, true, 7, "{}")).resolves.toMatchObject({
+      entry: { status: "REPAIRED" },
+    });
+    await expect(resubmitDlqs(null, true, [7, 8])).resolves.toMatchObject({
+      eventId: "e1",
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/dlq/resubmit",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ dlqIds: [7, 8] }),
+      }),
+    );
+  });
+
+  it("surfaces DLQ API error message body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: async () => ({ message: "conflict detail" }),
+      }),
+    );
+    await expect(fetchDlqList(null, true)).rejects.toThrow("conflict detail");
+  });
+
+  it("falls back to error code then status label", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 400,
+          json: async () => ({ error: "invalid_payload" }),
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 502,
+          json: async () => {
+            throw new Error("not json");
+          },
+        }),
+    );
+    await expect(saveDlqPayload(null, true, 1, "{}")).rejects.toThrow("invalid_payload");
+    await expect(resubmitDlqs(null, true, [1])).rejects.toThrow("dlq resubmit 502");
+  });
+
+  it("maps unauthorized DLQ calls", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 401 }));
+    await expect(
+      fetchDlqDetail({ accessToken: "t", expiresAt: 1 }, false, 3),
+    ).rejects.toThrow("unauthorized");
   });
 });

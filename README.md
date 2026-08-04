@@ -1,6 +1,6 @@
 # farther-be
 
-Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (stage + claimed Kafka outbox) → ETL into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
+Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (unzip + unprocessed `ops.feed_file` outbox) → ETL claims and loads into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
 Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
 
@@ -20,35 +20,32 @@ flowchart LR
     W[Webhook + checksum]
   end
 
-  subgraph OpsDB["Postgres farther_ops"]
+  subgraph OpsDB["farther.ops"]
     WE[(ops.webhook_event)]
     FF[(ops.feed_file)]
+    PA[(ops.feed_payload_applied)]
+    DLQ[(ops.feed_dlq)]
   end
 
   subgraph StagerSvc["stager ×2 :8090–8091"]
     S[Claim · unzip · record]
-    Pout[Outbox publish]
   end
 
   subgraph Staging["Staging volume"]
     ST["/farther-feed/staging/{zip}/"]
   end
 
-  subgraph Bus["Kafka"]
-    T[["topic portfolio<br/>4 partitions"]]
-  end
-
   subgraph EtlSvc["etl ×4 :8086–8089"]
-    E[Parse · versioned load]
+    E[Claim outbox · parse · versioned load]
   end
 
-  subgraph PortDB["Postgres farther"]
+  subgraph PortDB["farther.portfolio"]
     P[(portfolio.* write model)]
     V[["v_client_holding"]]
   end
 
   subgraph OpsUI["Ops Console :8085"]
-    O[Arrival · Staging · Lag]
+    O[Arrival · Staging · Outbox · DLQ]
   end
 
   subgraph PortUI["Portfolio UI :8095"]
@@ -61,22 +58,23 @@ flowchart LR
   WE -->|claim| S
   Z -->|read zip| S
   S -->|extract| ST
-  S -->|coordinates| FF
+  S -->|unprocessed coordinates| FF
   S -->|PROCESSED / FAILED| WE
-  FF -->|SKIP LOCKED| Pout
-  Pout --> T
-  T -->|consume| E
+  FF -->|SKIP LOCKED batch 20| E
   ST -->|read JSON| E
+  E -->|SHA-256| PA
+  E -->|processed_at / DLQ| FF
+  E -->|poison / exhausted| DLQ
   E --> P
   P --> V
   O -.->|metrics| WE
-  O -.->|metrics| FF
-  O -.->|lag| T
+  O -.->|metrics / lag| FF
+  O -.->|DLQ / requeue| DLQ
   O -.->|counts| P
   U -->|query| V
 ```
 
-**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 (path must be under landing root) and inserts `ACCEPTED` → stager claims, re-verifies checksum, unzips, writes unpublished `feed_file` rows, marks `PROCESSED` → stager outbox publishes coordinates to topic `portfolio` → etl loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed) and acks the offset → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date.
+**Happy path in words:** harness writes a zip and POSTs a webhook → ingest verifies SHA-256 (path must be under landing root) and inserts `ACCEPTED` (duplicate `event_id` + same path → idempotent `202`) → stager claims, re-verifies checksum, unzips, writes unprocessed `feed_file` rows, marks `PROCESSED` → etl claims outbox rows (`SKIP LOCKED`, batch 20 / lease 60s), records payload SHA-256 (duplicate → mark processed, no DLQ), loads versioned portfolio rows (per-account holdings are a full snapshot: positions absent from the feed are closed), and sets `processed_at` (or durable DLQ) → Portfolio UI reads `portfolio.v_client_holding` for a chosen client and as-of date. Ops Console surfaces arrival/staging/outbox lag and a DLQ page (repair/resubmit/requeue).
 
 ## Quick start
 
@@ -95,9 +93,7 @@ docker compose up --build
 | http://localhost:8080/actuator/health | ingest-api | No |
 | http://localhost:8090–8091/actuator/health | stager (×2) | No |
 | http://localhost:8086–8089/actuator/health | etl (×4) | No |
-| http://localhost:8084 | Kafka Connect REST (optional; JDBC source retired) | No |
-| `localhost:9092` | Kafka (KRaft) | No |
-| `localhost:5433` | Postgres (`farther` + `farther_ops`) | No — CLI: `farther` / `farther` |
+| `localhost:5433` | Postgres (`farther`: portfolio + ops) | No — CLI: `farther` / `farther` |
 
 Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracted trees).
 
@@ -106,7 +102,6 @@ Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracte
 | Area | Stack | Docs |
 |---|---|---|
 | Postgres (portfolio + ops schemas) | PostgreSQL 16 | [postgres/README.md](postgres/README.md) |
-| Kafka + stager outbox | Kafka 3.8 KRaft | [kafka/README.md](kafka/README.md) |
 | Keycloak | OIDC / JWT | [keycloak/README.md](keycloak/README.md) |
 | Harness | Python FastAPI | [harness/README.md](harness/README.md) |
 | Ops Console | Hono + React | [ops-console/README.md](ops-console/README.md) |

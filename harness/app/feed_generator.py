@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-ASSET_CLASSES = ("US_EQUITY", "FIXED_INCOME", "INTL_EQUITY", "CASH")
 CASH_TICKER = "CASH"
 CASH_CUSIP = "CASHUSD001"
 CASH_DESCRIPTION = "Cash or Cash Equivalent"
@@ -125,17 +124,6 @@ def build_client_payload(
         "advisor_id": advisor_id,
         "last_updated": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-
-
-# Canonical portfolio.account_status values (plus ETL aliases for soft holds / closed).
-ACCOUNT_STATUSES = (
-    "ACTIVE",
-    "PENDING",
-    "UPDATING",
-    "INACTIVE",
-    "SUSPENDED",
-    "CLOSED",
-)
 
 
 def build_cash_holding(amount: float) -> dict[str, Any]:

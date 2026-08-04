@@ -32,9 +32,9 @@ class SecurityRepositoryTest {
                         any(),
                         any(),
                         any()))
-                .thenReturn(List.of(new LiveSecurity(9L, 2)));
+                .thenReturn(List.of(new LiveSecurity(9L)));
         assertThat(repository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .contains(new LiveSecurity(9L, 2));
+                .contains(new LiveSecurity(9L));
 
         when(jdbc.queryForObject(eq("SELECT nextval('portfolio.security_id_seq')"), eq(Long.class)))
                 .thenReturn(11L);
@@ -46,18 +46,9 @@ class SecurityRepositoryTest {
     }
 
     @Test
-    void closeAndInsert() {
-        Instant out = Instant.parse("2026-08-02T12:00:00Z");
-        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any()))
-                .thenReturn(1);
-        repository.closeCurrent(9L, 2, out);
-
-        when(jdbc.update(contains("UPDATE portfolio.security"), any(), any(), any(), any()))
-                .thenReturn(0);
-        assertThatThrownBy(() -> repository.closeCurrent(9L, 2, out))
-                .isInstanceOf(ConcurrentVersionException.class);
-
+    void insertWritesRow() {
         Instant event = Instant.parse("2025-03-02T14:30:00Z");
+        Instant in = Instant.parse("2026-08-02T12:00:00Z");
         when(jdbc.update(
                         contains("INSERT INTO portfolio.security"),
                         any(),
@@ -70,7 +61,7 @@ class SecurityRepositoryTest {
                         any(),
                         any()))
                 .thenReturn(1);
-        repository.insert(9L, 3, "AAPL", "037833100", "Apple", "US_EQUITY", event, out);
+        repository.insert(9L, 3, "AAPL", "037833100", "Apple", "US_EQUITY", event, in);
         verify(jdbc)
                 .update(
                         contains("INSERT INTO portfolio.security"),
@@ -81,7 +72,7 @@ class SecurityRepositoryTest {
                         eq("Apple"),
                         eq("US_EQUITY"),
                         eq(Timestamp.from(event)),
-                        eq(Timestamp.from(out)),
+                        eq(Timestamp.from(in)),
                         eq(Timestamp.from(Versioning.CURRENT_OUT)));
     }
 }

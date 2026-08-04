@@ -6,8 +6,8 @@ Client portfolio feed ingest path for a wealth-management platform.
 
 - A zip of per-client JSON files lands on disk.
 - A webhook notifies `ingest-api` (checksum verification, then ops persistence).
-- Postgres: `farther` (portfolio user data) and `farther_ops` (ops / webhook tracking).
-- Kafka topic `portfolio` carries feed-file coordinates; `etl` loads versioned rows into `portfolio.*`.
+- Postgres: single DB `farther` with schemas `portfolio` (user book) and `ops` (webhook / outbox / DLQ).
+- `ops.feed_file` is the ETL outbox; `etl` claims unprocessed rows, loads versioned rows into `portfolio.*`, then sets `processed_at` in the same DB transaction. Identical client JSON is skipped via `ops.feed_payload_applied` (SHA-256) — mark processed, no DLQ.
 
 Architecture and design rationale: **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
 
@@ -15,17 +15,14 @@ Architecture and design rationale: **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)*
 
 | Service | Stack | Port | Role |
 |---|---|---|---|
-| `postgres` | PostgreSQL 16 | `5433` (host) → `5432` (container) | DBs `farther` (portfolio) + `farther_ops` (ops) |
-| `kafka` | Apache Kafka 3.8 KRaft | `9092` | Event bus |
-| `kafka-connect` | Confluent Connect (optional) | `8084` → `8083` | Legacy worker; JDBC source retired |
-| `kafka-connect-init` | curl | — | Deletes legacy `feed-file-connector` |
+| `postgres` | PostgreSQL 16 | `5433` (host) → `5432` (container) | DB `farther` (`portfolio.*` + `ops.*`) |
 | `keycloak` | Keycloak | `8083` | IdP (realm `farther`) |
 | `harness` | Python FastAPI + HTML | `8081` | Test UI: generate zip, call webhook |
-| `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, Kafka outbox lag |
+| `ops-console` | TypeScript (Hono + React) | `8085` | Ops UI: arrival, staging, outbox lag, DLQ repair/resubmit/requeue |
 | `portfolio-ui` | TypeScript (Hono + React) | `8095` | Portfolio read UI: client + as-of date → `v_client_holding` |
-| `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; landing path jail + checksum; writes to `farther_ops` |
-| `stager` | Spring Boot 4.1.0 | `8090–8091` (×2, 1 CPU / 1GiB each) | Claims webhooks, re-verifies checksum, unzips, claimed outbox → Kafka |
-| `etl` | Spring Boot 4.1.0 + Lombok | `8086–8089` (×4) | Consumes `portfolio`, parses staging JSON, versioned write to `farther.portfolio.*` (one file = one TX) |
+| `ingest-api` | Spring Boot 4.1.0 | `8080` | JWT webhook receiver; landing path jail + checksum; writes `ops.webhook_event` |
+| `stager` | Spring Boot 4.1.0 | `8090–8091` (×2, 1 CPU / 1GiB each) | Claims webhooks, re-verifies checksum, unzips, inserts unprocessed `ops.feed_file` |
+| `etl` | Spring Boot 4.1.0 + Lombok | `8086–8089` (×4) | Polls outbox (`SKIP LOCKED` batch 20, lease 60s), parses staging JSON, versioned write to `portfolio.*` (load + `processed_at` one TX) |
 
 Bring everything up with:
 
@@ -67,9 +64,9 @@ Content-Type: application/json
 
 Response on success: `202 Accepted` with `{ "event_id", "status": "accepted" }`.
 
-ingest-api reads the file at `absolute_path` **only if it resolves under `INGEST_LANDING_DIR`** (default `/farther-feed/landing`), recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Path outside landing → `400 rejected`. Missing/unreadable file → `400`. Unknown `checksum_algorithm` fails bean validation with `400`. Duplicate `absolute_path` → `400 rejected`. Landing mount is **read-only** on ingest-api.
+ingest-api reads the file at `absolute_path` **only if it resolves under `INGEST_LANDING_DIR`** (default `/farther-feed/landing`), rejects zips larger than `INGEST_MAX_ZIP_BYTES` (default 10 MiB → `413`), recomputes the checksum with the provided algorithm, and compares it to the harness checksum. On mismatch it returns `422` with `{ "event_id", "status": "rejected", "message" }` and does **not** write to the ops DB. Path outside landing → `400 rejected`. Missing/unreadable file → `400`. Unknown `checksum_algorithm` fails bean validation with `400`. Duplicate `absolute_path` → `400 rejected`. Duplicate `event_id` with the same `absolute_path` → `202 accepted` (at-least-once idempotent); same `event_id` with a different path → `400 rejected`. Landing mount is **read-only** on ingest-api.
 
-On checksum match: persist the full webhook payload to `farther_ops.ops.webhook_event` (DB status `ACCEPTED`), then return `202`. If persistence fails, the caller does not get accepted. Later lifecycle values: `PROCESSING`, `PROCESSED` (`ops.webhook_event_status` enum).
+On checksum match: persist the full webhook payload to `ops.webhook_event` (DB status `ACCEPTED`), then return `202`. If persistence fails, the caller does not get accepted. Later lifecycle values: `PROCESSING`, `PROCESSED` (`ops.webhook_event_status` enum).
 
 Zip naming: `/farther-feed/landing/client-portfolio-{yyyyMMdd'T'HHmmss'Z'}.zip` (UTC).  
 Host dir (default): `/Users/sanjuthomas/work/farther-feed/landing` → mounted in harness + ingest-api as `/farther-feed/landing` (`FEED_LANDING_HOST_PATH` overrides the host side).  
@@ -85,12 +82,15 @@ The harness hosts live integration evals. Each case has one or more **labels** (
 - `unsupported_checksum_algorithm` — webhook with `checksum_algorithm=MD5` → expect `400 rejected` listing accepted values
 - `blank_event_id` — webhook with empty `event_id` → expect `400 rejected`
 - `duplicate_absolute_path` — accept once, then re-POST same `absolute_path` → expect `400 rejected` (already registered)
-- `poison_pill_zip` — zip-slip archive accepted by ingest → stager unzip fails 3× → terminal `FAILED` (no `feed_file`, vendor must send a new file)
-- `stager_e2e` — zip → webhook → poll `farther_ops` until webhook `PROCESSED` + `feed_file` rows
+- `duplicate_event_id_idempotent` — accept once, then re-POST same `event_id` + `absolute_path` → expect `202 accepted`
+- `poison_pill_zip` — zip-slip archive accepted by ingest → stager unzip fails 3× → webhook `FAILED` + `ops.feed_dlq` (`STAGING_FAILED`; no `feed_file`; ops may retry staging → `ACCEPTED`)
+- `staging_checksum_failed_dlq` — valid zip accepted, landing bytes tampered → stager checksum fails 3× → webhook `FAILED` + `ops.feed_dlq` (`STAGING_FAILED`)
+- `stager_e2e` — zip → webhook → poll `ops.*` until webhook `PROCESSED` + `feed_file` rows
 - `pipeline_e2e` — zip → webhook → stager → poll `farther.portfolio.*` until current advisor/client/account/holding/security rows appear; live log includes end-to-end duration
 - `multi_client_pipeline` — zip with N=3 unique clients → webhook → stager → portfolio for the whole run
-- `entity_version_bump` — load same advisor/client/account/security/holding IDs twice via distinct zips → each entity current `version_number` is 2 with a closed prior version
-- `holding_snapshot` — one account: seed A,B → qty change A,B (close `out` + insert next version) → add C → soft-delete to A only → sell all → re-add A,B; assert current CUSIP set + holding versions each step
+- `entity_version_bump` — load same advisor/client/account/security/holding IDs twice via distinct zips → account+holding current versions become 2; unchanged advisor/client/security stay at version 1
+- `duplicate_payload_checksum_skip` — identical client JSON bytes twice via distinct zips → matching payload SHA-256; second outbox marked processed; no `ops.feed_dlq`; portfolio versions stay at 1
+- `holding_snapshot` — one account: seed A,B → qty change A,B (new same-day versions) → add C → omit B/C to leave A only → sell all → re-add A,B; assert CUSIP set + holding versions each step for that `as_of_date`
 - `holding_alternating` — day1 A,B → day2 A only → day3 B only (swap/re-open) → day4 A,B; assert closes + re-opens across days
 - `client_profile_change` — same `client_id` reloaded with new last name + email; current client row matches and `version_number` ≥ 2
 - `client_advisor_change` — same `client_id`, new `advisor_id`; current client points at new advisor; both advisors keep a current row
@@ -106,7 +106,11 @@ The harness hosts live integration evals. Each case has one or more **labels** (
 - `total_value_rejected` — mismatched total_value → `ops.feed_dlq`; no current portfolio rows
 - `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
 - `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
-- `account_balances_update` — new cash/total/as_of on same account; prior version closed
+- `account_opened_date_immutable_dlq` / `account_type_immutable_dlq` / `account_custodian_immutable_dlq` / `account_client_id_immutable_dlq` — immutable field change → `ACCOUNT_IMMUTABLE`; seeded rows unchanged
+- `missing_field_dlq` — missing `total_value` → `MISSING_FIELD`
+- `type_mismatch_dlq` — non-numeric quantity → `TYPE_MISMATCH`
+- `client_id_mismatch_dlq` — zip entry vs JSON `client_id` → `CLIENT_ID_MISMATCH`
+- `account_balances_update` — new cash/total/`as_of_date` on same account; current day matches; prior-day row remains in history
 - `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
 - `holding_cross_account_isolation` — sell CUSIP from ACC-0 only; ACC-1 unchanged
 - `partial_account_feed_dlq` — day1 ACC-0+ACC-1; day2 ACC-0 only → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`); seeded rows unchanged
@@ -117,28 +121,29 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 
 ## Databases
 
-- **`farther`** — portfolio user data. DDL: `postgres/init/01_schema.sql`. See [postgres/README.md](postgres/README.md).
-- **`farther_ops`** — ops / ingest tracking (not user data). Created by `postgres/init/00_create_ops_db.sql`; schema `ops` from `02_ops_schema.sh`. Tables: `ops.webhook_event`, `ops.feed_file`, `ops.feed_dlq` (ETL poison / exhausted-unknown dead letters).
-- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), jails `absolute_path` under landing root, re-verifies stored SHA-256, unzips to `/farther-feed/staging/{zip-file-name}/`, inserts `ops.feed_file` (`published_at` NULL) + `PROCESSED` in one TX. A separate publisher claims unpublished rows (`FOR UPDATE SKIP LOCKED`), produces to topic `portfolio` (key=`client_id`), sets `published_at`. Unzip/validation failures increment `attempt_count`; after 3 → terminal `FAILED`. Scheduling pool size **3** (poller + publisher + sweeper).
+- **`farther`** — single Postgres database. DDL: [`postgres/init/01_schema.sql`](postgres/init/01_schema.sql) (drops/recreates schemas `portfolio` + `ops`). See [postgres/README.md](postgres/README.md).
+  - **`portfolio.*`** — versioned user book (`advisor`, `client`, `account`, `security`, `holding`, `v_client_holding`).
+  - **`ops.*`** — `webhook_event`, `feed_file` (ETL outbox), `feed_payload_applied` (payload SHA-256), `feed_dlq`.
+- **Stager:** polls `webhook_event` where `status = ACCEPTED`, claims **one** row (`FOR UPDATE SKIP LOCKED` → `PROCESSING` + `owner`), jails `absolute_path` under landing root, re-verifies stored SHA-256, unzips to `/farther-feed/staging/{zip-file-name}/`, inserts `ops.feed_file` (`processed_at` NULL) + `PROCESSED` in one TX. Unzip/validation failures increment `attempt_count`; after 3 → `ops.feed_dlq` (`STAGING_FAILED`) + webhook `FAILED` in one TX. Claim lease **60s**; stale-claim sweeper every **15s**. Scheduling pool size **2** (poller + sweeper).
 - **DB retry (ingest-api / stager / etl):** same defaults — max 3 attempts, 200ms initial interval, multiplier 2.0, jitter 0.5; retries `DataAccessException` / `TransactionException`; ignores integrity violations and empty-result. Env: `{INGEST|STAGER|ETL}_DB_RETRY_*`.
-- **Kafka publish path:** stager claimed outbox (not JDBC Connect). Topic `portfolio` has **4 partitions** (`kafka-init`). Legacy JDBC connector is deleted on compose init and not recreated.
-- **ETL (`etl/`):** Kafka consumer group `farther-etl` on topic `portfolio`. Message is file coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging file, validates account `total_value` ≈ `sum(holdings.market_value)` (±0.02) — cash is a holding (`ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`) — then in **one transaction** upserts advisor → client → securities → accounts → holdings.
+- **ETL outbox path:** unprocessed `ops.feed_file` rows are the hand-off. ETL soft-claims a batch (`FOR UPDATE SKIP LOCKED`, default **20**, lease **60s** ≈ 2× E2E SLO), loads each staging file in isolation (unexpected failure releases that claim and continues the batch), then sets `processed_at` on success, duplicate payload, or durable DLQ. Transient failures bump `attempt_count` then release; after `ETL_TRANSIENT_RETRY_MAX_ATTEMPTS` (default 3) → `TRANSIENT_EXHAUSTED` DLQ (ops can **Requeue outbox**).
+- **ETL (`etl/`):** outbox poller claims `ops.feed_file` coordinates (`absolute_path`, `client_id`, …), not the JSON body. Reads staging bytes, records SHA-256 in `ops.feed_payload_applied` (duplicate → mark processed, no portfolio write), validates account `total_value` ≈ `sum(holdings.market_value)` (±0.02) — cash is a holding (`ticker=CASH`, `cusip=CASHUSD001`, `asset_class=CASH`) — then in **one transaction** upserts advisor → client → securities → accounts → holdings.
 
   **Versioning policy (demo):**
-  - **Advisor** — insert if missing; never version (only `advisor_id`).
-  - **Client** — insert if missing; new version if `first_name` / `last_name` / `email` / `advisor_id` change.
-  - **Account** — **always** new version each feed (drives `as_of_date` + PIT for `v_client_holding`). Immutable fields `client_id`, `account_type`, `custodian`, `opened_date` must match current or → `ops.feed_dlq` (`ACCOUNT_IMMUTABLE`). `status` and `as_of_date` may change.
-  - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id`. Ticker (or CUSIP) change ⇒ new security; old holding closes, new holding opens. Description/`asset_class` do not version via the portfolio feed. Corporate actions / CUSIP-ticker corrections are out of scope for this demo (ops/backend only).
-  - **Holding** — **always** close+insert a new version when present in the feed (even if qty/price unchanged), so portfolio value history is comparable across feeds. Absent from feed → close only (full snapshot). Duplicate `(cusip, ticker)` lines → last-wins after `total_value` validation.
+  - **Advisor** — insert if missing; never version (only `advisor_id`). SCD2 `"in"`/`"out"`.
+  - **Client** — insert if missing; new version if `first_name` / `last_name` / `email` / `advisor_id` change. SCD2 `"in"`/`"out"`.
+  - **Account** — day-scoped append-only (no `"out"`). Unique `(account_id, as_of_date, version_number DESC)`. Same-day corrections bump `version_number`; view takes latest for that day. Immutable fields `client_id`, `account_type`, `custodian`, `opened_date` must match latest prior version or → `ops.feed_dlq` (`ACCOUNT_IMMUTABLE`).
+  - **Security** — identity is **`(cusip, ticker)`** among current rows. Lookup that pair: if found, reuse `security_id` and never version; if not, allocate a new `security_id`. SCD2 `"in"`/`"out"`. Description/`asset_class` do not version via the portfolio feed.
+  - **Holding** — day-scoped append-only (no `"out"`), with `as_of_date` and `account_version_number` (ties to `account.version_number` for that day). Unique `(account_id, security_id, as_of_date, version_number DESC)`. Present in feed → insert next version for that day; absent → no row for that day (closed for the day). Duplicate `(cusip, ticker)` lines → last-wins after `total_value` validation.
 
-  Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts:** omitting any current non-`CLOSED` account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **Poison** failures insert `ops.feed_dlq` then ack. Transient DB/version conflicts retry. Portfolio DS = **`farther`**; DLQ DS = **`farther_ops`**. Staging mount is read-only.
-- **Ops Console:** `ops-console/` — reads `farther_ops` + Kafka admin. Publish lag = unpublished `ops.feed_file` rows (`published_at IS NULL`). Consumer lag probes configured groups only (`KAFKA_CONSUMER_GROUPS`, default `farther-etl`). UI auto-refresh 2s. **DLQ page** (`#/dlq`): list/repair/select REPAIRED rows → **Resubmit** writes a zip under `FEED_LANDING_DIR`, POSTs ingest webhook (user JWT), marks `RESUBMITTED`. Background monitor: portfolio load → `PROCESSED`; new poison for same `event_id`/`client_id` (or webhook `FAILED`) → `ERRORED` with `related_dlq_id` shown as `ERRORED (id)`.
+  Account rows do **not** store `cash_balance` or `total_value`; `v_client_holding` computes them. **Client feeds are a full snapshot of open accounts as of the feed day:** omitting any non-`CLOSED` account whose latest version has `as_of_date <=` feed day → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted. **Poison** failures insert `ops.feed_dlq` then set `processed_at`. **Duplicate payload** (same client JSON SHA-256 already in `ops.feed_payload_applied`) marks `processed_at` without DLQ. Unique day-version conflicts and other transient DB errors burn `attempt_count` then release (or `TRANSIENT_EXHAUSTED` DLQ when exhausted; ops may requeue). Soft-claim lease is heartbeated per row before load. Single DS = **`farther`** (portfolio + ops). Load and `processed_at` share one TX. Staging mount is read-only.
+- **Ops Console:** `ops-console/` — reads `ops.*` (+ `portfolio.*` counts) on `farther`. Outbox lag = unprocessed `ops.feed_file` rows (`processed_at IS NULL`). UI auto-refresh 2s. **DLQ page** (`#/dlq`): list/repair/select REPAIRED rows → **Resubmit** writes a zip under `FEED_LANDING_DIR`, POSTs ingest webhook (user JWT), marks `RESUBMITTED`. **Requeue outbox** (`POST /api/dlq/:dlqId/requeue`) for `TRANSIENT_EXHAUSTED` (NEW/ERRORED): clears `feed_file.processed_at` / `attempt_count` so ETL retries. **Retry staging** (`POST /api/dlq/:dlqId/retry-staging`) for `STAGING_FAILED` (NEW/ERRORED): resets webhook to `ACCEPTED` (clears `attempt_count` / `failed_at`). Background monitor: portfolio load → `PROCESSED`; new poison for same `event_id`/`client_id` (or webhook `FAILED`) → `ERRORED` with `related_dlq_id` shown as `ERRORED (id)`.
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
-- Portfolio versioning: append-only `"in"` / `"out"`; current `"out" = 9999-12-31 23:59:59+00`; never DELETE; only `"out"` is updated on close.
+- Portfolio versioning: advisor/client/security use SCD2 `"in"`/`"out"` (`CURRENT_OUT`); account/holding use `as_of_date` + `version_number` (no `"out"`). Never DELETE.
 - Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` requires an empty book (non-empty → `ops.feed_dlq`).
-- Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Parent must have a **current** row at COMMIT.
-- CQRS read view: `portfolio.v_client_holding` (denormalized holdings for a client feed day). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
-- `ingest-api` and `stager` datasources point at **`farther_ops`**; `etl` points at **`farther`** (plus ops DS for DLQ).
+- Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Holding requires an account row for the same `(account_id, as_of_date, account_version_number)`; client/security parents use live SCD2 rows at COMMIT.
+- CQRS read view: `portfolio.v_client_holding` — latest account/holding version per `as_of_date`, joined on `(account_id, as_of_date, account_version_number)` (client/security PIT at `account.in`). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
+- `ingest-api`, `stager`, and `etl` all use **`farther`** (`ops.*` / `portfolio.*`).
 
 ## Repo layout
 
@@ -152,7 +157,6 @@ farther-be/
   .editorconfig
   .prettierrc.json
   postgres/README.md
-  kafka/README.md
   keycloak/README.md
   harness/README.md
   ops-console/README.md
@@ -197,8 +201,10 @@ cd etl && mvn -q org.pitest:pitest-maven:mutationCoverage
 ## Product policy (accounts vs holdings)
 
 - **Holdings:** per-account feed list is a full snapshot — absent positions are closed.
-- **Accounts:** client feeds are a full snapshot of open (non-`CLOSED`) accounts. Omitting any live non-closed account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted.
+- **Accounts:** client feeds are a full snapshot of open (non-`CLOSED`) accounts as of the feed day (`as_of_date <=` feed day). Omitting any such account → `ops.feed_dlq` (`PARTIAL_ACCOUNT_FEED`). Closed accounts may be omitted.
 
 ## Out of scope (later)
 
-Materialized read views, ETL change-detection skip, DLQ ops-console / repair.
+- Materialized / refreshed read models beyond `portfolio.v_client_holding`
+- Client SCD2 event-time guard and per-`client_id` ETL advisory lock (accepted under ordered daily opening-balance feed; see [assumptions.md](assumptions.md))
+- Observability Mesh / correlated traces (deferred; see [assumptions.md](assumptions.md))

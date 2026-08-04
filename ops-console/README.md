@@ -1,6 +1,6 @@
 # Ops Console
 
-TypeScript **Hono + React** ops UI for arrival, staging, Kafka lag, and portfolio snapshot.
+TypeScript **Hono + React** ops UI for arrival, staging, outbox lag, portfolio snapshot, and DLQ.
 
 |       |                                                                 |
 | ----- | --------------------------------------------------------------- |
@@ -8,6 +8,7 @@ TypeScript **Hono + React** ops UI for arrival, staging, Kafka lag, and portfoli
 | Auth  | Keycloak OIDC (Authorization Code + PKCE), client `ops-console` |
 | Login | `admin` / `admin`                                               |
 | API   | JWT resource server; realm role `admin` required                |
+| DB    | `farther` (`ops.*` + `portfolio.*` counts)                      |
 
 ## Panels
 
@@ -15,10 +16,20 @@ TypeScript **Hono + React** ops UI for arrival, staging, Kafka lag, and portfoli
 | --------- | ----------------------------------------------------------------------------------- |
 | Arrival   | `ops.webhook_event` by status (incl. `FAILED`), queue age, recent / failed receipts |
 | Staging   | `ops.feed_file` counts, active `PROCESSING` claims, recent files                    |
-| Kafka     | Publish lag (unpublished outbox), consumer lag (`farther-etl`), topic ends          |
+| Outbox    | Outbox lag (unprocessed `feed_file`), claimed count, max id                         |
 | Portfolio | Current row counts + recent clients from `farther.portfolio.*`                      |
+| DLQ       | `#/dlq` — list/detail, repair payload, resubmit, requeue outbox, retry staging      |
 
-Publish lag = `COUNT(*) FROM ops.feed_file WHERE published_at IS NULL` (stager claimed outbox). UI auto-refresh every **2s**.
+Outbox lag = `COUNT(*) FROM ops.feed_file WHERE processed_at IS NULL` (ETL claimed outbox). UI auto-refresh every **2s**.
+
+### DLQ page (`#/dlq`)
+
+| Action             | When                                    | Behavior                                                                                                                       |
+| ------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **Repair**         | Live row `NEW` / `ERRORED`              | Edit payload → save closes live row and inserts next DLQ version as `REPAIRED`                                                 |
+| **Resubmit**       | Select `REPAIRED` rows                  | Write zip under landing, POST ingest webhook (user JWT), mark `RESUBMITTED`; monitor → `PROCESSED` or `ERRORED(related)`       |
+| **Requeue outbox** | `TRANSIENT_EXHAUSTED` + `NEW`/`ERRORED` | `POST /api/dlq/:dlqId/requeue` clears related `feed_file.processed_at` / `attempt_count` so ETL retries; marks DLQ `PROCESSED` |
+| **Retry staging**  | `STAGING_FAILED` + `NEW`/`ERRORED`      | `POST /api/dlq/:dlqId/retry-staging` resets webhook to `ACCEPTED` (clears attempt budget / `failed_at`); marks DLQ `PROCESSED` |
 
 ```bash
 # Overview JSON (bearer token)

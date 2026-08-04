@@ -31,13 +31,10 @@ class StaleClaimSweeperTest {
                     "stager-1",
                     Path.of("/farther-feed/landing"),
                     Path.of("/farther-feed/staging"),
-                    "portfolio",
                     2500L,
-                    1000L,
-                    100,
                     3,
-                    300_000L,
-                    300_000L,
+                    60_000L,
+                    15_000L,
                     new StagerProperties.DbRetry(3, 1L, 2.0, 0.0));
     private final Retry retry =
             Retry.of(
@@ -61,32 +58,33 @@ class StaleClaimSweeperTest {
 
     @Test
     void reclaimStaleClaimsInvokesRepositoryWithLeaseSeconds() {
-        when(claimRepository.tryReclaimStaleProcessingClaims(300L))
+        when(claimRepository.tryReclaimStaleProcessingClaims(60L))
                 .thenReturn(Optional.of(List.of(11L, 12L)));
 
         assertThat(sweeper.reclaimStaleClaims()).containsExactly(11L, 12L);
 
-        verify(claimRepository).tryReclaimStaleProcessingClaims(eq(300L));
+        verify(claimRepository).tryReclaimStaleProcessingClaims(eq(60L));
     }
 
     @Test
     void reclaimStaleClaimsNoOpsWhenNothingStale() {
-        when(claimRepository.tryReclaimStaleProcessingClaims(300L))
+        when(claimRepository.tryReclaimStaleProcessingClaims(60L))
                 .thenReturn(Optional.of(List.of()));
 
         assertThat(sweeper.reclaimStaleClaims()).isEmpty();
 
-        verify(claimRepository).tryReclaimStaleProcessingClaims(300L);
-        verify(claimRepository, never()).releaseToAccepted(Mockito.anyLong(), Mockito.anyString());
+        verify(claimRepository).tryReclaimStaleProcessingClaims(60L);
+        verify(claimRepository, never())
+                .releaseToAccepted(Mockito.anyLong(), Mockito.anyString(), Mockito.any());
     }
 
     @Test
     void reclaimStaleClaimsSkipsWhenAdvisoryLockNotHeld() {
-        when(claimRepository.tryReclaimStaleProcessingClaims(300L)).thenReturn(Optional.empty());
+        when(claimRepository.tryReclaimStaleProcessingClaims(60L)).thenReturn(Optional.empty());
 
         assertThat(sweeper.reclaimStaleClaims()).isEmpty();
 
-        verify(claimRepository).tryReclaimStaleProcessingClaims(300L);
+        verify(claimRepository).tryReclaimStaleProcessingClaims(60L);
         verify(claimRepository, never()).reclaimStaleProcessingClaims(Mockito.anyLong());
     }
 }

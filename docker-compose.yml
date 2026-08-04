@@ -18,105 +18,6 @@ services:
       retries: 20
       start_period: 10s
 
-  kafka:
-    image: apache/kafka:3.8.1
-    hostname: kafka
-    ports:
-      - "9092:9092"
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_NUM_PARTITIONS: 4
-      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1",
-        ]
-      interval: 10s
-      timeout: 10s
-      retries: 12
-      start_period: 20s
-
-  kafka-init:
-    image: apache/kafka:3.8.1
-    volumes:
-      - ./kafka/create-portfolio-topic.sh:/create-portfolio-topic.sh:ro
-    entrypoint: ["/bin/sh", "/create-portfolio-topic.sh"]
-    environment:
-      KAFKA_BOOTSTRAP: kafka:29092
-      KAFKA_TOPIC: portfolio
-      KAFKA_PARTITIONS: 4
-      KAFKA_REPLICATION_FACTOR: 1
-    depends_on:
-      kafka:
-        condition: service_healthy
-    restart: "no"
-
-  kafka-connect:
-    build:
-      context: ./kafka/connect
-    image: farther-be/kafka-connect:jdbc
-    ports:
-      # Host 8084 — Keycloak already uses 8083.
-      - "8084:8083"
-    environment:
-      CONNECT_BOOTSTRAP_SERVERS: kafka:29092
-      CONNECT_REST_ADVERTISED_HOST_NAME: kafka-connect
-      CONNECT_REST_PORT: 8083
-      CONNECT_GROUP_ID: farther-connect
-      # Fresh topic names (compact) — old Debezium Connect topics used cleanup.policy=delete.
-      CONNECT_CONFIG_STORAGE_TOPIC: farther_jdbc_connect_configs
-      CONNECT_OFFSET_STORAGE_TOPIC: farther_jdbc_connect_offsets
-      CONNECT_STATUS_STORAGE_TOPIC: farther_jdbc_connect_statuses
-      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
-      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
-      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
-      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
-      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
-      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
-      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
-      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
-    depends_on:
-      kafka:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors >/dev/null"]
-      interval: 10s
-      timeout: 5s
-      retries: 18
-      start_period: 50s
-
-  kafka-connect-init:
-    image: curlimages/curl:8.12.1
-    volumes:
-      - ./kafka/connectors:/connectors:ro
-      - ./kafka/register-feed-file-connector.sh:/register-feed-file-connector.sh:ro
-    entrypoint: ["/bin/sh", "/register-feed-file-connector.sh"]
-    environment:
-      CONNECT_URL: http://kafka-connect:8083
-      CONNECTOR_FILE: /connectors/feed-file.json
-    depends_on:
-      kafka-connect:
-        condition: service_healthy
-    restart: "no"
-
   keycloak:
     image: quay.io/keycloak/keycloak:26.3.2
     command: ["start-dev", "--import-realm"]
@@ -145,7 +46,7 @@ services:
       - "8080:8080"
     environment:
       SERVER_PORT: 8080
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
       INGEST_LANDING_DIR: /farther-feed/landing
@@ -169,15 +70,14 @@ services:
       - "8090-8091:8082"
     environment:
       SERVER_PORT: 8082
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       STAGER_LANDING_DIR: /farther-feed/landing
       STAGER_STAGING_DIR: /farther-feed/staging
-      STAGER_KAFKA_TOPIC: portfolio
       STAGER_FIXED_DELAY_MS: "2500"
-      STAGER_PUBLISH_FIXED_DELAY_MS: "1000"
+      STAGER_CLAIM_LEASE_MS: "60000"
+      STAGER_STALE_CLAIM_SWEEP_MS: "15000"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
@@ -185,8 +85,6 @@ services:
       - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging
     depends_on:
       postgres:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8082/actuator/health >/dev/null"]
@@ -206,7 +104,7 @@ services:
 
   etl:
     build: ./etl
-    # One replica per portfolio partition (4). Host ports 8086–8089 for local health checks.
+    # Multiple replicas share the outbox via SKIP LOCKED. Host ports 8086–8089 for local health checks.
     ports:
       - "8086-8089:8086"
     environment:
@@ -214,22 +112,17 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther
       SPRING_DATASOURCE_USERNAME: farther
       SPRING_DATASOURCE_PASSWORD: farther
-      ETL_OPS_DATASOURCE_URL: jdbc:postgresql://postgres:5432/farther_ops
-      ETL_OPS_DATASOURCE_USERNAME: farther
-      ETL_OPS_DATASOURCE_PASSWORD: farther
-      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      SPRING_KAFKA_CONSUMER_GROUP_ID: farther-etl
-      ETL_TOPIC: portfolio
+      ETL_OUTBOX_BATCH_SIZE: "20"
+      ETL_OUTBOX_LEASE_MS: "60000"
+      ETL_OUTBOX_FIXED_DELAY_MS: "1000"
       ETL_UNKNOWN_RETRY_MAX_ATTEMPTS: "3"
       # Stay within the 1GiB container limit (heap ≈ 75% of cgroup memory).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0"
     volumes:
-      # Read staging JSON paths published on topic portfolio (ops.feed_file.absolute_path).
+      # Read staging JSON paths from ops.feed_file.absolute_path.
       - ${FEED_STAGING_HOST_PATH:-/Users/sanjuthomas/work/farther-feed/staging}:/farther-feed/staging:ro
     depends_on:
       postgres:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8086/actuator/health >/dev/null"]
@@ -253,11 +146,8 @@ services:
       - "8085:8085"
     environment:
       OPS_CONSOLE_PORT: 8085
-      DATABASE_URL: postgresql://farther:farther@postgres:5432/farther_ops
+      DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      KAFKA_TOPIC: portfolio
-      KAFKA_CONSUMER_GROUPS: farther-etl
       KEYCLOAK_ISSUER: http://localhost:8083/realms/farther
       KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/farther/protocol/openid-connect/certs
       STATIC_DIR: /app/dist/client
@@ -270,8 +160,6 @@ services:
       - "localhost:host-gateway"
     depends_on:
       postgres:
-        condition: service_healthy
-      kafka:
         condition: service_healthy
       keycloak:
         condition: service_healthy
@@ -318,11 +206,8 @@ services:
       ETL_HEALTH_URLS: http://farther-be-etl-1:8086,http://farther-be-etl-2:8086,http://farther-be-etl-3:8086,http://farther-be-etl-4:8086
       OPS_CONSOLE_BASE_URL: http://ops-console:8085
       PORTFOLIO_UI_BASE_URL: http://portfolio-ui:8095
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      KAFKA_CONNECT_URL: http://kafka-connect:8083
-      KAFKA_CONNECTOR_NAME: feed-file-connector
       PORTFOLIO_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
-      OPS_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther_ops
+      OPS_DATABASE_URL: postgresql://farther:farther@postgres:5432/farther
       SESSION_SECRET: change-me-local-dev-only
       OUTPUT_DIR: /farther-feed/landing
     volumes:
@@ -344,10 +229,6 @@ services:
         condition: service_started
       portfolio-ui:
         condition: service_started
-      kafka:
-        condition: service_healthy
-      kafka-connect:
-        condition: service_healthy
 
 volumes:
   postgres-data:

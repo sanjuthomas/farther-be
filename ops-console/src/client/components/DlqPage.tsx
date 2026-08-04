@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DlqDetailSnapshot, DlqEntry, DlqListSnapshot, DlqStatus } from "../../shared/types";
-import { fetchDlqDetail, fetchDlqList, resubmitDlqs, saveDlqPayload } from "../api";
+import {
+  fetchDlqDetail,
+  fetchDlqList,
+  requeueDlqOutbox,
+  resubmitDlqs,
+  retryDlqStaging,
+  saveDlqPayload,
+} from "../api";
 import type { PublicConfig, Tokens } from "../auth";
 import { ensureFreshTokens } from "../auth";
 import { shortPath } from "../format";
@@ -407,6 +414,8 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [requeuing, setRequeuing] = useState(false);
+  const [retryingStaging, setRetryingStaging] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -452,6 +461,62 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
 
   const entry: DlqEntry | undefined = detail?.entry;
 
+  const canRequeue =
+    !!entry &&
+    entry.errorCode === "TRANSIENT_EXHAUSTED" &&
+    (entry.status === "NEW" || entry.status === "ERRORED");
+
+  const canRetryStaging =
+    !!entry &&
+    entry.errorCode === "STAGING_FAILED" &&
+    (entry.status === "NEW" || entry.status === "ERRORED");
+
+  const busy = saving || requeuing || retryingStaging;
+
+  const onRequeue = async () => {
+    setRequeuing(true);
+    setSavedMsg(null);
+    try {
+      let active = tokens;
+      if (!config.authDisabled) {
+        active = await ensureFreshTokens(config);
+      }
+      const data = await requeueDlqOutbox(active, config.authDisabled, dlqId);
+      setDetail({ entry: data.entry, versions: data.versions });
+      setDraft(prettyPayload(data.entry.payload));
+      setSavedMsg(
+        `Requeued feed_file id=${data.feedFileId}; DLQ marked ${data.entry.status}. ETL will claim again.`,
+      );
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRequeuing(false);
+    }
+  };
+
+  const onRetryStaging = async () => {
+    setRetryingStaging(true);
+    setSavedMsg(null);
+    try {
+      let active = tokens;
+      if (!config.authDisabled) {
+        active = await ensureFreshTokens(config);
+      }
+      const data = await retryDlqStaging(active, config.authDisabled, dlqId);
+      setDetail({ entry: data.entry, versions: data.versions });
+      setDraft(prettyPayload(data.entry.payload));
+      setSavedMsg(
+        `Reset webhook_event id=${data.webhookEventId} to ACCEPTED; DLQ marked ${data.entry.status}. Stager will claim again.`,
+      );
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRetryingStaging(false);
+    }
+  };
+
   return (
     <section className="panel dlq-page">
       <div className="dlq-page-head">
@@ -473,10 +538,29 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
           )}
         </div>
         <div className="actions">
-          <button type="button" className="ghost" onClick={() => void load()} disabled={saving}>
+          <button type="button" className="ghost" onClick={() => void load()} disabled={busy}>
             Reload
           </button>
-          <button type="button" onClick={() => void onSave()} disabled={saving || !entry}>
+          {canRequeue && (
+            <button type="button" onClick={() => void onRequeue()} disabled={busy}>
+              {requeuing ? "Requeuing…" : "Requeue outbox"}
+            </button>
+          )}
+          {canRetryStaging && (
+            <button type="button" onClick={() => void onRetryStaging()} disabled={busy}>
+              {retryingStaging ? "Retrying…" : "Retry staging"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void onSave()}
+            disabled={
+              busy ||
+              !entry ||
+              entry.errorCode === "TRANSIENT_EXHAUSTED" ||
+              entry.errorCode === "STAGING_FAILED"
+            }
+          >
             {saving ? "Saving…" : "Save repaired"}
           </button>
         </div>
@@ -488,19 +572,28 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
       {entry && (
         <>
           <p className="hint detail-block">{entry.detail}</p>
+          {entry.errorCode === "TRANSIENT_EXHAUSTED" &&
+            (entry.status === "NEW" || entry.status === "ERRORED") && (
+              <p className="hint">
+                Transient ETL failures exhausted the attempt budget. Use{" "}
+                <strong>Requeue outbox</strong> to clear <span className="mono">processed_at</span>{" "}
+                / attempt_count so ETL can claim the same staging file again (no new zip).
+              </p>
+            )}
+          {entry.errorCode === "STAGING_FAILED" &&
+            (entry.status === "NEW" || entry.status === "ERRORED") && (
+              <p className="hint">
+                Stager unzip/checksum failed after the attempt budget. Use{" "}
+                <strong>Retry staging</strong> to reset the webhook to{" "}
+                <span className="mono">ACCEPTED</span> (clears attempt_count / failed_at) so stager
+                can claim the same landing zip again — or ask the vendor for a new file.
+              </p>
+            )}
 
           <div className="dlq-meta-grid">
             <div>
               <span className="meta">Absolute path</span>
               <p className="mono wrap">{entry.absolutePath ?? "—"}</p>
-            </div>
-            <div>
-              <span className="meta">Kafka</span>
-              <p className="mono">
-                {entry.kafkaTopic ?? "—"}
-                {entry.kafkaPartition != null ? ` p${entry.kafkaPartition}` : ""}
-                {entry.kafkaOffset != null ? ` @${entry.kafkaOffset}` : ""}
-              </p>
             </div>
             <div>
               <span className="meta">Event</span>
@@ -509,15 +602,23 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
           </div>
 
           <h3 className="subhead">Payload</h3>
-          <p className="hint">
-            Edit the client JSON and save. This closes the live version and inserts version{" "}
-            {entry.versionNumber + 1} with status REPAIRED. Resubmit from the list when ready.
-          </p>
+          {entry.errorCode === "STAGING_FAILED" ? (
+            <p className="hint">
+              No client JSON — staging never produced a feed file. Fix the landing zip (or infra),
+              then <strong>Retry staging</strong>.
+            </p>
+          ) : (
+            <p className="hint">
+              Edit the client JSON and save. This closes the live version and inserts version{" "}
+              {entry.versionNumber + 1} with status REPAIRED. Resubmit from the list when ready.
+            </p>
+          )}
           <textarea
             className="dlq-editor"
             spellCheck={false}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            disabled={entry.errorCode === "STAGING_FAILED"}
             rows={24}
           />
 

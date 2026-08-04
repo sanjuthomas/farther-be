@@ -50,7 +50,7 @@ async def test_stress_runner_posts_zips_with_gap(
         ingest_api_base_url="http://ingest-api:8080",
         output_dir=tmp_path,
         portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
-        ops_database_url="postgresql://farther:farther@postgres:5432/farther_ops",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
         client_count=2,
         zip_count=2,
         webhook_gap_s=0.1,

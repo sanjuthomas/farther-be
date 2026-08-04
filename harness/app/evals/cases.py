@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import time
 import zipfile
@@ -15,8 +16,12 @@ import httpx
 
 from app.checksum import sha256_file
 from app.evals.ops_probe import (
+    count_feed_dlq_for_client,
     derive_ops_database_url,
+    fetch_payload_applied,
     wait_for_feed_dlq,
+    wait_for_feed_dlq_for_event,
+    wait_for_feed_file_processed,
     wait_for_stager,
     wait_for_webhook_failed,
 )
@@ -270,6 +275,53 @@ async def _duplicate_absolute_path(ctx: EvalCaseContext) -> None:
         raise AssertionError(f"Expected message to mention absolute_path, got {body}")
 
 
+async def _duplicate_event_id_idempotent(ctx: EvalCaseContext) -> None:
+    """Re-POST same event_id + absolute_path is at-least-once safe (202 accepted)."""
+    await ctx.log("Generating zip for duplicate event_id idempotent case (N=1)")
+    generated = generate_zip(1, ctx.output_dir / "evals" / "duplicate_event_id_idempotent")
+    absolute_path = str(generated.zip_path.resolve())
+    checksum = sha256_file(generated.zip_path)
+    event_id = f"evt-dedupe-{uuid4().hex}"
+    await ctx.log(f"Created {absolute_path} event_id={event_id}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    first = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+        event_id=event_id,
+    )
+    await ctx.log(f"First webhook HTTP {first.status_code}: {first.text}")
+    if first.status_code != 202:
+        raise AssertionError(f"Expected first POST HTTP 202, got {first.status_code}")
+    first_body = first.json()
+    if first_body.get("status") != "accepted":
+        raise AssertionError(f"Expected first status=accepted, got {first_body}")
+    if first_body.get("event_id") != event_id:
+        raise AssertionError(f"Expected event_id={event_id}, got {first_body}")
+
+    await ctx.log("Re-POSTing identical event_id + absolute_path (at-least-once retry)")
+    second = await post_feed_arrived(
+        ctx.ingest_api_base_url,
+        ctx.access_token,
+        absolute_path,
+        checksum,
+        client=ctx.http_client,
+        event_id=event_id,
+    )
+    await ctx.log(f"Second webhook HTTP {second.status_code}: {second.text}")
+    if second.status_code != 202:
+        raise AssertionError(f"Expected second POST HTTP 202, got {second.status_code}")
+    second_body = second.json()
+    if second_body.get("status") != "accepted":
+        raise AssertionError(f"Expected second status=accepted, got {second_body}")
+    if second_body.get("event_id") != event_id:
+        raise AssertionError(f"Expected event_id={event_id}, got {second_body}")
+    await ctx.log(f"Duplicate event_id idempotent ok: event_id={event_id}")
+
+
 async def _blank_event_id(ctx: EvalCaseContext) -> None:
     """Exercise bean-validation rejection for a blank event_id."""
     absolute_path = str(
@@ -301,20 +353,16 @@ def _write_poison_pill_zip(path: Path) -> None:
         archive.writestr("../poison.json", '{"evil":true}')
 
 
-async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
-    """Corrupt/unsafe zip is accepted by ingest, then terminal FAILED after 3 unzip tries."""
-    ops_database_url = _require_ops_database_url(ctx)
-    out_dir = ctx.output_dir / "evals" / "poison_pill_zip"
-    zip_path = out_dir / f"client-portfolio-poison-{uuid4().hex}.zip"
-    _write_poison_pill_zip(zip_path)
-    absolute_path = str(zip_path.resolve())
-    checksum = sha256_file(zip_path)
-    await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
-    await ctx.log(f"Computed SHA-256={checksum}")
-
-    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+async def _await_staging_failed_dlq(
+    ctx: EvalCaseContext,
+    *,
+    ops_database_url: str,
+    event_id: str,
+    error_needles: tuple[str, ...],
+) -> None:
+    """Wait for webhook FAILED (max unzip attempts) + ops.feed_dlq STAGING_FAILED."""
     await ctx.log(
-        "Polling farther_ops until webhook is FAILED after max unzip attempts "
+        "Polling farther ops schema until webhook is FAILED after max staging attempts "
         f"(event_id={event_id})..."
     )
     failed = await wait_for_webhook_failed(
@@ -328,19 +376,81 @@ async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
     if failed.attempt_count < 3:
         raise AssertionError(f"Expected attempt_count >= 3, got {failed.attempt_count}")
     if failed.feed_files != 0:
-        raise AssertionError(f"Expected no feed_file rows for poison pill, got {failed.feed_files}")
-    error = (failed.last_error or "").lower()
-    if "escape" not in error and "zip" not in error:
         raise AssertionError(
-            f"Expected unzip failure message, got last_error={failed.last_error!r}"
+            f"Expected no feed_file rows for staging failure, got {failed.feed_files}"
         )
+    error = (failed.last_error or "").lower()
+    if not any(needle in error for needle in error_needles):
+        raise AssertionError(
+            f"Expected last_error to contain one of {error_needles!r}, got {failed.last_error!r}"
+        )
+    dlq = await wait_for_feed_dlq_for_event(
+        ops_database_url,
+        event_id=event_id,
+        error_code="STAGING_FAILED",
+        timeout_s=30.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
     await ctx.log(
-        f"Poison pill ok: status=FAILED attempts={failed.attempt_count} error={failed.last_error!r}"
+        f"Staging failure ok: status=FAILED attempts={failed.attempt_count} "
+        f"error={failed.last_error!r} dlq_id={dlq.id} error_code={dlq.error_code}"
+    )
+
+
+async def _poison_pill_zip(ctx: EvalCaseContext) -> None:
+    """Corrupt/unsafe zip is accepted by ingest, then FAILED + STAGING_FAILED DLQ after 3 tries."""
+    ops_database_url = _require_ops_database_url(ctx)
+    out_dir = ctx.output_dir / "evals" / "poison_pill_zip"
+    zip_path = out_dir / f"client-portfolio-poison-{uuid4().hex}.zip"
+    _write_poison_pill_zip(zip_path)
+    absolute_path = str(zip_path.resolve())
+    checksum = sha256_file(zip_path)
+    await ctx.log(f"Created poison-pill zip (zip-slip) {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+    await _await_staging_failed_dlq(
+        ctx,
+        ops_database_url=ops_database_url,
+        event_id=event_id,
+        error_needles=("escape", "zip"),
+    )
+
+
+async def _staging_checksum_failed_dlq(ctx: EvalCaseContext) -> None:
+    """Accept a valid zip, tamper bytes on disk, then stager checksum → STAGING_FAILED DLQ."""
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    await ctx.log(f"Staging checksum DLQ: generating valid zip run_id={run_id}")
+    generated = generate_zip(
+        1, ctx.output_dir / "evals" / "staging_checksum_failed_dlq", run_id=run_id
+    )
+    zip_path = generated.zip_path.resolve()
+    absolute_path = str(zip_path)
+    checksum = sha256_file(zip_path)
+    await ctx.log(f"Created {absolute_path}")
+    await ctx.log(f"Computed SHA-256={checksum}")
+
+    event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
+    # Ingest already verified the digest; mutate landing bytes before stager re-checks.
+    # Tamper immediately so we win the race against the stager poll interval.
+    with zip_path.open("ab") as handle:
+        handle.write(b"\x00TAMPER")
+    await ctx.log(
+        f"Tampered landing zip after accept (new SHA-256={sha256_file(zip_path)}); "
+        "stager should fail checksum verification"
+    )
+    await _await_staging_failed_dlq(
+        ctx,
+        ops_database_url=ops_database_url,
+        event_id=event_id,
+        error_needles=("checksum", "mismatch"),
     )
 
 
 async def _stager_e2e(ctx: EvalCaseContext) -> None:
-    """Zip → webhook → stager PROCESSED + feed_file rows (stops before Kafka/etl)."""
+    """Zip → webhook → stager PROCESSED + feed_file rows (stops before outbox/etl)."""
     ops_database_url = _require_ops_database_url(ctx)
     run_id = new_run_id()
     await ctx.log(f"Stager e2e: generating unique zip (N=1) run_id={run_id}")
@@ -353,7 +463,7 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
 
     event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        "Polling farther_ops for stager claim/process "
+        "Polling farther ops schema for stager claim/process "
         f"(event_id={event_id}, client_id={client_id})..."
     )
     stager_snap = await wait_for_stager(
@@ -380,7 +490,7 @@ async def _stager_e2e(ctx: EvalCaseContext) -> None:
 
 
 async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
-    """Zip → ingest webhook → stager → Kafka/etl → current rows in portfolio.*."""
+    """Zip → ingest webhook → stager → outbox/etl → current rows in portfolio.*."""
     if not ctx.portfolio_database_url:
         raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
 
@@ -417,7 +527,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     await ctx.log(f"E2E stage webhook: {webhook_s:.2f}s")
 
     await ctx.log(
-        f"Polling farther_ops for stager claim/process timestamps (event_id={event_id})..."
+        f"Polling farther ops schema for stager claim/process timestamps (event_id={event_id})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -464,7 +574,7 @@ async def _pipeline_e2e(ctx: EvalCaseContext) -> None:
     portfolio_s = time.perf_counter() - t0
     await ctx.log(
         f"E2E stage portfolio: {portfolio_s:.2f}s "
-        f"(kafka → etl → portfolio.*) "
+        f"(outbox → etl → portfolio.*) "
         f"advisor={snapshot.advisors} client={snapshot.clients} "
         f"accounts={snapshot.accounts} holdings={snapshot.holdings} "
         f"securities={snapshot.securities}"
@@ -500,7 +610,7 @@ async def _multi_client_pipeline(ctx: EvalCaseContext) -> None:
 
     event_id = await _post_accepted_webhook(ctx, absolute_path=absolute_path, checksum=checksum)
     await ctx.log(
-        f"Polling farther_ops for stager (event_id={event_id}, expected_files={client_count})..."
+        f"Polling farther ops schema for stager (event_id={event_id}, expected_files={client_count})..."
     )
     stager_snap = await wait_for_stager(
         ops_database_url,
@@ -643,10 +753,10 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
             cusips=cusips,
         )
         accounts_ok = len(last.accounts) >= len(account_ids) and all(
-            a.ready(min_version=2) for a in last.accounts
+            a.day_scoped_ready(min_version=2) for a in last.accounts
         )
         holdings_ok = len(last.holdings) >= holding_count and all(
-            h.ready(min_version=2) for h in last.holdings
+            h.day_scoped_ready(min_version=2) for h in last.holdings
         )
         identity_ok = (
             last.advisor == EntityVersion(1, 0)
@@ -669,6 +779,194 @@ async def _entity_version_bump(ctx: EvalCaseContext) -> None:
         f"{last.summary() if last else 'no snapshot'} "
         "(account+holding should be v2 with closed prior; "
         "advisor/client/security stay v1 with no closed prior)"
+    )
+
+
+def _client_json_sha256(payload: dict) -> str:
+    """SHA-256 of staged client JSON bytes (matches ETL PayloadChecksum / write_payload_zip)."""
+    return hashlib.sha256(json.dumps(payload, indent=2).encode("utf-8")).hexdigest()
+
+
+def _zip_entry_sha256(zip_path: Path, entry_name: str) -> str:
+    with zipfile.ZipFile(zip_path, mode="r") as archive:
+        return hashlib.sha256(archive.read(entry_name)).hexdigest()
+
+
+async def _duplicate_payload_checksum_skip(ctx: EvalCaseContext) -> None:
+    """Same client JSON twice: matching checksum; second marks processed, no DLQ, no re-apply."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "duplicate_payload_checksum_skip" / run_id
+    portfolio_url = ctx.portfolio_database_url
+    now = datetime.now(UTC)
+
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 1],
+        now=now,
+        first_name="Dedupe",
+        last_name="Client",
+    )
+    advisor_id, client_id, account_ids, cusips, holding_count = _entity_ids_from_payload(payload)
+    entry_name = f"{client_id}.json"
+    expected_checksum = _client_json_sha256(payload)
+    await ctx.log(
+        f"Duplicate payload checksum skip: run_id={run_id} client_id={client_id} "
+        f"payload_sha256={expected_checksum}"
+    )
+
+    first = write_payload_zip(
+        [payload],
+        out_dir / "v1",
+        now=now,
+        run_id=run_id,
+        label="v1",
+    )
+    second = write_payload_zip(
+        [copy.deepcopy(payload)],
+        out_dir / "v2",
+        now=now + timedelta(seconds=2),
+        run_id=run_id,
+        label="v2",
+    )
+    first_entry_checksum = _zip_entry_sha256(first.zip_path, entry_name)
+    second_entry_checksum = _zip_entry_sha256(second.zip_path, entry_name)
+    if first_entry_checksum != expected_checksum or second_entry_checksum != expected_checksum:
+        raise AssertionError(
+            "Expected identical client JSON SHA-256 across both zips: "
+            f"expected={expected_checksum} "
+            f"v1={first_entry_checksum} v2={second_entry_checksum}"
+        )
+    if first.zip_path.resolve() == second.zip_path.resolve():
+        raise AssertionError("Expected distinct landing zip paths for duplicate payload loads")
+    await ctx.log(
+        f"Zip entry checksums match: {expected_checksum} "
+        f"(v1={first.zip_path.name} v2={second.zip_path.name})"
+    )
+
+    event_id_1 = await _post_accepted_webhook(
+        ctx,
+        absolute_path=str(first.zip_path.resolve()),
+        checksum=sha256_file(first.zip_path),
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_1,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    first_outbox = await wait_for_feed_file_processed(
+        ops_database_url,
+        event_id=event_id_1,
+        client_id=client_id,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    version_1 = await wait_for_portfolio_versions(
+        portfolio_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+        expected_holdings=holding_count,
+        min_version=1,
+        timeout_s=120.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    applied = await fetch_payload_applied(ops_database_url, checksum=expected_checksum)
+    if applied is None:
+        raise AssertionError(
+            f"Expected ops.feed_payload_applied row for checksum={expected_checksum}"
+        )
+    if applied.feed_file_id != first_outbox.feed_file_id:
+        raise AssertionError(
+            "Expected feed_payload_applied.feed_file_id to be the first outbox row: "
+            f"applied={applied.feed_file_id} first={first_outbox.feed_file_id}"
+        )
+    await ctx.log(
+        f"First load applied: versions={version_1.summary()} "
+        f"feed_file_id={first_outbox.feed_file_id} checksum={applied.checksum}"
+    )
+
+    event_id_2 = await _post_accepted_webhook(
+        ctx,
+        absolute_path=str(second.zip_path.resolve()),
+        checksum=sha256_file(second.zip_path),
+    )
+    await wait_for_stager(
+        ops_database_url,
+        event_id=event_id_2,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    second_outbox = await wait_for_feed_file_processed(
+        ops_database_url,
+        event_id=event_id_2,
+        client_id=client_id,
+        timeout_s=120.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    if second_outbox.feed_file_id == first_outbox.feed_file_id:
+        raise AssertionError("Expected a distinct feed_file row for the duplicate payload zip")
+
+    dlq_count = await count_feed_dlq_for_client(ops_database_url, client_id=client_id)
+    if dlq_count != 0:
+        raise AssertionError(
+            f"Expected no ops.feed_dlq rows for duplicate payload client_id={client_id}, "
+            f"got {dlq_count}"
+        )
+
+    # Duplicate path must not re-apply portfolio (account/holding stay at v1).
+    version_2 = await fetch_portfolio_version_snapshot(
+        portfolio_url,
+        advisor_id=advisor_id,
+        client_id=client_id,
+        account_ids=account_ids,
+        cusips=cusips,
+    )
+    accounts_ok = len(version_2.accounts) >= len(account_ids) and all(
+        a.current_version == 1 and a.closed_versions == 0 for a in version_2.accounts
+    )
+    holdings_ok = len(version_2.holdings) >= holding_count and all(
+        h.current_version == 1 and h.closed_versions == 0 for h in version_2.holdings
+    )
+    identity_ok = (
+        version_2.advisor == EntityVersion(1, 0)
+        and version_2.client == EntityVersion(1, 0)
+        and len(version_2.securities) >= len(set(cusips))
+        and all(s == EntityVersion(1, 0) for s in version_2.securities)
+    )
+    if not (accounts_ok and holdings_ok and identity_ok):
+        raise AssertionError(
+            "Duplicate payload must skip portfolio re-apply (all entities stay v1): "
+            f"{version_2.summary()}"
+        )
+
+    applied_after = await fetch_payload_applied(ops_database_url, checksum=expected_checksum)
+    if applied_after is None or applied_after.feed_file_id != first_outbox.feed_file_id:
+        raise AssertionError(
+            "Expected a single feed_payload_applied row still pointing at the first feed_file: "
+            f"{applied_after}"
+        )
+
+    await ctx.log(
+        "Duplicate payload checksum skip ok: "
+        f"checksum={expected_checksum} "
+        f"first_feed_file_id={first_outbox.feed_file_id} "
+        f"second_feed_file_id={second_outbox.feed_file_id} "
+        f"dlq_count=0 versions={version_2.summary()}"
     )
 
 
@@ -854,7 +1152,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
     )
     await ctx.log("Seed A,B ok")
 
-    # 2) A,B still present with new quantities → close prior (out only) + insert next version
+    # 2) A,B still present with new quantities → same-day correction (version bump)
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -872,7 +1170,7 @@ async def _holding_snapshot(ctx: EvalCaseContext) -> None:
         min_versions={cusip_a: 2, cusip_b: 2},
         log=ctx.log,
     )
-    await ctx.log("Quantity change A,B ok (close out + new version)")
+    await ctx.log("Quantity change A,B ok (new day/version)")
 
     # 3) Upsert add: A,B,C
     _, cusips_abc = await _load_holding_snapshot(
@@ -997,7 +1295,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
     )
     await ctx.log("Day 1 A,B ok")
 
-    # Day 2: A only (B sold)
+    # Day 2: A only (B sold). New as_of_date → holding version resets to 1.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1012,13 +1310,13 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, CASH_CUSIP},
-        min_versions={cusip_a: 2},
+        min_versions={cusip_a: 1},
         log=ctx.log,
     )
     await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_b)
     await ctx.log("Day 2 A only (B closed) ok")
 
-    # Day 3: B only (A sold, B re-opened after prior close)
+    # Day 3: B only (A sold, B re-opened after prior close). New day → v1.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1033,13 +1331,13 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_b, CASH_CUSIP},
-        min_versions={cusip_b: 2},
+        min_versions={cusip_b: 1},
         log=ctx.log,
     )
     await _assert_holding_closed(portfolio_url, account_id=account_id, cusip=cusip_a)
     await ctx.log("Day 3 B only (A closed, B re-opened) ok")
 
-    # Day 4: A, B again (A re-opened alongside B)
+    # Day 4: A, B again (A re-opened alongside B). New day → v1 each.
     await _load_holding_snapshot(
         ctx,
         ops_database_url=ops_database_url,
@@ -1053,7 +1351,7 @@ async def _holding_alternating(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
-        min_versions={cusip_a: 3, cusip_b: 3},
+        min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
     await ctx.log("Holding alternating ok: day1 AB → day2 A → day3 B → day4 AB")
@@ -1719,14 +2017,15 @@ async def _assert_status_with_holdings(
     portfolio_url: str,
     account_id: str,
     status: str,
-    min_version: int,
     expected_cusips: set[str],
+    as_of_date: str | None = None,
 ) -> None:
     await wait_for_current_account(
         portfolio_url,
         account_id=account_id,
         status=status,
-        min_version=min_version,
+        min_version=1,
+        as_of_date=as_of_date,
         log=ctx.log,
     )
     await wait_for_account_holdings(
@@ -1776,12 +2075,12 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
             portfolio_url=portfolio_url,
             account_id=account_id,
             status=status,
-            min_version=day + 1,
             expected_cusips=cusips,
+            as_of_date=_as_of_date(payload),
         )
         await ctx.log(f"Soft status {status} kept holdings={sorted(cusips)}")
 
-    await _load_snapshot_payload(
+    closed = await _load_snapshot_payload(
         ctx,
         ops_database_url=ops_database_url,
         out_dir=out_dir,
@@ -1795,7 +2094,8 @@ async def _account_status_lifecycle(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="CLOSED",
-        min_version=len(soft_steps) + 1,
+        min_version=1,
+        as_of_date=_as_of_date(closed),
         log=ctx.log,
     )
     await wait_for_account_holdings(
@@ -1849,7 +2149,8 @@ async def _account_status_aliases(ctx: EvalCaseContext) -> None:
             portfolio_url,
             account_id=account_id,
             status=canonical,
-            min_version=day + 1,
+            min_version=1,
+            as_of_date=_as_of_date(payload),
             log=ctx.log,
         )
         await wait_for_account_holdings(
@@ -2212,14 +2513,14 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
         holding_offsets=[0],
         now=t0,
     )
-    kafka_client_id = payload["client_id"]
-    json_client_id = f"{kafka_client_id}-JSON"
+    zip_client_id = payload["client_id"]
+    json_client_id = f"{zip_client_id}-JSON"
     account_id = payload["accounts"][0]["account_id"]
     mismatched = copy.deepcopy(payload)
     mismatched["client_id"] = json_client_id
 
     generated = write_raw_client_zip(
-        client_id=kafka_client_id,
+        client_id=zip_client_id,
         body=json.dumps(mismatched, indent=2),
         output_dir=out_dir / "mismatch",
         now=t0,
@@ -2228,9 +2529,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     )
     path = str(generated.zip_path.resolve())
     checksum = sha256_file(generated.zip_path)
-    await ctx.log(
-        f"Client-id mismatch zip: path={path} kafka={kafka_client_id} json={json_client_id}"
-    )
+    await ctx.log(f"Client-id mismatch zip: path={path} zip={zip_client_id} json={json_client_id}")
     event_id = await _post_accepted_webhook(ctx, absolute_path=path, checksum=checksum)
     await wait_for_stager(
         ops_database_url,
@@ -2243,7 +2542,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     )
     dlq = await wait_for_feed_dlq(
         ops_database_url,
-        client_id=kafka_client_id,
+        client_id=zip_client_id,
         error_code="CLIENT_ID_MISMATCH",
         log=ctx.log,
     )
@@ -2259,7 +2558,7 @@ async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
         log=ctx.log,
     )
     await ctx.log(
-        f"Client-id mismatch DLQ ok: dlq_id={dlq.id} kafka={kafka_client_id} json={json_client_id}"
+        f"Client-id mismatch DLQ ok: dlq_id={dlq.id} zip={zip_client_id} json={json_client_id}"
     )
 
 
@@ -2319,7 +2618,7 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="ACTIVE",
-        min_version=2,
+        min_version=1,
         as_of_date=_as_of_date(day2_payload),
         log=ctx.log,
     )
@@ -2335,8 +2634,8 @@ async def _account_balances_update(ctx: EvalCaseContext) -> None:
     if cash_holding is None or abs(cash_holding.quantity - 2500.0) > 0.001:
         raise AssertionError(f"Expected cash holding qty=2500, got {cash_holding}")
     versions = await fetch_account_version(portfolio_url, account_id=account_id)
-    if versions.closed_versions < 1 or versions.current_version < 2:
-        raise AssertionError(f"Expected closed prior + current v>=2, got {versions}")
+    if versions.closed_versions < 1 or versions.current_version < 1:
+        raise AssertionError(f"Expected prior day history + current day row, got {versions}")
     await ctx.log(
         f"Account balances update ok: cash={cash_holding.quantity} "
         f"total={day2_payload['accounts'][0]['total_value']} as_of={after.as_of_date} "
@@ -2737,11 +3036,11 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, CASH_CUSIP},
-        min_versions={cusip_a: 2},
+        min_versions={cusip_a: 1},
         log=ctx.log,
     )
 
-    await _load_snapshot_payload(
+    day3 = await _load_snapshot_payload(
         ctx,
         ops_database_url=ops_database_url,
         out_dir=out_dir,
@@ -2754,7 +3053,7 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         expected_current_cusips={cusip_a, cusip_b, CASH_CUSIP},
-        min_versions={cusip_a: 3, cusip_b: 2},
+        min_versions={cusip_a: 1, cusip_b: 1},
         log=ctx.log,
     )
     # Unchanged client profile does not version across identical reloads.
@@ -2771,7 +3070,8 @@ async def _at_most_one_current_row(ctx: EvalCaseContext) -> None:
         portfolio_url,
         account_id=account_id,
         status="ACTIVE",
-        min_version=3,
+        min_version=1,
+        as_of_date=_as_of_date(day3),
         log=ctx.log,
     )
 
@@ -2863,23 +3163,23 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     EvalCase(
-        case_id="poison_pill_zip",
-        name="Poison-pill zip fails terminally",
+        case_id="duplicate_event_id_idempotent",
+        name="Duplicate event_id is idempotent accept",
         description=(
-            "Zip-slip archive passes checksum and is accepted, then stager fails "
-            "unzip 3 times and marks the webhook FAILED (no feed_file rows, no DLQ)."
+            "Re-POST of the same event_id and absolute_path (at-least-once retry) "
+            "returns 202 accepted without a second ops.webhook_event row."
         ),
-        run=_poison_pill_zip,
+        run=_duplicate_event_id_idempotent,
         labels=(
-            "stager",
-            "security",
+            "ingest",
+            "idempotency",
         ),
     ),
     EvalCase(
         case_id="stager_e2e",
         name="Stager processes accepted webhook",
         description=(
-            "Generate a unique feed, POST webhook, then poll farther_ops until "
+            "Generate a unique feed, POST webhook, then poll farther (ops schema) until "
             "the webhook is PROCESSED and feed_file rows exist."
         ),
         run=_stager_e2e,
@@ -2935,11 +3235,26 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     EvalCase(
+        case_id="duplicate_payload_checksum_skip",
+        name="Identical client JSON skips reload without DLQ",
+        description=(
+            "Stage the same client JSON bytes twice via distinct landing zips. "
+            "Payload SHA-256 matches; the second outbox row is marked processed "
+            "with no ops.feed_dlq and no portfolio version bump."
+        ),
+        run=_duplicate_payload_checksum_skip,
+        labels=(
+            "pipeline",
+            "portfolio",
+            "idempotency",
+        ),
+    ),
+    EvalCase(
         case_id="holding_snapshot",
         name="Holding feed is a full account snapshot",
         description=(
-            "For one account: load A,B; change A,B quantities (close prior out + "
-            "insert next version); add C; drop B,C (close out only); sell all; "
+            "For one account: load A,B; change A,B quantities (same-day new "
+            "version); add C; drop B,C (absent that day); sell all; "
             "re-add A,B. Assert current CUSIP set and holding versions each step."
         ),
         run=_holding_snapshot,
@@ -3174,6 +3489,37 @@ GOLDEN_CASES: list[EvalCase] = [
     ),
     # --- DLQ section (expect ops.feed_dlq; no successful portfolio write for poison payload) ---
     EvalCase(
+        case_id="poison_pill_zip",
+        name="Poison-pill zip fails terminally",
+        description=(
+            "Zip-slip archive passes checksum and is accepted, then stager fails "
+            "unzip 3 times, marks the webhook FAILED, and writes ops.feed_dlq "
+            "(STAGING_FAILED; no feed_file rows). Ops may reset to ACCEPTED via DLQ."
+        ),
+        run=_poison_pill_zip,
+        section="dlq",
+        labels=(
+            "stager",
+            "security",
+            "dlq",
+        ),
+    ),
+    EvalCase(
+        case_id="staging_checksum_failed_dlq",
+        name="Post-accept checksum tamper → STAGING_FAILED DLQ",
+        description=(
+            "Valid zip is accepted with matching SHA-256, then landing bytes are tampered. "
+            "Stager re-verify fails 3x -> webhook FAILED + ops.feed_dlq (STAGING_FAILED)."
+        ),
+        run=_staging_checksum_failed_dlq,
+        section="dlq",
+        labels=(
+            "stager",
+            "dlq",
+            "security",
+        ),
+    ),
+    EvalCase(
         case_id="partial_account_feed_dlq",
         name="Partial client feed goes to DLQ",
         description=(
@@ -3343,7 +3689,7 @@ GOLDEN_CASES: list[EvalCase] = [
     ),
     EvalCase(
         case_id="client_id_mismatch_dlq",
-        name="Kafka vs JSON client_id mismatch goes to DLQ",
+        name="Zip vs JSON client_id mismatch goes to DLQ",
         description=(
             "Zip entry name client_id differing from JSON client_id writes "
             "ops.feed_dlq (CLIENT_ID_MISMATCH) and creates no portfolio rows."

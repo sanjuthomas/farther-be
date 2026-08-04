@@ -38,7 +38,7 @@ public class StaleClaimSweeper {
         this.dbRetry = dbRetry;
     }
 
-    @Scheduled(fixedDelayString = "${stager.stale-claim-sweep-ms:300000}")
+    @Scheduled(fixedDelayString = "${stager.stale-claim-sweep-ms:15000}")
     public List<Long> reclaimStaleClaims() {
         synchronized (sweeperLock) {
             long leaseSeconds = properties.claimLeaseSeconds();

@@ -19,13 +19,11 @@ public class SecurityRepository {
         var rows =
                 jdbc.query(
                         """
-                SELECT security_id, version_number
+                SELECT security_id
                 FROM portfolio.security
                 WHERE cusip = ? AND ticker = ? AND "out" = ?
                 """,
-                        (rs, i) ->
-                                new LiveSecurity(
-                                        rs.getLong("security_id"), rs.getInt("version_number")),
+                        (rs, i) -> new LiveSecurity(rs.getLong("security_id")),
                         cusip,
                         ticker,
                         Timestamp.from(Versioning.CURRENT_OUT));
@@ -38,24 +36,6 @@ public class SecurityRepository {
             throw new IllegalStateException("security_id_seq returned null");
         }
         return id;
-    }
-
-    public void closeCurrent(long securityId, int versionNumber, Instant out) {
-        int updated =
-                jdbc.update(
-                        """
-                UPDATE portfolio.security
-                SET "out" = ?
-                WHERE security_id = ? AND version_number = ? AND "out" = ?
-                """,
-                        Timestamp.from(out),
-                        securityId,
-                        versionNumber,
-                        Timestamp.from(Versioning.CURRENT_OUT));
-        if (updated != 1) {
-            throw new ConcurrentVersionException(
-                    "Failed to close security " + securityId + " v" + versionNumber);
-        }
     }
 
     public void insert(

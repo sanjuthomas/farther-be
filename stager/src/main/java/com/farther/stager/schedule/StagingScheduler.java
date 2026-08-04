@@ -4,6 +4,7 @@ import com.farther.stager.checksum.ZipChecksumVerifier;
 import com.farther.stager.claim.ClaimedWebhookEvent;
 import com.farther.stager.claim.WebhookEventClaimRepository;
 import com.farther.stager.config.StagerProperties;
+import com.farther.stager.dlq.StagingFailureRecorder;
 import com.farther.stager.path.LandingPathJail;
 import com.farther.stager.unzip.StagingResult;
 import com.farther.stager.unzip.ZipUnpacker;
@@ -25,6 +26,7 @@ public class StagingScheduler {
     private final Object schedulerLock = new Object();
     private final WebhookEventClaimRepository claimRepository;
     private final StagingCompletionService completionService;
+    private final StagingFailureRecorder stagingFailureRecorder;
     private final ZipUnpacker zipUnpacker;
     private final ZipChecksumVerifier checksumVerifier;
     private final StagerProperties properties;
@@ -33,12 +35,14 @@ public class StagingScheduler {
     public StagingScheduler(
             WebhookEventClaimRepository claimRepository,
             StagingCompletionService completionService,
+            StagingFailureRecorder stagingFailureRecorder,
             ZipUnpacker zipUnpacker,
             ZipChecksumVerifier checksumVerifier,
             StagerProperties properties,
             @Qualifier("dbRetry") Retry dbRetry) {
         this.claimRepository = claimRepository;
         this.completionService = completionService;
+        this.stagingFailureRecorder = stagingFailureRecorder;
         this.zipUnpacker = zipUnpacker;
         this.checksumVerifier = checksumVerifier;
         this.properties = properties;
@@ -134,14 +138,17 @@ public class StagingScheduler {
         if (attempts >= properties.maxUnzipAttempts()) {
             log.error(
                     "Unzip failed permanently for webhook_event id={} eventId={} attempts={}/{}; "
-                            + "marking FAILED (terminal — vendor must send a new file)",
+                            + "recording STAGING_FAILED DLQ and marking FAILED "
+                            + "(ops may reset to ACCEPTED, or vendor may send a new file)",
                     event.id(),
                     event.eventId(),
                     attempts,
                     properties.maxUnzipAttempts(),
                     ex);
             dbRetry.executeRunnable(
-                    () -> claimRepository.markFailed(event.id(), properties.instanceId(), message));
+                    () ->
+                            stagingFailureRecorder.recordAndMarkFailed(
+                                    event, properties.instanceId(), message, attempts));
             return;
         }
 

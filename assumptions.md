@@ -38,11 +38,16 @@
 
 | # | Question | Sanju's Solution | Bob's comment |
 |---|---|---|---|
-| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → Kafka → ETL → query)? | Plan to provide **360° observability** using [Observability Mesh](http://observabilitymesh.com/), so traces, metrics, and logs can be correlated across services. | TODO |
+| 1 | How will we observe the feed pipeline end-to-end (ingest → stage → outbox → ETL → query)? | **This phase:** ops-console lag/status/DLQ + actuator health (no Micrometer/MDC/`event_id` correlation yet). **Next phase:** **360° observability** using [Observability Mesh](http://observabilitymesh.com/) so traces, metrics, and logs correlate across services. | TODO |
 
 ### Assumptions (unless you tell me otherwise)
-* One JSON file ↔ one client (party).
+* One JSON file ↔ one client (party). Work unit is already per-client (`ops.feed_file`); ETL does **not** take a per-`client_id` advisory lock across replicas. Accepted: the vendor contract is one file per client per delivery, and the same `client_id` is not expected to have concurrent in-flight outbox rows (no multi-day overlap / concurrent reload for one client).
+* **One opening-balance feed per client per day**, delivered and processed in calendar order. ETL does **not** guard client SCD2 with `event_timestamp` monotonicity; a late/replayed older day that changes profile/`advisor_id` could rewrite the live client row. Accepted for this solution under ordered daily delivery (no old-day replay after a newer day has loaded).
 * Webhook will be invoked only after the file is completely written into the file system/object store.
 * Party ↔ advisor is 1:1 in this feed; the payload has a single advisor_id and no advisor attributes beyond the ID.
 * Instrument identity is imperfect over time. Tickers can change (e.g. ETF/mutual fund rebrands), so a proper design would lean on a security master (CUSIP, etc.). I’m not building a full security-master system for this exercise, but I’ll key holdings in a way that doesn’t assume the ticker is immutable.
 * Design for growth. The firm is scaling; exact growth may be hard to predict, so I’ll bias the design toward a growing client base (async processing, idempotent upserts, clear failure isolation) rather than optimizing only for the stated ~1k-client size.
+* **Schema is CREATE-only** (`postgres/init/*.sql`). Local/demo resets wipe the Postgres volume and re-apply DDL from scratch. There is no Flyway/Liquibase ALTER trail — intentional for this demo. Prefer consolidating any needed change into the CREATE scripts rather than adding migrations.
+* **Zip expand ratio / aggregate expand caps** and **unbounded ETL staging `readAllBytes`** are accepted for this demo. Ingest still enforces a zip byte cap (`INGEST_MAX_ZIP_BYTES`, default 10 MiB). Production would add entry-count/ratio caps and a staging-file size guard before heap load.
+* **JWT audience / `azp` is not enforced.** Services validate issuer (+ role gates where applicable) only. Acceptable for a single-realm local Keycloak demo; production would bind per-service audiences.
+* **Unknown JSON fields on the client feed are ignored** (Jackson default). The contract is the fields we map into the portfolio model; extra custodian attributes must not fail the load. Required-field / type failures still poison → DLQ.

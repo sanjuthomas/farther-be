@@ -1,33 +1,14 @@
 import { describe, expect, it } from "vitest";
-import {
-  ageSeconds,
-  computePartitionLag,
-  computePublishLag,
-  sumTopicMessages,
-} from "../../src/server/metrics/lag";
+import { ageSeconds, computeOutboxLag } from "../../src/server/metrics/lag";
 
-describe("computePublishLag", () => {
+describe("computeOutboxLag", () => {
   it("is zero when outbox is empty", () => {
-    expect(computePublishLag(0)).toBe(0);
+    expect(computeOutboxLag(0)).toBe(0);
   });
 
-  it("reports unpublished count", () => {
-    expect(computePublishLag(4)).toBe(4);
-    expect(computePublishLag(-1)).toBe(0);
-  });
-});
-
-describe("computePartitionLag", () => {
-  it("uses end offset when nothing committed", () => {
-    expect(computePartitionLag(10n, null)).toBe(10);
-  });
-
-  it("does not go negative", () => {
-    expect(computePartitionLag(5n, 8n)).toBe(0);
-  });
-
-  it("reports positive lag", () => {
-    expect(computePartitionLag(40n, 37n)).toBe(3);
+  it("reports unprocessed count", () => {
+    expect(computeOutboxLag(4)).toBe(4);
+    expect(computeOutboxLag(-1)).toBe(0);
   });
 });
 
@@ -40,18 +21,5 @@ describe("ageSeconds", () => {
     const now = new Date("2026-08-02T12:00:10.900Z");
     const from = new Date("2026-08-02T12:00:00.000Z");
     expect(ageSeconds(from, now)).toBe(10);
-  });
-});
-
-describe("sumTopicMessages", () => {
-  it("sums partition end offsets", () => {
-    expect(
-      sumTopicMessages([
-        { endOffset: "11" },
-        { endOffset: "3" },
-        { endOffset: "2" },
-        { endOffset: "8" },
-      ]),
-    ).toBe(24);
   });
 });

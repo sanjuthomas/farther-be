@@ -22,10 +22,6 @@ export type AppConfig = {
   port: number;
   databaseUrl: string;
   portfolioDatabaseUrl: string;
-  kafkaBootstrapServers: string;
-  kafkaTopic: string;
-  /** Consumer groups to include in lag (comma-separated env). */
-  kafkaConsumerGroups: string[];
   keycloakIssuer: string;
   keycloakJwksUri: string;
   staticDir: string | null;
@@ -35,24 +31,14 @@ export type AppConfig = {
   resubmitMonitorIntervalMs: number;
 };
 
-function envCsv(name: string, fallback: string): string[] {
-  return (process.env[name] ?? fallback)
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-}
-
 export function loadConfig(): AppConfig {
   return {
     port: envInt("OPS_CONSOLE_PORT", 8085),
-    databaseUrl: env("DATABASE_URL", "postgresql://farther:farther@localhost:5433/farther_ops"),
+    databaseUrl: env("DATABASE_URL", "postgresql://farther:farther@localhost:5433/farther"),
     portfolioDatabaseUrl: env(
       "PORTFOLIO_DATABASE_URL",
       "postgresql://farther:farther@localhost:5433/farther",
     ),
-    kafkaBootstrapServers: env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
-    kafkaTopic: env("KAFKA_TOPIC", "portfolio"),
-    kafkaConsumerGroups: envCsv("KAFKA_CONSUMER_GROUPS", "farther-etl"),
     keycloakIssuer: env("KEYCLOAK_ISSUER", "http://localhost:8083/realms/farther"),
     keycloakJwksUri: env(
       "KEYCLOAK_JWKS_URI",

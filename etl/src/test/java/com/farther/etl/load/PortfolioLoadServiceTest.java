@@ -14,19 +14,17 @@ import com.farther.etl.dlq.FeedErrorCode;
 import com.farther.etl.dlq.PoisonFeedException;
 import com.farther.etl.entity.Account;
 import com.farther.etl.entity.Advisor;
-import com.farther.etl.entity.CashEquivalent;
 import com.farther.etl.entity.Client;
 import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
 import com.farther.etl.entity.Security;
+import com.farther.etl.feed.FeedFileMessage;
 import com.farther.etl.feed.FeedParser;
 import com.farther.etl.feed.TotalValueValidator;
-import com.farther.etl.kafka.FeedFileMessage;
 import com.farther.etl.versioning.LiveAccount;
 import com.farther.etl.versioning.LiveClient;
-import com.farther.etl.versioning.LiveHolding;
+import com.farther.etl.versioning.LiveClientAccount;
 import com.farther.etl.versioning.LiveSecurity;
-import com.farther.etl.versioning.LiveVersion;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,6 +43,7 @@ class PortfolioLoadServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-08-02T12:00:00Z");
     private static final Instant EVENT = Instant.parse("2025-03-02T14:30:00Z");
+    private static final LocalDate AS_OF = LocalDate.of(2025, 3, 2);
 
     private final FeedParser feedParser = Mockito.mock(FeedParser.class);
     private final TotalValueValidator totalValueValidator = new TotalValueValidator();
@@ -53,6 +52,8 @@ class PortfolioLoadServiceTest {
     private final AccountRepository accountRepository = Mockito.mock(AccountRepository.class);
     private final SecurityRepository securityRepository = Mockito.mock(SecurityRepository.class);
     private final HoldingRepository holdingRepository = Mockito.mock(HoldingRepository.class);
+    private final FeedPayloadAppliedRepository feedPayloadAppliedRepository =
+            Mockito.mock(FeedPayloadAppliedRepository.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private PortfolioLoadService service;
@@ -68,16 +69,20 @@ class PortfolioLoadServiceTest {
                         accountRepository,
                         securityRepository,
                         holdingRepository,
+                        feedPayloadAppliedRepository,
                         clock);
-        when(advisorRepository.findLive(anyString())).thenReturn(Optional.empty());
+        when(advisorRepository.existsLive(anyString())).thenReturn(false);
         when(clientRepository.findLive(anyString())).thenReturn(Optional.empty());
-        when(accountRepository.findLive(anyString())).thenReturn(Optional.empty());
-        when(accountRepository.findLiveNonClosedByClientId(anyString())).thenReturn(List.of());
+        when(accountRepository.findLatest(anyString())).thenReturn(Optional.empty());
+        when(accountRepository.findLatestNonClosedByClientId(anyString(), any(LocalDate.class)))
+                .thenReturn(List.of());
+        when(accountRepository.findMaxVersionForDay(anyString(), any(LocalDate.class)))
+                .thenReturn(Optional.empty());
         when(securityRepository.findLiveByCusipAndTicker(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(securityRepository.nextSecurityId()).thenReturn(41L, 42L, 43L, 44L);
-        when(holdingRepository.findLive(anyString(), anyLong())).thenReturn(Optional.empty());
-        when(holdingRepository.findLiveByAccount(anyString())).thenReturn(List.of());
+        when(holdingRepository.findMaxVersionForDay(anyString(), anyLong(), any(LocalDate.class)))
+                .thenReturn(Optional.empty());
     }
 
     @Test
@@ -99,10 +104,10 @@ class PortfolioLoadServiceTest {
                 .insert(
                         eq(41L),
                         eq(1),
-                        eq(CashEquivalent.TICKER),
-                        eq(CashEquivalent.CUSIP),
-                        eq(CashEquivalent.DESCRIPTION),
-                        eq(CashEquivalent.ASSET_CLASS),
+                        eq("CASH"),
+                        eq("CASHUSD001"),
+                        eq("Cash or Cash Equivalent"),
+                        eq("CASH"),
                         eq(EVENT),
                         eq(NOW));
         verify(securityRepository)
@@ -124,13 +129,15 @@ class PortfolioLoadServiceTest {
                         eq("Apex"),
                         eq(LocalDate.of(2023, 3, 15)),
                         eq("ACTIVE"),
-                        eq(LocalDate.of(2025, 3, 2)),
+                        eq(AS_OF),
                         eq(EVENT),
                         eq(NOW));
         verify(holdingRepository)
                 .insert(
                         eq("ACC-1"),
                         eq(41L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         eq(new BigDecimal("1000.00")),
                         eq(new BigDecimal("1000.00")),
@@ -142,6 +149,8 @@ class PortfolioLoadServiceTest {
                 .insert(
                         eq("ACC-1"),
                         eq(42L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         eq(new BigDecimal("50")),
                         eq(new BigDecimal("10000.00")),
@@ -149,35 +158,29 @@ class PortfolioLoadServiceTest {
                         eq(new BigDecimal("230.00")),
                         eq(EVENT),
                         eq(NOW));
-        verify(advisorRepository, never()).closeCurrent(anyString(), anyInt(), any());
-        verify(securityRepository, never()).closeCurrent(anyLong(), anyInt(), any());
     }
 
     @Test
     void loadPortfolioSkipsAdvisorClientAndSecurityWhenUnchanged() {
-        when(advisorRepository.findLive("ADV-0001")).thenReturn(Optional.of(new LiveVersion(2)));
+        when(advisorRepository.existsLive("ADV-0001")).thenReturn(true);
         when(clientRepository.findLive("CLT-10001")).thenReturn(Optional.of(sampleLiveClient(3)));
-        when(accountRepository.findLive("ACC-1")).thenReturn(Optional.of(sampleLiveAccount(4)));
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+        when(accountRepository.findLatest("ACC-1")).thenReturn(Optional.of(sampleLiveAccount()));
+        when(accountRepository.findMaxVersionForDay("ACC-1", AS_OF)).thenReturn(Optional.of(4));
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 5)));
-        when(holdingRepository.findLive("ACC-1", 9L)).thenReturn(Optional.of(new LiveVersion(1)));
-        when(holdingRepository.findLive("ACC-1", 7L)).thenReturn(Optional.of(new LiveVersion(6)));
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
+        when(holdingRepository.findMaxVersionForDay("ACC-1", 9L, AS_OF)).thenReturn(Optional.of(1));
+        when(holdingRepository.findMaxVersionForDay("ACC-1", 7L, AS_OF)).thenReturn(Optional.of(6));
 
         service.loadPortfolio(samplePortfolio());
-
-        verify(advisorRepository, never()).closeCurrent(anyString(), anyInt(), any());
         verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
         verify(clientRepository, never()).closeCurrent(anyString(), anyInt(), any());
         verify(clientRepository, never())
                 .insert(anyString(), anyInt(), any(), any(), any(), any(), any(), any());
-        verify(securityRepository, never()).closeCurrent(anyLong(), anyInt(), any());
         verify(securityRepository, never())
                 .insert(anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
         verify(securityRepository, never()).nextSecurityId();
-        verify(accountRepository).closeCurrent("ACC-1", 4, NOW);
         verify(accountRepository)
                 .insert(
                         eq("ACC-1"),
@@ -187,15 +190,35 @@ class PortfolioLoadServiceTest {
                         eq("Apex"),
                         eq(LocalDate.of(2023, 3, 15)),
                         eq("ACTIVE"),
-                        eq(LocalDate.of(2025, 3, 2)),
+                        eq(AS_OF),
                         eq(EVENT),
                         eq(NOW));
-        verify(holdingRepository).closeCurrent("ACC-1", 9L, 1, NOW);
-        verify(holdingRepository).closeCurrent("ACC-1", 7L, 6, NOW);
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(9L), eq(2), any(), any(), any(), any(), eq(EVENT), eq(NOW));
+                .insert(
+                        eq("ACC-1"),
+                        eq(9L),
+                        eq(AS_OF),
+                        eq(5),
+                        eq(2),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(7L), eq(7), any(), any(), any(), any(), eq(EVENT), eq(NOW));
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(AS_OF),
+                        eq(5),
+                        eq(7),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
     }
 
     @Test
@@ -223,22 +246,42 @@ class PortfolioLoadServiceTest {
 
     @Test
     void loadPortfolioReusesExistingSecurityWithoutInsertOrClose() {
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 2)));
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
 
         service.loadPortfolio(samplePortfolio());
 
         verify(securityRepository, never()).nextSecurityId();
         verify(securityRepository, never())
                 .insert(anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
-        verify(securityRepository, never()).closeCurrent(anyLong(), anyInt(), any());
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(9L), eq(1), any(), any(), any(), any(), eq(EVENT), eq(NOW));
+                .insert(
+                        eq("ACC-1"),
+                        eq(9L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(7L), eq(1), any(), any(), any(), any(), eq(EVENT), eq(NOW));
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
     }
 
     @Test
@@ -271,6 +314,8 @@ class PortfolioLoadServiceTest {
                 .insert(
                         eq("ACC-2"),
                         eq(42L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         any(),
                         any(),
@@ -285,13 +330,22 @@ class PortfolioLoadServiceTest {
         Path file = dir.resolve("CLT-10001.json");
         Files.writeString(file, "{}");
         FeedFileMessage message = new FeedFileMessage();
+        message.setId(9L);
         message.setClientId("CLT-10001");
+        message.setFileName("CLT-10001.json");
         message.setAbsolutePath(file.toString());
-        when(feedParser.parseFile(file)).thenReturn(samplePortfolio());
+        when(feedParser.parseBytes(any(byte[].class), eq(file))).thenReturn(samplePortfolio());
 
         service.loadFeedFile(message);
 
-        verify(feedParser).parseFile(file);
+        verify(feedPayloadAppliedRepository)
+                .insert(
+                        anyString(),
+                        eq(9L),
+                        eq("CLT-10001"),
+                        eq("CLT-10001.json"),
+                        eq(file.toString()));
+        verify(feedParser).parseBytes(any(byte[].class), eq(file));
         verify(clientRepository)
                 .insert(eq("CLT-10001"), eq(1), any(), any(), any(), any(), any(), any());
     }
@@ -305,7 +359,9 @@ class PortfolioLoadServiceTest {
                 .isInstanceOf(PoisonFeedException.class)
                 .extracting(ex -> ((PoisonFeedException) ex).getErrorCode())
                 .isEqualTo(FeedErrorCode.STAGING_FILE_MISSING);
-        verify(feedParser, never()).parseFile(any());
+        verify(feedParser, never()).parseBytes(any(), any());
+        verify(feedPayloadAppliedRepository, never())
+                .insert(anyString(), any(), any(), any(), any());
     }
 
     @Test
@@ -315,7 +371,7 @@ class PortfolioLoadServiceTest {
         FeedFileMessage message = new FeedFileMessage();
         message.setClientId("CLT-OTHER");
         message.setAbsolutePath(file.toString());
-        when(feedParser.parseFile(file)).thenReturn(samplePortfolio());
+        when(feedParser.parseBytes(any(byte[].class), eq(file))).thenReturn(samplePortfolio());
 
         assertThatThrownBy(() -> service.loadFeedFile(message))
                 .isInstanceOf(PoisonFeedException.class)
@@ -332,12 +388,32 @@ class PortfolioLoadServiceTest {
         FeedFileMessage message = new FeedFileMessage();
         message.setClientId("   ");
         message.setAbsolutePath(file.toString());
-        when(feedParser.parseFile(file)).thenReturn(samplePortfolio());
+        when(feedParser.parseBytes(any(byte[].class), eq(file))).thenReturn(samplePortfolio());
 
         service.loadFeedFile(message);
 
         verify(clientRepository)
                 .insert(eq("CLT-10001"), eq(1), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void loadFeedFileThrowsDuplicatePayloadWhenChecksumExists(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("CLT-10001.json");
+        Files.writeString(file, "{\"client_id\":\"CLT-10001\"}");
+        FeedFileMessage message = new FeedFileMessage();
+        message.setId(3L);
+        message.setFileName("CLT-10001.json");
+        message.setAbsolutePath(file.toString());
+        Mockito.doThrow(new org.springframework.dao.DuplicateKeyException("dup"))
+                .when(feedPayloadAppliedRepository)
+                .insert(anyString(), any(), any(), any(), any());
+
+        assertThatThrownBy(() -> service.loadFeedFile(message))
+                .isInstanceOf(DuplicatePayloadException.class)
+                .hasMessageContaining("Duplicate payload checksum=");
+
+        verify(feedParser, never()).parseBytes(any(), any());
+        verify(advisorRepository, never()).insert(anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -355,16 +431,14 @@ class PortfolioLoadServiceTest {
 
     @Test
     void rejectsAccountImmutableFieldChange() {
-        when(accountRepository.findLive("ACC-1"))
+        when(accountRepository.findLatest("ACC-1"))
                 .thenReturn(
                         Optional.of(
                                 new LiveAccount(
-                                        1,
                                         "CLT-OTHER",
                                         "INDIVIDUAL",
                                         "Apex",
-                                        LocalDate.of(2023, 3, 15),
-                                        "ACTIVE")));
+                                        LocalDate.of(2023, 3, 15))));
 
         assertThatThrownBy(() -> service.loadPortfolio(samplePortfolio()))
                 .isInstanceOf(PoisonFeedException.class)
@@ -386,12 +460,9 @@ class PortfolioLoadServiceTest {
 
     @Test
     void rejectsPartialAccountFeedOmittingOpenAccount() {
-        when(accountRepository.findLiveNonClosedByClientId("CLT-10001"))
+        when(accountRepository.findLatestNonClosedByClientId(eq("CLT-10001"), any(LocalDate.class)))
                 .thenReturn(
-                        List.of(
-                                new com.farther.etl.versioning.LiveClientAccount("ACC-1", "ACTIVE"),
-                                new com.farther.etl.versioning.LiveClientAccount(
-                                        "ACC-2", "PENDING")));
+                        List.of(new LiveClientAccount("ACC-1"), new LiveClientAccount("ACC-2")));
 
         assertThatThrownBy(() -> service.loadPortfolio(samplePortfolio()))
                 .isInstanceOf(PoisonFeedException.class)
@@ -415,20 +486,18 @@ class PortfolioLoadServiceTest {
 
     @Test
     void allowsOmittingClosedAccountFromFeed() {
-        when(accountRepository.findLiveNonClosedByClientId("CLT-10001"))
-                .thenReturn(
-                        List.of(
-                                new com.farther.etl.versioning.LiveClientAccount(
-                                        "ACC-1", "ACTIVE")));
-        // CLOSED ACC-2 is not returned by findLiveNonClosedByClientId — omit is fine.
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+        when(accountRepository.findLatestNonClosedByClientId(eq("CLT-10001"), any(LocalDate.class)))
+                .thenReturn(List.of(new LiveClientAccount("ACC-1")));
+        // CLOSED ACC-2 is not returned by findLatestNonClosedByClientId — omit is fine.
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 1)));
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
 
         service.loadPortfolio(samplePortfolio());
 
+        verify(accountRepository)
+                .findLatestNonClosedByClientId("CLT-10001", LocalDate.of(2025, 3, 2));
         verify(accountRepository)
                 .insert(
                         eq("ACC-1"),
@@ -444,16 +513,11 @@ class PortfolioLoadServiceTest {
     }
 
     @Test
-    void closesHoldingAbsentFromFeed() {
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+    void insertsOnlyFeedHoldingsWithoutClosingAbsentOnes() {
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 1)));
-        when(holdingRepository.findLive("ACC-1", 9L)).thenReturn(Optional.empty());
-        when(holdingRepository.findLive("ACC-1", 7L)).thenReturn(Optional.of(new LiveVersion(2)));
-        when(holdingRepository.findLiveByAccount("ACC-1"))
-                .thenReturn(List.of(new LiveHolding(7L, 3), new LiveHolding(8L, 1)));
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
 
         ClientPortfolio portfolio = samplePortfolio();
         portfolio.getAccounts().getFirst().setTotalValue(new BigDecimal("12500.00"));
@@ -464,20 +528,51 @@ class PortfolioLoadServiceTest {
 
         service.loadPortfolio(portfolio);
 
-        verify(holdingRepository).closeCurrent("ACC-1", 8L, 1, NOW);
-        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(7L), eq(3), any(), any(), any(), any(), eq(EVENT), eq(NOW));
+                .insert(
+                        eq("ACC-1"),
+                        eq(9L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository, Mockito.times(2))
+                .insert(
+                        anyString(),
+                        anyLong(),
+                        any(LocalDate.class),
+                        anyInt(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
     }
 
     @Test
-    void closesAllHoldingsWhenFeedHasOnlyCash() {
-        when(holdingRepository.findLiveByAccount("ACC-1"))
-                .thenReturn(List.of(new LiveHolding(7L, 2), new LiveHolding(8L, 4)));
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
-        when(holdingRepository.findLive("ACC-1", 9L)).thenReturn(Optional.empty());
+    void cashOnlyFeedInsertsCashHoldingOnly() {
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
 
         ClientPortfolio portfolio = samplePortfolio();
         portfolio.getAccounts().getFirst().setHoldings(List.of(cashHolding("12500.00")));
@@ -485,12 +580,12 @@ class PortfolioLoadServiceTest {
 
         service.loadPortfolio(portfolio);
 
-        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
-        verify(holdingRepository).closeCurrent("ACC-1", 8L, 4, NOW);
         verify(holdingRepository)
                 .insert(
                         eq("ACC-1"),
                         eq(9L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         eq(new BigDecimal("12500.00")),
                         eq(new BigDecimal("12500.00")),
@@ -498,13 +593,23 @@ class PortfolioLoadServiceTest {
                         eq(BigDecimal.ONE),
                         eq(EVENT),
                         eq(NOW));
+        verify(holdingRepository, Mockito.times(1))
+                .insert(
+                        anyString(),
+                        anyLong(),
+                        any(LocalDate.class),
+                        anyInt(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
     }
 
     @Test
-    void closedStatusClosesAllHoldingsAndPersistsCanonicalStatus() {
-        when(holdingRepository.findLiveByAccount("ACC-1"))
-                .thenReturn(List.of(new LiveHolding(7L, 2), new LiveHolding(8L, 4)));
-
+    void closedStatusInsertsAccountOnlyWithoutHoldings() {
         ClientPortfolio portfolio = samplePortfolio();
         Account account = portfolio.getAccounts().getFirst();
         account.setStatus("Closed");
@@ -522,13 +627,22 @@ class PortfolioLoadServiceTest {
                         eq("Apex"),
                         eq(LocalDate.of(2023, 3, 15)),
                         eq("CLOSED"),
-                        eq(LocalDate.of(2025, 3, 2)),
+                        eq(AS_OF),
                         eq(EVENT),
                         eq(NOW));
-        verify(holdingRepository).closeCurrent("ACC-1", 7L, 2, NOW);
-        verify(holdingRepository).closeCurrent("ACC-1", 8L, 4, NOW);
         verify(holdingRepository, never())
-                .insert(anyString(), anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
+                .insert(
+                        anyString(),
+                        anyLong(),
+                        any(LocalDate.class),
+                        anyInt(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
         verify(securityRepository, never())
                 .insert(anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
     }
@@ -556,6 +670,8 @@ class PortfolioLoadServiceTest {
                 .insert(
                         eq("ACC-1"),
                         eq(42L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         any(),
                         any(),
@@ -590,35 +706,51 @@ class PortfolioLoadServiceTest {
     }
 
     @Test
-    void reAddAfterSellUsesMaxVersionPlusOne() {
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+    void reAddAfterSellUsesMaxVersionForDayPlusOne() {
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 1)));
-        when(holdingRepository.findLive("ACC-1", 9L)).thenReturn(Optional.empty());
-        when(holdingRepository.findLive("ACC-1", 7L)).thenReturn(Optional.empty());
-        when(holdingRepository.findMaxVersion("ACC-1", 7L)).thenReturn(Optional.of(2));
-        when(holdingRepository.findMaxVersion("ACC-1", 9L)).thenReturn(Optional.empty());
-        when(holdingRepository.findLiveByAccount("ACC-1")).thenReturn(List.of());
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
+        when(holdingRepository.findMaxVersionForDay("ACC-1", 7L, AS_OF)).thenReturn(Optional.of(2));
+        when(holdingRepository.findMaxVersionForDay("ACC-1", 9L, AS_OF))
+                .thenReturn(Optional.empty());
 
         service.loadPortfolio(samplePortfolio());
 
         verify(holdingRepository)
-                .insert(eq("ACC-1"), eq(7L), eq(3), any(), any(), any(), any(), eq(EVENT), eq(NOW));
-        verify(holdingRepository, never()).closeCurrent(eq("ACC-1"), eq(7L), anyInt(), any());
+                .insert(
+                        eq("ACC-1"),
+                        eq(7L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(3),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
+        verify(holdingRepository)
+                .insert(
+                        eq("ACC-1"),
+                        eq(9L),
+                        eq(AS_OF),
+                        eq(1),
+                        eq(1),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        eq(EVENT),
+                        eq(NOW));
     }
 
     @Test
-    void duplicateCusipAndTickerInSameAccountLastWinsWithoutIntraTxClose() {
-        when(securityRepository.findLiveByCusipAndTicker(
-                        CashEquivalent.CUSIP, CashEquivalent.TICKER))
-                .thenReturn(Optional.of(new LiveSecurity(9L, 1)));
+    void duplicateCusipAndTickerInSameAccountLastWins() {
+        when(securityRepository.findLiveByCusipAndTicker("CASHUSD001", "CASH"))
+                .thenReturn(Optional.of(new LiveSecurity(9L)));
         when(securityRepository.findLiveByCusipAndTicker("037833100", "AAPL"))
-                .thenReturn(Optional.of(new LiveSecurity(7L, 1)));
-        when(holdingRepository.findLive("ACC-1", 9L)).thenReturn(Optional.empty());
-        when(holdingRepository.findLive("ACC-1", 7L)).thenReturn(Optional.empty());
-        when(holdingRepository.findLiveByAccount("ACC-1")).thenReturn(List.of());
+                .thenReturn(Optional.of(new LiveSecurity(7L)));
 
         Holding first = aaplHolding();
         first.setQuantity(new BigDecimal("10"));
@@ -640,6 +772,8 @@ class PortfolioLoadServiceTest {
                 .insert(
                         eq("ACC-1"),
                         eq(7L),
+                        eq(AS_OF),
+                        eq(1),
                         eq(1),
                         eq(new BigDecimal("25")),
                         eq(new BigDecimal("5000.00")),
@@ -647,18 +781,27 @@ class PortfolioLoadServiceTest {
                         eq(new BigDecimal("230.00")),
                         eq(EVENT),
                         eq(NOW));
-        verify(holdingRepository, never()).closeCurrent(anyString(), anyLong(), anyInt(), any());
         verify(holdingRepository, Mockito.times(2))
-                .insert(anyString(), anyLong(), anyInt(), any(), any(), any(), any(), any(), any());
+                .insert(
+                        anyString(),
+                        anyLong(),
+                        any(LocalDate.class),
+                        anyInt(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
     }
 
     private static LiveClient sampleLiveClient(int version) {
         return new LiveClient(version, "Ada", "Lovelace", "ada@example.com", "ADV-0001");
     }
 
-    private static LiveAccount sampleLiveAccount(int version) {
-        return new LiveAccount(
-                version, "CLT-10001", "INDIVIDUAL", "Apex", LocalDate.of(2023, 3, 15), "ACTIVE");
+    private static LiveAccount sampleLiveAccount() {
+        return new LiveAccount("CLT-10001", "INDIVIDUAL", "Apex", LocalDate.of(2023, 3, 15));
     }
 
     private static ClientPortfolio samplePortfolio() {
@@ -691,10 +834,10 @@ class PortfolioLoadServiceTest {
 
     private static Holding cashHolding(String amount) {
         Security security = new Security();
-        security.setTicker(CashEquivalent.TICKER);
-        security.setCusip(CashEquivalent.CUSIP);
-        security.setDescription(CashEquivalent.DESCRIPTION);
-        security.setAssetClass(CashEquivalent.ASSET_CLASS);
+        security.setTicker("CASH");
+        security.setCusip("CASHUSD001");
+        security.setDescription("Cash or Cash Equivalent");
+        security.setAssetClass("CASH");
 
         Holding holding = new Holding();
         holding.setSecurity(security);

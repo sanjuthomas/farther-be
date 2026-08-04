@@ -7,10 +7,13 @@ import org.junit.jupiter.api.Test;
 class EtlPropertiesTest {
 
     @Test
-    void defaultsTopicToPortfolio() {
+    void defaultsOutboxSettings() {
         EtlProperties properties = new EtlProperties();
-        assertThat(properties.getTopic()).isEqualTo("portfolio");
-        properties.setTopic("other");
-        assertThat(properties.getTopic()).isEqualTo("other");
+        assertThat(properties.getOutboxBatchSize()).isEqualTo(20);
+        assertThat(properties.outboxLeaseSeconds()).isEqualTo(60L);
+        properties.setOutboxBatchSize(50);
+        properties.setOutboxLeaseMs(30_000L);
+        assertThat(properties.getOutboxBatchSize()).isEqualTo(50);
+        assertThat(properties.outboxLeaseSeconds()).isEqualTo(30L);
     }
 }

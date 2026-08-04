@@ -4,11 +4,8 @@ import type { OverviewSnapshot } from "../src/shared/types";
 export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     port: 8085,
-    databaseUrl: "postgresql://farther:farther@localhost:5433/farther_ops",
+    databaseUrl: "postgresql://farther:farther@localhost:5433/farther",
     portfolioDatabaseUrl: "postgresql://farther:farther@localhost:5433/farther",
-    kafkaBootstrapServers: "kafka:29092",
-    kafkaTopic: "portfolio",
-    kafkaConsumerGroups: ["farther-etl"],
     keycloakIssuer: "http://localhost:8083/realms/farther",
     keycloakJwksUri: "http://localhost:8083/realms/farther/protocol/openid-connect/certs",
     staticDir: null,
@@ -64,19 +61,12 @@ export function sampleOverview(): OverviewSnapshot {
         },
       ],
     },
-    kafka: {
-      topic: "portfolio",
+    outbox: {
       maxFeedFileId: 12,
       feedFileTotal: 12,
-      unpublishedCount: 0,
-      publishLag: 0,
-      partitionEndOffsets: [
-        { partition: 0, endOffset: "4" },
-        { partition: 1, endOffset: "3" },
-      ],
-      topicMessages: 7,
-      consumerGroups: [],
-      consumerLagTotal: 0,
+      unprocessedCount: 0,
+      claimedCount: 0,
+      outboxLag: 0,
     },
     portfolio: {
       currentAdvisors: 2,

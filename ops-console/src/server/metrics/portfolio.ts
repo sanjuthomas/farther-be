@@ -27,8 +27,21 @@ export async function fetchPortfolioSnapshot(db: Db): Promise<PortfolioSnapshot>
       `SELECT
          (SELECT COUNT(*)::text FROM portfolio.advisor WHERE "out" = $1::timestamptz) AS advisors,
          (SELECT COUNT(*)::text FROM portfolio.client WHERE "out" = $1::timestamptz) AS clients,
-         (SELECT COUNT(*)::text FROM portfolio.account WHERE "out" = $1::timestamptz) AS accounts,
-         (SELECT COUNT(*)::text FROM portfolio.holding WHERE "out" = $1::timestamptz) AS holdings,
+         (SELECT COUNT(*)::text FROM (
+            SELECT DISTINCT ON (account_id) account_id
+              FROM portfolio.account
+             ORDER BY account_id, as_of_date DESC, version_number DESC
+         ) latest_accounts) AS accounts,
+         (SELECT COUNT(*)::text FROM (
+            SELECT DISTINCT ON (h.account_id, h.security_id) h.account_id
+              FROM portfolio.holding h
+              JOIN (
+                SELECT DISTINCT ON (account_id) account_id, as_of_date
+                  FROM portfolio.account
+                 ORDER BY account_id, as_of_date DESC, version_number DESC
+              ) cur ON cur.account_id = h.account_id AND cur.as_of_date = h.as_of_date
+             ORDER BY h.account_id, h.security_id, h.version_number DESC
+         ) latest_holdings) AS holdings,
          (SELECT COUNT(*)::text FROM portfolio.security WHERE "out" = $1::timestamptz) AS securities,
          (SELECT COUNT(*)::text
             FROM portfolio.client

@@ -10,9 +10,11 @@ public enum FeedErrorCode {
     UNKNOWN_STATUS,
     CLIENT_ID_MISMATCH,
     STAGING_FILE_MISSING,
-    COORDINATES_INVALID,
     DATA_INTEGRITY,
     ACCOUNT_IMMUTABLE,
     PARTIAL_ACCOUNT_FEED,
+    TRANSIENT_EXHAUSTED,
+    /** Stager unzip/checksum exhausted attempt budget (written by stager, not ETL). */
+    STAGING_FAILED,
     UNKNOWN
 }

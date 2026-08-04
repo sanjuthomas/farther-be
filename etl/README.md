@@ -1,29 +1,30 @@
 # etl
 
-Spring Boot **4.1.0** (+ Lombok) consumer that loads staging JSON into versioned `farther.portfolio.*` tables.
+Spring Boot **4.1.0** (+ Lombok) worker that drains the `ops.feed_file` outbox and loads staging JSON into versioned `farther.portfolio.*` tables.
 
 | | |
 |---|---|
 | Health | http://localhost:8086–8089 `/actuator/health` (one port per replica) |
 | Replicas | **4** |
 | UI | No |
-| DB | `farther` (portfolio) + `farther_ops` (DLQ writes) |
-| Kafka | topic `portfolio`, group `farther-etl` |
-| Ack | Manual — ack only after successful load **or** successful `ops.feed_dlq` insert |
+| DB | `farther` (`portfolio.*` + `ops.*`) |
+| Outbox | soft-claim unprocessed `ops.feed_file` (`SKIP LOCKED`, batch default **20**, lease **60s**) |
+| Mark done | set `processed_at` after successful load, duplicate payload skip, **or** successful `ops.feed_dlq` insert |
 
 ## Flow
 
-1. Consume feed-file coordinates (`absolute_path`, `client_id`, …)
-2. Parse staging JSON; validate account `total_value` ≈ sum(holdings) (±0.02) with cash as a CASH holding; reject `CLOSED` with holdings
-3. In **one transaction**: upsert advisor → client → securities (by CUSIP) → accounts → holdings
-4. Per account, close current holdings **absent** from the feed (`out = now`, no insert) — full sell-off / dropped position
-5. Versioning for present entities: close current (`out = now`), insert next `version_number` (always a new version in v1)
-6. On success: acknowledge offset
-7. On **poison** data: insert `ops.feed_dlq` (payload + reason) then ack — never silent-skip without DLQ
-8. On **transient** DB/version conflict: retry (Resilience4j + Kafka); do not DLQ
-9. On **unknown**: retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` times (default 3) then DLQ via Kafka recoverer
+1. Soft-claim a batch of unprocessed `feed_file` rows (`FOR UPDATE SKIP LOCKED`)
+2. For each row: read staging bytes; SHA-256 → insert `ops.feed_payload_applied` in the load TX (duplicate checksum → mark processed, skip portfolio write)
+3. Parse JSON; validate account `total_value` ≈ sum(holdings) (±0.02) with cash as a CASH holding; reject `CLOSED` with holdings; reject partial account feeds
+4. In **one transaction** (with the checksum insert): upsert advisor → client → securities → accounts → holdings
+5. Versioning: advisor/security insert-if-missing; client versions on attribute change; account/holding always append a new `(as_of_date, version_number)`
+6. On success: set `processed_at` (clear soft claim)
+7. On **poison** data: insert `ops.feed_dlq` (payload + reason) then set `processed_at` — never silent-skip without DLQ
+8. On **transient** DB/version conflict: increment `attempt_count`, release claim (or `TRANSIENT_EXHAUSTED` DLQ + mark processed when budget exhausted). Ops Console may **Requeue outbox** for that DLQ so ETL retries.
+9. On **unknown**: retry `ETL_UNKNOWN_RETRY_MAX_ATTEMPTS` times (default 3) then DLQ and mark processed
+10. Unexpected per-row failures release the claim and continue the batch (do not strand later claimed rows)
 
-DB access uses Resilience4j retry (same defaults as ingest/stager). Staging mount is read-only.
+DB access uses Resilience4j retry (same defaults as ingest/stager). Soft-claim lease default **60s** (~2× E2E SLO); only the current row is heartbeated before load. Staging mount is read-only.
 
 ## Local tests
 
