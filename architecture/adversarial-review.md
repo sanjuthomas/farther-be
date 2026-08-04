@@ -1,50 +1,55 @@
 # Adversarial architecture review
 
-farther-be · refresh pass · grounded in current code (incl. uncommitted WIP) · **4 Aug 2026**  
-Supersedes the prior scorecard (**100/100**) that closed shared-entity upsert races. This pass re-verifies that closure and audits work landed since: duplicate-payload operability, CI scale-down, harness asserts.
+farther-be · **final pass** · grounded in committed `main` @ `f1c3f5d` (clean working tree) · **4 Aug 2026**  
+Supersedes the prior scorecard that still referenced uncommitted WIP and Grafana “Dup skips (24h)”.
 
 > **Demo ship — yes.**  
-> **P0/P1 clear.** Score holds at **100**. New work was operability / CI hygiene inside already-maxed dimensions.
+> **P0/P1 clear.** Score **100/100**. This is the last planned architecture scorecard for the demo.
 
-| | Prior | **Now** |
+| | Prior | **Final** |
 |---|------:|--------:|
 | **Score / 100** | 100 | **100** |
 | Open P0 | 0 | **0** |
 | Open P1 | 0 | **0** |
-| Open P2 (selected) | 8 | **7** |
+| Open P2 (selected) | 7 | **7** |
 
-**Ship demo** · Accepted risks honored · No new P1s
+**Ship demo** · Accepted risks honored · No new P1s · Docs drift found this pass fixed in-tree
 
 ---
 
-## What changed this pass
+## Scope of this pass
 
-| Area | Before | Now |
-|------|--------|-----|
-| Shared advisor/security first-seen insert | Closed last pass (`ON CONFLICT` + security re-read) | **Still closed** — verified |
-| Duplicate payload (checksum skip) | Micrometer only; Ops/Grafana silent; outbox looked like a load | `terminal_outcome` + `payload_checksum` on `ops.feed_file`; Ops **Checksum skips (24h)**; Grafana dup-skip row; harness asserts outcomes |
-| Golden-eval CI replicas | Port-range forced multi-ETL → `all ports are allocated` | `--scale stager=1 --scale etl=1` + single host ports |
-| `duplicate_payload_checksum_skip` eval | Processed + no DLQ + no version bump | Also asserts `loaded` then `duplicate_payload` + matching checksums |
+Re-audit against **committed code only** (no WIP). Verified every prior closure; checked for regressions; corrected scoreboard/doc mismatches found while auditing.
 
-Path-to-92+ and P1-1 (ON CONFLICT) remain verified.
+| Area | Result |
+|------|--------|
+| Shared advisor/security first-seen insert | **Still closed** — `ON CONFLICT DO NOTHING`; security re-reads live `security_id` |
+| Duplicate-payload operability | **Still closed** — `terminal_outcome` / `payload_checksum`; Ops 24h; Grafana **counter**; harness asserts |
+| Grafana rare-event panel | **Corrected wording** — panel is live counter (not `increase[24h]`); Ops remains durable 24h truth |
+| Golden-eval CI | **Still closed** — `--scale stager=1 --scale etl=1` |
+| Client without advisor | **Still closed** — parse + `MISSING_FIELD` + schema `NOT NULL` + deferred trigger |
+| Load + `markProcessed` | **Still closed** — one owner-guarded TX; claims via `SKIP LOCKED` |
+| ETL metric warmup | **Present** — `EtlMetricsWarmup` registers terminal outcomes at 0 |
+| Architecture index score | Was stale **89** → aligned to **100** |
+| AGENTS ETL batch default | Was **20** in one bullet → **50** (matches `application.yml`) |
 
 ---
 
 ## Score by dimension
 
-| Dimension | Prior | **Now** | Possible | Note |
-|-----------|------:|--------:|---------:|------|
+| Dimension | Prior | **Final** | Possible | Note |
+|-----------|------:|----------:|---------:|------|
 | Data integrity & write model | 18 | **18** | 18 | One-file-one-TX + deferred RI + idempotent shared-entity inserts |
 | Reliability & failure handling | 16 | **16** | 18 | Staging DLQ + retry; residual: staging IO share poison budget |
-| Idempotency & dedupe | 10 | **10** | 10 | Four layers + reference-entity ON CONFLICT; dup skips now attributable |
-| Concurrency & scale-out | 10 | **10** | 13 | SKIP LOCKED + leases; shared-entity converge; CI runs 1×1 (local still ×2/×4) |
-| Testing & quality-gate integrity | 14 | **14** | 15 | Golden evals + terminal_outcome asserts; live concurrent shared-entity eval still optional |
+| Idempotency & dedupe | 10 | **10** | 10 | Four layers + reference-entity ON CONFLICT; dup skips attributable |
+| Concurrency & scale-out | 10 | **10** | 13 | SKIP LOCKED + leases; shared-entity converge; CI 1×1 / local ×2/×4 |
+| Testing & quality-gate integrity | 14 | **14** | 15 | Golden evals + terminal_outcome asserts; concurrent shared-entity eval optional |
 | Security & auth | 8 | **8** | 10 | Jail + PKCE + roles; accepted no-audience |
-| Operability & observability | 12 | **12** | 12 | Already maxed; dup skips now visible in Grafana + Ops (hygiene, not extra points) |
-| Design judgment & docs | 12 | **12** | 12 | Client↔advisor + ON CONFLICT + dup-skip docs aligned |
-| **Total** | **100** | **100** | **100** | Demo yes · P1 clear |
+| Operability & observability | 12 | **12** | 12 | Mesh + OpenSLO + Ops/Grafana dup visibility + counter warmup |
+| Design judgment & docs | 12 | **12** | 12 | Conceptual root flow + detailed `data-flow.md`; scoreboard/docs aligned this pass |
+| **Total** | **100** | **100** | **100** | Demo yes · P1 clear · **final** |
 
-Score holds: closures this pass filled an operability blind spot without opening new P1s. Dimensions that were already at ceiling do not get phantom points.
+No phantom points: ceilings already maxed stay maxed. Doc hygiene this pass restores Design judgment honesty rather than inventing new architecture.
 
 ---
 
@@ -58,7 +63,9 @@ None.
 |-----|--------|
 | P1-1 Shared advisor/security read-then-insert race | **Closed** — `AdvisorRepository` / `SecurityRepository` `ON CONFLICT DO NOTHING`; `resolveSecurity` re-reads live id |
 | Silent duplicate-payload skips (ops/Grafana) | **Closed** — schema + Outbox panel + Grafana row + harness |
+| Grafana `increase[24h]` under-count for first-seen series | **Closed** — live counter panel + ETL zero-warmup; Ops Postgres is durable 24h |
 | Golden-eval CI port allocation | **Closed** — 1 stager / 1 ETL |
+| Client without advisor | **Closed** — parse / DLQ / schema |
 
 ---
 
@@ -74,8 +81,7 @@ None.
 | No `*.json` allowlist on zip entries | Stray files → `feed_file` / DLQ noise |
 | Stager claims `LIMIT 1` @ ~2.5s vs ETL drain | Claim latency can dominate under backlog |
 
-**Dropped from open P2 this pass:** “duplicate skips invisible to operators” (was an implicit ops gap; now closed).  
-**Still optional polish:** live concurrent shared-entity golden eval (unit path exists).
+**Still optional polish:** live concurrent shared-entity golden eval (unit path exists; CI intentionally 1×1).
 
 ---
 
@@ -84,7 +90,8 @@ None.
 | Layer | What exists |
 |-------|-------------|
 | **SLIs** | Stage timers + `farther.pipeline.e2e` (success-only) + `farther.pipeline.terminal` + `farther.etl.outbox_wait` |
-| **Dup skips** | Metric `outcome=duplicate_payload`; Grafana rate / share / 24h; Ops `terminal_outcome` + recent list |
+| **Dup skips** | Metric `outcome=duplicate_payload`; Grafana rate / share / **live counter**; Ops **Checksum skips (24h)** from Postgres |
+| **Warmup** | Terminal outcome counters registered at 0 on ETL startup |
 | **MDC** | `event_id` (+ webhook / feed_file / client) |
 | **Mesh** | OTel → Prometheus → Grafana + OpenSLO seed |
 | **Dashboard** | http://localhost:3000/d/farther-pipeline-slo |
@@ -95,12 +102,13 @@ None.
 ## Top strengths
 
 - Load + `markProcessed` in one owner-guarded TX with durable `terminal_outcome`
-- Four-layer idempotency; checksum skips intentional and **visible**
+- Four-layer idempotency; checksum skips intentional and **visible** (Ops durable + Grafana live)
 - Idempotent shared advisor/security inserts under ETL fan-out
 - Integrity before accept, again before stage
-- Day-scoped account/holding versioning + PIT view
+- Day-scoped account/holding versioning + PIT `v_client_holding` (documented in postgres README)
 - Poison / transient / unknown taxonomy + staging DLQ retry
 - Micrometer → mesh → OpenSLO + golden-eval CI (1×1)
+- Landing-page conceptual flow; detailed compose diagram under [`data-flow.md`](data-flow.md)
 
 ## Accepted risks (verified, not open)
 
@@ -122,11 +130,14 @@ None.
 | Concurrent shared-entity golden eval | Two clients, same advisor/security, parallel ETL — locks the race in live CI |
 | Traces / log search | Operability beyond metrics |
 | Stronger DLQ resubmit lineage | Tie PROCESSED to resubmit `event_id` |
+| Dedicated blank-`advisor_id` golden | Unit/classifier covered; live eval would mirror product story |
 
 ### Verdict
 
-Re-audit confirms **100/100**. Shared-entity race stays closed; duplicate-payload skips are no longer an operator blind spot; golden-eval CI is runnable on Actions. Remaining items are honest P2 / accepted risks — not production blockers for this demo architecture.
+**Final score 100/100.** Runtime architecture unchanged from the prior maxed card; this pass re-verified every closure on clean `main`, corrected scoreboard/doc drift, and records no open P0/P1. Remaining items are honest P2 / accepted risks — not blockers for this demo architecture.
+
+**No further adversarial scorecard passes planned** unless the pipeline shape changes materially.
 
 ---
 
-*Earlier reviews live in git history. This file is the current scorecard.*
+*Earlier reviews live in git history. This file is the current (final) scorecard.*
