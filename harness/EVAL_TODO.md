@@ -33,6 +33,7 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `account_type_immutable_dlq` / `account_custodian_immutable_dlq` / `account_client_id_immutable_dlq`
 - [x] `missing_field_dlq` — missing `total_value` → `MISSING_FIELD`
 - [x] `type_mismatch_dlq` — non-numeric quantity → `TYPE_MISMATCH`
+- [x] `type_mismatch_dlq_repair_resubmit` — TYPE_MISMATCH → ops-console repair → resubmit → portfolio + `PROCESSED`
 - [x] `client_id_mismatch_dlq` — zip entry vs JSON `client_id` → `CLIENT_ID_MISMATCH`
 - [x] `account_balances_update` — new cash/total/`as_of_date`; current day matches; prior-day row remains
 - [x] `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
@@ -58,6 +59,7 @@ ETL writes poison / exhausted-unknown failures to **`ops.feed_dlq`** (table-only
 - [x] `malformed_json_no_partial_write` harness eval
 - [x] `ACCOUNT_IMMUTABLE` harness evals (opened_date / account_type / custodian / client_id)
 - [x] `MISSING_FIELD` / `TYPE_MISMATCH` / `CLIENT_ID_MISMATCH` harness evals
+- [x] `type_mismatch_dlq_repair_resubmit` — poison → ops-console repair → resubmit → portfolio + `PROCESSED`
 - [x] `partial_account_feed_dlq` — omit open account → `PARTIAL_ACCOUNT_FEED`
 - [x] Ops-console DLQ page — repair → select REPAIRED → resubmit (zip+webhook) → monitor PROCESSED / ERRORED(related)
 - [x] Ops-console **Requeue outbox** for `TRANSIENT_EXHAUSTED` (`POST /api/dlq/:dlqId/requeue`)

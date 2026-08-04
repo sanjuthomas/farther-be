@@ -68,8 +68,10 @@ async def check_ingest_api(
         name="ingest-api",
         url=url,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("status", "")).upper() == "UP",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("status", "")).upper() == "UP"
+        ),
     )
 
 
@@ -81,8 +83,10 @@ async def check_stager(
         name="stager",
         urls=urls,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("status", "")).upper() == "UP",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("status", "")).upper() == "UP"
+        ),
     )
 
 
@@ -92,8 +96,10 @@ async def check_etl(settings: Settings, client: httpx.AsyncClient | None = None)
         name="etl",
         urls=urls,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("status", "")).upper() == "UP",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("status", "")).upper() == "UP"
+        ),
     )
 
 
@@ -105,8 +111,10 @@ async def check_ops_console(
         name="ops-console",
         url=url,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("status", "")).lower() == "ok",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("status", "")).lower() == "ok"
+        ),
     )
 
 
@@ -118,8 +126,10 @@ async def check_portfolio_ui(
         name="portfolio-ui",
         url=url,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("status", "")).lower() == "ok",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("status", "")).lower() == "ok"
+        ),
     )
 
 
@@ -132,8 +142,10 @@ async def check_slo_dashboard(
         name="slo-dashboard",
         url=url,
         client=client,
-        ok_when=lambda response: response.status_code == 200
-        and str(_safe_json(response).get("database", "")).lower() == "ok",
+        ok_when=lambda response: (
+            response.status_code == 200
+            and str(_safe_json(response).get("database", "")).lower() == "ok"
+        ),
     )
 
 

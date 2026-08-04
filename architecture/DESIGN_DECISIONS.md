@@ -2,7 +2,7 @@
 
 How the farther-be portfolio feed pipeline is shaped: the choices we made, why, and how they show up in the code.
 
-Companion docs: [AGENTS.md](AGENTS.md) (agent/contributor guide), [assumptions.md](assumptions.md) (product assumptions), service READMEs under each module.
+Companion docs: [AGENTS.md](../AGENTS.md) (agent/contributor guide), [assumptions.md](../assumptions.md) (product assumptions), service READMEs under each module.
 
 ---
 
@@ -83,8 +83,8 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 - `ops.feed_dlq`: poison / exhausted-unknown with error code, detail, path; lifecycle `NEW` → `REPAIRED` → `RESUBMITTED` → `PROCESSED` | `ERRORED` (related new `dlq_id` when resubmit fails again).
 - **Ops console:** arrival, staging, outbox lag (unprocessed `feed_file`), and a **DLQ page** (`#/dlq`) for live poison cases (inspect / repair / select / resubmit via landing zip + webhook; monitor advances status).
 - Harness eval SSE logs for integration/DLQ runs.
-- **Java SLIs:** Micrometer timers — `farther.ingest.webhook` (outcome/reason), `farther.stager.stage` (outcome), `farther.etl.feed_file` (outcome/error_code), plus E2E `farther.pipeline.e2e` (webhook `recorded_at` → ETL processed, histogram with 30s SLO bucket). Logs include MDC `event_id` (and `client_id` / `feed_file_id` / `webhook_event_id` where known). Cardinality stays on outcomes, never raw IDs.
-- **Observability Mesh tenant** ([observabilitymesh.com](http://observabilitymesh.com/)): `observability/` compose — OTel Collector scrapes actuator, Prometheus + Sloth rules from OpenSLO catalog (`farther-pipeline-e2e-30s-30d` = 99% under 30s / 30d), Grafana dashboard. See [observability/README.md](observability/README.md).
+- **Java SLIs:** Micrometer timers — `farther.ingest.webhook` (outcome/reason), `farther.stager.stage` (outcome), `farther.etl.feed_file` (outcome/error_code), `farther.etl.outbox_wait`, E2E latency `farther.pipeline.e2e` (**success-only**: webhook `recorded_at` → ETL processed on load / duplicate skip; poison excluded so it cannot pollute p99), and availability `farther.pipeline.terminal` (all durable outcomes). Logs include MDC `event_id` (and `client_id` / `feed_file_id` / `webhook_event_id` where known). Cardinality stays on outcomes, never raw IDs.
+- **Observability Mesh tenant** ([observabilitymesh.com](http://observabilitymesh.com/)): `observability/` compose — OTel Collector scrapes actuator, Prometheus + Sloth rules from OpenSLO catalog (latency `farther-pipeline-e2e-30s-30d` + availability `farther-pipeline-terminal-success-30d`), Grafana dashboard. See [observability/README.md](../observability/README.md).
 
 **Retryable.**
 
@@ -104,7 +104,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 | Entity | Policy | Rationale |
 |--------|--------|-----------|
 | **Advisor** | Insert if missing; **never** version | Feed carries only `advisor_id`; no advisor attributes to historize |
-| **Client** | New version if name / email / `advisor_id` change | Profile history matters; churn without change should not inflate versions. **No event-time guard** on `last_updated` vs live `event_timestamp` — accepted under one ordered opening-balance feed per client per day ([assumptions.md](assumptions.md)); late older-day replay with a profile/`advisor_id` change is out of scope |
+| **Client** | New version if name / email / `advisor_id` change | Profile history matters; churn without change should not inflate versions. **No event-time guard** on `last_updated` vs live `event_timestamp` — accepted under one ordered opening-balance feed per client per day ([assumptions.md](../assumptions.md)); late older-day replay with a profile/`advisor_id` change is out of scope |
 | **Account** | Append day-scoped version (`as_of_date` + `version_number`); **no `"out"`** | Same-day corrections bump version; view = latest for that day |
 | **Security** | Identity `(cusip, ticker)`; reuse; **never** version via feed | Instrument master is not this feed’s job |
 | **Holding** | Append day-scoped version when present; absent ⇒ no row for that day | Full snapshot without close-current; `as_of_date` on holding |
@@ -169,7 +169,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 | **Stager** | Compose **×2** (1 CPU / 1 GiB each) | `FOR UPDATE SKIP LOCKED` claims one `ACCEPTED` webhook per worker |
 | **ETL** | Compose **×4** | Soft-claim unprocessed `feed_file` rows (`SKIP LOCKED`, batch default **50**, lease **60s**) |
 
-**Why.** Staging is zip/disk bound; ETL is per-client-file bound. Replicas + SKIP LOCKED scale throughput without one giant process. **No per-`client_id` advisory lock** — accepted under one JSON file ↔ one client and no concurrent in-flight outbox rows for the same `client_id` ([assumptions.md](assumptions.md)).
+**Why.** Staging is zip/disk bound; ETL is per-client-file bound. Replicas + SKIP LOCKED scale throughput without one giant process. **No per-`client_id` advisory lock** — accepted under one JSON file ↔ one client and no concurrent in-flight outbox rows for the same `client_id` ([assumptions.md](../assumptions.md)).
 
 ---
 
@@ -183,6 +183,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 - Async pipeline, idempotent upserts, failure isolation—designed for a growing client base (`assumptions.md`).
 - Documented out-of-scope extensions: materialized read refresh beyond `v_client_holding` (`AGENTS.md`). Payload SHA-256 skip (`ops.feed_payload_applied`) and DLQ ops-console repair/resubmit/requeue are **in**.
 - Outbox batch size / lease and replica counts are configuration, not code forks.
+- Conceptual next-step fan-out designs (not running in compose): [Kafka + CDC on-prem](fan-out-kafka-on-prem.md), [AWS native S3/Lambda](fan-out-aws-native.md).
 
 **“Closed for change”** here means: core contracts stay stable—checksum-before-accept, one-file-one-TX, DLQ-before-mark-processed, selective versioning—while you can add replicas, evals, and UI surfaces without rewriting the spine.
 

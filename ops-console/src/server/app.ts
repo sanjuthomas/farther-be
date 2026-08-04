@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { AppConfig } from "./config.js";
 import { createAuthMiddleware } from "./auth.js";
+import type { AuthUser } from "./auth.js";
 import type { Db } from "./db.js";
 import { fetchArrivalSnapshot } from "./metrics/arrival.js";
 import {
@@ -54,6 +55,16 @@ class PayloadValidationError extends Error {
     super(message);
     this.name = "PayloadValidationError";
   }
+}
+
+/** Actor label stored on ops.feed_dlq.mutated_by for repair / resubmit / requeue. */
+export function actorFromUser(user: AuthUser): string {
+  const name = user.preferredUsername?.trim();
+  if (name) {
+    return name;
+  }
+  const sub = user.sub?.trim();
+  return sub || "unknown";
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -135,6 +146,7 @@ export function createApp(deps: AppDeps): Hono {
         ingestApiBaseUrl: deps.config.ingestApiBaseUrl,
         accessToken,
         dlqIds,
+        mutatedBy: actorFromUser(c.get("user")),
       });
       return c.json(result);
     } catch (err) {
@@ -176,7 +188,11 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: "invalid_dlq_id" }, 400);
     }
     try {
-      const result = await requeueOutboxFromTransientDlq(deps.db, dlqId);
+      const result = await requeueOutboxFromTransientDlq(
+        deps.db,
+        dlqId,
+        actorFromUser(c.get("user")),
+      );
       const versions = await fetchDlqVersionHistory(deps.db, dlqId);
       return c.json({
         feedFileId: result.feedFileId,
@@ -203,7 +219,7 @@ export function createApp(deps: AppDeps): Hono {
       return c.json({ error: "invalid_dlq_id" }, 400);
     }
     try {
-      const result = await retryStagingFromFailedDlq(deps.db, dlqId);
+      const result = await retryStagingFromFailedDlq(deps.db, dlqId, actorFromUser(c.get("user")));
       const versions = await fetchDlqVersionHistory(deps.db, dlqId);
       return c.json({
         webhookEventId: result.webhookEventId,
@@ -245,7 +261,12 @@ export function createApp(deps: AppDeps): Hono {
       throw err;
     }
     try {
-      const entry = await saveRepairedDlqPayload(deps.db, dlqId, payload);
+      const entry = await saveRepairedDlqPayload(
+        deps.db,
+        dlqId,
+        payload,
+        actorFromUser(c.get("user")),
+      );
       const versions = await fetchDlqVersionHistory(deps.db, dlqId);
       return c.json({ entry, versions });
     } catch (err) {

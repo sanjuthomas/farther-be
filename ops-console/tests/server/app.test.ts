@@ -144,6 +144,7 @@ describe("createApp", () => {
       attempt_count: 1,
       resubmit_event_id: null,
       related_dlq_id: null,
+      mutated_by: null,
       in: new Date("2026-08-03T12:00:00.000Z"),
       out: new Date("9999-12-31T23:59:59.000Z"),
     };
@@ -153,6 +154,7 @@ describe("createApp", () => {
       version_number: 2,
       status: "REPAIRED",
       payload: '{\n  "client_id": "CLT-1"\n}\n',
+      mutated_by: "dev",
     };
     const client = {
       query: vi.fn(async (sql: string) => {
@@ -175,6 +177,7 @@ describe("createApp", () => {
               version_number: 2,
               status: "REPAIRED",
               related_dlq_id: null,
+              mutated_by: "dev",
               in: next.in,
               out: next.out,
               error_code: "MALFORMED_JSON",
@@ -184,6 +187,7 @@ describe("createApp", () => {
               version_number: 1,
               status: "NEW",
               related_dlq_id: null,
+              mutated_by: null,
               in: live.in,
               out: new Date("2026-08-03T13:00:00.000Z"),
               error_code: "MALFORMED_JSON",

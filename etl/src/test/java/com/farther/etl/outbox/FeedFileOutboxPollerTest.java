@@ -102,7 +102,8 @@ class FeedFileOutboxPollerTest {
                 "CLT-1.json",
                 "CLT-1",
                 "/farther-feed/staging/feed.zip/CLT-1.json",
-                java.time.Instant.parse("2026-08-01T17:40:00Z"));
+                java.time.Instant.parse("2026-08-01T17:40:00Z"),
+                java.time.Instant.parse("2026-08-01T17:40:05Z"));
     }
 
     @Test

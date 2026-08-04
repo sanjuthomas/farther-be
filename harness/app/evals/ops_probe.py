@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 import psycopg
 
@@ -242,13 +242,30 @@ async def wait_for_webhook_failed(
     raise AssertionError(detail)
 
 
+DLQ_CURRENT_OUT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
 @dataclass(frozen=True)
 class FeedDlqRow:
     id: int
+    dlq_id: int
     client_id: str | None
     error_code: str
     detail: str
     absolute_path: str | None
+    status: str | None = None
+
+
+def _map_feed_dlq_row(row: tuple) -> FeedDlqRow:
+    return FeedDlqRow(
+        id=int(row[0]),
+        dlq_id=int(row[1]),
+        client_id=None if row[2] is None else str(row[2]),
+        error_code=str(row[3]),
+        detail=str(row[4]),
+        absolute_path=None if row[5] is None else str(row[5]),
+        status=None if len(row) < 7 or row[6] is None else str(row[6]),
+    )
 
 
 async def fetch_latest_feed_dlq(
@@ -262,25 +279,20 @@ async def fetch_latest_feed_dlq(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, client_id, error_code, detail, absolute_path
+                    SELECT id, dlq_id, client_id, error_code, detail, absolute_path, status::text
                       FROM ops.feed_dlq
                      WHERE client_id = %s
                        AND (%s::text IS NULL OR error_code = %s)
-                     ORDER BY id DESC
+                       AND "out" = %s
+                     ORDER BY version_number DESC
                      LIMIT 1
                     """,
-                    (client_id, error_code, error_code),
+                    (client_id, error_code, error_code, DLQ_CURRENT_OUT),
                 )
                 row = cur.fetchone()
                 if row is None:
                     return None
-                return FeedDlqRow(
-                    id=int(row[0]),
-                    client_id=None if row[1] is None else str(row[1]),
-                    error_code=str(row[2]),
-                    detail=str(row[3]),
-                    absolute_path=None if row[4] is None else str(row[4]),
-                )
+                return _map_feed_dlq_row(row)
 
     return await asyncio.to_thread(_query)
 
@@ -305,7 +317,7 @@ async def wait_for_feed_dlq(
             if log is not None:
                 await log(
                     f"Feed DLQ ready: client_id={client_id} error_code={last.error_code} "
-                    f"id={last.id} detail={last.detail!r}"
+                    f"dlq_id={last.dlq_id} id={last.id} detail={last.detail!r}"
                 )
             return last
         if log is not None and (attempt == 1 or attempt % 5 == 0):
@@ -327,32 +339,27 @@ async def fetch_latest_feed_dlq_for_event(
     event_id: str,
     error_code: str | None = None,
 ) -> FeedDlqRow | None:
-    """Latest DLQ row for a webhook event_id (used when client_id is null, e.g. STAGING_FAILED)."""
+    """Latest live DLQ row for a webhook event_id (used when client_id is null, e.g. STAGING_FAILED)."""
 
     def _query() -> FeedDlqRow | None:
         with psycopg.connect(database_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, client_id, error_code, detail, absolute_path
+                    SELECT id, dlq_id, client_id, error_code, detail, absolute_path, status::text
                       FROM ops.feed_dlq
                      WHERE event_id = %s
                        AND (%s::text IS NULL OR error_code = %s)
-                     ORDER BY id DESC
+                       AND "out" = %s
+                     ORDER BY version_number DESC
                      LIMIT 1
                     """,
-                    (event_id, error_code, error_code),
+                    (event_id, error_code, error_code, DLQ_CURRENT_OUT),
                 )
                 row = cur.fetchone()
                 if row is None:
                     return None
-                return FeedDlqRow(
-                    id=int(row[0]),
-                    client_id=None if row[1] is None else str(row[1]),
-                    error_code=str(row[2]),
-                    detail=str(row[3]),
-                    absolute_path=None if row[4] is None else str(row[4]),
-                )
+                return _map_feed_dlq_row(row)
 
     return await asyncio.to_thread(_query)
 
@@ -379,7 +386,7 @@ async def wait_for_feed_dlq_for_event(
             if log is not None:
                 await log(
                     f"Feed DLQ ready: event_id={event_id} error_code={last.error_code} "
-                    f"id={last.id} detail={last.detail!r}"
+                    f"dlq_id={last.dlq_id} id={last.id} detail={last.detail!r}"
                 )
             return last
         if log is not None and (attempt == 1 or attempt % 5 == 0):
@@ -392,6 +399,66 @@ async def wait_for_feed_dlq_for_event(
     raise AssertionError(
         f"Timed out after {timeout_s:.0f}s waiting for feed DLQ "
         f"event_id={event_id} error_code={error_code}"
+    )
+
+
+async def fetch_live_feed_dlq(
+    database_url: str,
+    *,
+    dlq_id: int,
+) -> FeedDlqRow | None:
+    def _query() -> FeedDlqRow | None:
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, dlq_id, client_id, error_code, detail, absolute_path, status::text
+                      FROM ops.feed_dlq
+                     WHERE dlq_id = %s
+                       AND "out" = %s
+                     ORDER BY version_number DESC
+                     LIMIT 1
+                    """,
+                    (dlq_id, DLQ_CURRENT_OUT),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                return _map_feed_dlq_row(row)
+
+    return await asyncio.to_thread(_query)
+
+
+async def wait_for_live_dlq_status(
+    database_url: str,
+    *,
+    dlq_id: int,
+    status: str,
+    timeout_s: float = 180.0,
+    poll_s: float = 1.0,
+    log: LogFn | None = None,
+) -> FeedDlqRow:
+    """Poll until the live feed_dlq version has the expected status."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempt = 0
+    last: FeedDlqRow | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        attempt += 1
+        last = await fetch_live_feed_dlq(database_url, dlq_id=dlq_id)
+        if last is not None and last.status == status:
+            if log is not None:
+                await log(f"Live DLQ status ready: dlq_id={dlq_id} status={status}")
+            return last
+        if log is not None and (attempt == 1 or attempt % 5 == 0):
+            await log(
+                f"Waiting for live DLQ status (attempt {attempt}): "
+                f"dlq_id={dlq_id} want={status} got={None if last is None else last.status}"
+            )
+        await asyncio.sleep(poll_s)
+
+    raise AssertionError(
+        f"Timed out after {timeout_s:.0f}s waiting for feed DLQ dlq_id={dlq_id} "
+        f"status={status} (last={None if last is None else last.status})"
     )
 
 

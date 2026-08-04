@@ -30,6 +30,7 @@ function sampleLiveRow(overrides: Record<string, unknown> = {}) {
     attempt_count: 1,
     resubmit_event_id: null,
     related_dlq_id: null,
+    mutated_by: null,
     in: new Date("2026-08-03T12:00:00.000Z"),
     out: CURRENT,
     ...overrides,
@@ -104,6 +105,7 @@ describe("dlq metrics", () => {
       version_number: 2,
       status: "REPAIRED",
       payload: '{\n  "client_id": "CLT-1",\n  "fixed": true\n}\n',
+      mutated_by: "ops-admin",
       in: new Date("2026-08-03T13:00:00.000Z"),
     });
     const client = {
@@ -141,10 +143,12 @@ describe("dlq metrics", () => {
       db as never,
       7,
       '{\n  "client_id": "CLT-1",\n  "fixed": true\n}\n',
+      "ops-admin",
     );
     expect(entry.versionNumber).toBe(2);
     expect(entry.status).toBe("REPAIRED");
     expect(entry.payload).toContain("fixed");
+    expect(entry.mutatedBy).toBe("ops-admin");
     expect(client.release).toHaveBeenCalled();
   });
 
@@ -158,7 +162,7 @@ describe("dlq metrics", () => {
       release: vi.fn(),
     };
     const db = { connect: vi.fn(async () => client), query: vi.fn() };
-    await expect(saveRepairedDlqPayload(db as never, 7, "{}")).rejects.toBeInstanceOf(
+    await expect(saveRepairedDlqPayload(db as never, 7, "{}", "ops-admin")).rejects.toBeInstanceOf(
       DlqNotFoundError,
     );
   });
@@ -177,7 +181,7 @@ describe("dlq metrics", () => {
       release: vi.fn(),
     };
     const db = { connect: vi.fn(async () => client), query: vi.fn() };
-    await expect(saveRepairedDlqPayload(db as never, 7, "{}")).rejects.toBeInstanceOf(
+    await expect(saveRepairedDlqPayload(db as never, 7, "{}", "ops-admin")).rejects.toBeInstanceOf(
       DlqConflictError,
     );
   });

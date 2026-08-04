@@ -280,6 +280,7 @@ def test_golden_cases_include_expected_ids() -> None:
         "account_client_id_immutable_dlq",
         "missing_field_dlq",
         "type_mismatch_dlq",
+        "type_mismatch_dlq_repair_resubmit",
         "client_id_mismatch_dlq",
         "account_balances_update",
         "security_cusip_identity",
@@ -303,6 +304,7 @@ def test_golden_cases_include_expected_ids() -> None:
         "account_client_id_immutable_dlq",
         "missing_field_dlq",
         "type_mismatch_dlq",
+        "type_mismatch_dlq_repair_resubmit",
         "client_id_mismatch_dlq",
     }
     assert all(
@@ -329,6 +331,7 @@ def test_cases_for_section_filters_dlq() -> None:
         "account_client_id_immutable_dlq",
         "missing_field_dlq",
         "type_mismatch_dlq",
+        "type_mismatch_dlq_repair_resubmit",
         "client_id_mismatch_dlq",
     }
     assert all(case.section == "dlq" for case in dlq)
@@ -364,6 +367,7 @@ async def test_poison_pill_zip_passes(tmp_path: Path, monkeypatch) -> None:
 
     async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=42,
             client_id=None,
             error_code="STAGING_FAILED",
@@ -416,6 +420,7 @@ async def test_staging_checksum_failed_dlq_passes(tmp_path: Path, monkeypatch) -
 
     async def immediate_staging_dlq(*_args, **_kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=43,
             client_id=None,
             error_code="STAGING_FAILED",
@@ -843,6 +848,7 @@ async def test_client_advisor_and_malformed_json_cases_pass(tmp_path: Path, monk
 
     async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=9,
             client_id=kwargs["client_id"],
             error_code=kwargs["error_code"],
@@ -1176,6 +1182,7 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
 
     async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=1,
             client_id=kwargs["client_id"],
             error_code=kwargs["error_code"],
@@ -1298,6 +1305,7 @@ async def test_account_immutable_and_field_dlq_cases_pass(tmp_path: Path, monkey
 
     async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=42,
             client_id=kwargs["client_id"],
             error_code=kwargs["error_code"],
@@ -1337,6 +1345,113 @@ async def test_account_immutable_and_field_dlq_cases_pass(tmp_path: Path, monkey
     assert any("Missing field DLQ ok:" in m for m in logs)
     assert any("Type mismatch DLQ ok:" in m for m in logs)
     assert any("Client-id mismatch DLQ ok:" in m for m in logs)
+
+
+@respx.mock
+async def test_type_mismatch_dlq_repair_resubmit_passes(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta
+
+    from app.evals.ops_probe import FeedDlqRow, StagerSnapshot
+    from app.evals.portfolio_probe import CurrentAccount
+
+    respx.get("http://ingest-api:8080/actuator/health").mock(
+        return_value=httpx.Response(200, json={"status": "UP"})
+    )
+    respx.post("http://ingest-api:8080/webhooks/v1/feeds/client-portfolio").mock(
+        return_value=httpx.Response(
+            202, json={"event_id": "evt-type-repair", "status": "accepted", "message": None}
+        )
+    )
+    respx.put("http://ops-console:8085/api/dlq/7").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "entry": {"dlqId": 7, "status": "REPAIRED", "versionNumber": 2},
+                "versions": [],
+            },
+        )
+    )
+    respx.post("http://ops-console:8085/api/dlq/resubmit").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "eventId": "evt-resubmit",
+                "zipFileName": "resubmit.zip",
+                "absolutePath": "/farther-feed/landing/resubmit.zip",
+                "entries": [{"dlqId": 7, "status": "RESUBMITTED"}],
+            },
+        )
+    )
+    recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
+
+    async def immediate_stager(*_args, **_kwargs) -> StagerSnapshot:
+        return StagerSnapshot(
+            1,
+            True,
+            recorded_at=recorded,
+            claimed_at=recorded + timedelta(seconds=1.0),
+            processed_at=recorded + timedelta(seconds=1.1),
+        )
+
+    async def immediate_holdings(*_args, **kwargs):
+        return set(kwargs.get("expected_current_cusips") or set())
+
+    async def immediate_account(*_args, **kwargs) -> CurrentAccount:
+        return CurrentAccount(
+            account_id=kwargs["account_id"],
+            status=kwargs.get("status") or "ACTIVE",
+            version_number=1,
+            as_of_date=str(kwargs.get("as_of_date") or "2026-08-02"),
+        )
+
+    async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=42,
+            dlq_id=7,
+            client_id=kwargs["client_id"],
+            error_code=kwargs["error_code"],
+            detail=kwargs["error_code"],
+            absolute_path="/x",
+            status="NEW",
+        )
+
+    async def immediate_live_status(*_args, **kwargs) -> FeedDlqRow:
+        return FeedDlqRow(
+            id=43,
+            dlq_id=kwargs["dlq_id"],
+            client_id="CLT-x",
+            error_code="TYPE_MISMATCH",
+            detail="ok",
+            absolute_path="/x",
+            status=kwargs["status"],
+        )
+
+    async def no_account(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr("app.evals.cases.wait_for_stager", immediate_stager)
+    monkeypatch.setattr("app.evals.cases.wait_for_account_holdings", immediate_holdings)
+    monkeypatch.setattr("app.evals.cases.wait_for_current_account", immediate_account)
+    monkeypatch.setattr("app.evals.cases.wait_for_feed_dlq", immediate_dlq)
+    monkeypatch.setattr("app.evals.cases.wait_for_live_dlq_status", immediate_live_status)
+    monkeypatch.setattr("app.evals.cases.fetch_current_account", no_account)
+
+    runner = EvalRunner(
+        access_token="token",
+        ingest_api_base_url="http://ingest-api:8080",
+        output_dir=tmp_path,
+        portfolio_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_database_url="postgresql://farther:farther@postgres:5432/farther",
+        ops_console_base_url="http://ops-console:8085",
+        cases=[
+            case for case in GOLDEN_CASES if case.case_id == "type_mismatch_dlq_repair_resubmit"
+        ],
+    )
+    events = await _collect(runner)
+    done = next(event for event in events if event["type"] == "done")
+    assert done["payload"]["summary"]["passed"] == 1
+    logs = [e["payload"]["message"] for e in events if e["type"] == "log"]
+    assert any("Type-mismatch repair/resubmit ok:" in m for m in logs)
 
 
 @respx.mock
@@ -1386,6 +1501,7 @@ async def test_partial_account_feed_dlq_case_passes(tmp_path: Path, monkeypatch)
 
     async def immediate_dlq(*_args, **kwargs) -> FeedDlqRow:
         return FeedDlqRow(
+            dlq_id=7,
             id=77,
             client_id=kwargs["client_id"],
             error_code=kwargs["error_code"],

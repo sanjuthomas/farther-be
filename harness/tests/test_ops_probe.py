@@ -30,10 +30,12 @@ async def test_fetch_latest_feed_dlq_for_event_maps_row(
     cursor = MagicMock()
     cursor.fetchone.return_value = (
         42,
+        7,
         None,
         "STAGING_FAILED",
         "Checksum mismatch",
         "/farther-feed/landing/a.zip",
+        "NEW",
     )
     cursor.__enter__.return_value = cursor
     cursor.__exit__.return_value = None
@@ -52,13 +54,18 @@ async def test_fetch_latest_feed_dlq_for_event_maps_row(
     )
     assert row == FeedDlqRow(
         id=42,
+        dlq_id=7,
         client_id=None,
         error_code="STAGING_FAILED",
         detail="Checksum mismatch",
         absolute_path="/farther-feed/landing/a.zip",
+        status="NEW",
     )
     cursor.execute.assert_called_once()
-    assert cursor.execute.call_args.args[1] == ("evt-1", "STAGING_FAILED", "STAGING_FAILED")
+    args = cursor.execute.call_args.args[1]
+    assert args[0] == "evt-1"
+    assert args[1] == "STAGING_FAILED"
+    assert args[2] == "STAGING_FAILED"
 
 
 @pytest.mark.asyncio
@@ -95,10 +102,12 @@ async def test_wait_for_feed_dlq_for_event_succeeds(
             return None
         return FeedDlqRow(
             id=7,
+            dlq_id=7,
             client_id=None,
             error_code="STAGING_FAILED",
             detail="escape",
             absolute_path="/x.zip",
+            status="NEW",
         )
 
     async def capture(message: str) -> None:

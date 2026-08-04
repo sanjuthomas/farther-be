@@ -9,7 +9,7 @@ Client portfolio feed ingest path for a wealth-management platform.
 - Postgres: single DB `farther` with schemas `portfolio` (user book) and `ops` (webhook / outbox / DLQ).
 - `ops.feed_file` is the ETL outbox; `etl` claims unprocessed rows, loads versioned rows into `portfolio.*`, then sets `processed_at` in the same DB transaction. Identical client JSON is skipped via `ops.feed_payload_applied` (SHA-256) — mark processed, no DLQ.
 
-Architecture and design rationale: **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
+Architecture and design rationale: **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**. Conceptual fan-out variants and demo screenplay: **[architecture/](architecture/)**.
 
 ## Services
 
@@ -110,6 +110,7 @@ The harness hosts live integration evals. Each case has one or more **labels** (
 - `account_opened_date_immutable_dlq` / `account_type_immutable_dlq` / `account_custodian_immutable_dlq` / `account_client_id_immutable_dlq` — immutable field change → `ACCOUNT_IMMUTABLE`; seeded rows unchanged
 - `missing_field_dlq` — missing `total_value` → `MISSING_FIELD`
 - `type_mismatch_dlq` — non-numeric quantity → `TYPE_MISMATCH`
+- `type_mismatch_dlq_repair_resubmit` — `TYPE_MISMATCH` → ops-console repair (correct types) → resubmit → portfolio load + DLQ `PROCESSED`
 - `client_id_mismatch_dlq` — zip entry vs JSON `client_id` → `CLIENT_ID_MISMATCH`
 - `account_balances_update` — new cash/total/`as_of_date` on same account; current day matches; prior-day row remains in history
 - `security_cusip_identity` — same CUSIP + new ticker → new `security_id`; old holding closes
@@ -152,7 +153,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 ```
 farther-be/
   AGENTS.md
-  DESIGN_DECISIONS.md       # why/how: dual-write ban, DLQ, versioning, fan-out, CQRS, …
+  architecture/             # DESIGN_DECISIONS, DEMO_SCREENPLAY, Kafka/AWS fan-out, adversarial review
   README.md                 # overview + dataflow; links to service READMEs
   docker-compose.yml
   build-tools/              # shared Checkstyle config for Java modules

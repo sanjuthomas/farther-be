@@ -22,22 +22,28 @@ Included automatically from the root `docker-compose.yml` (`name: farther-be`).
 | OpenSLO | Meaning |
 |---------|---------|
 | SLI `farther-pipeline-e2e-30s` | `farther_pipeline_e2e_seconds` histogram: good = `le="30"`, total = count |
+| SLO `farther-pipeline-e2e-30s-30d` | Service `farther-feed-pipeline`, target **0.99**, window **30d** rolling |
+| SLI `farther-pipeline-terminal-success` | `farther_pipeline_terminal_total`: good = `loaded\|duplicate_payload`, total = all outcomes |
+| SLO `farther-pipeline-terminal-success-30d` | Availability companion to latency; target **0.99**, **30d** rolling |
 
-**Stage metrics** (Grafana “Stage latencies” mirrors harness `Load duration: … webhook=… stager=[claim=… process=…] portfolio=…`):
+**Stage metrics** (Grafana “Stage latencies” mirrors harness `Load duration: … webhook=… stager=[claim=… process=…] portfolio=…`, plus outbox wait):
 
 | Stage | Metric |
 |-------|--------|
 | webhook | `farther_ingest_webhook_seconds` |
 | stager claim | `farther_stager_claim_seconds` (recorded_at → claim) |
 | stager process | `farther_stager_process_seconds` (checksum/unzip/outbox) |
+| outbox wait | `farther_etl_outbox_wait_seconds` (`feed_file.recorded_at` → ETL process start) |
 | portfolio | `farther_etl_feed_file_seconds` (per client file) |
-| e2e | `farther_pipeline_e2e_seconds` |
+| e2e | `farther_pipeline_e2e_seconds` (success-only) |
 
 `generate=` is harness-only and is not exported as a Java metric.
-| SLO `farther-pipeline-e2e-30s-30d` | Service `farther-feed-pipeline`, target **0.99**, window **30d** rolling |
 
-**SLI measurement:** each successful ETL completion (load or duplicate-payload skip) records duration from `ops.webhook_event.recorded_at` to now. That is the per-client “occasion” proxy for a ≤1k-client feed.
+**SLI measurement:** each successful ETL completion (load or duplicate-payload skip) records E2E duration from `ops.webhook_event.recorded_at` to now. That is the per-client “occasion” proxy for a ≤1k-client feed.
 
+**Intentional:** poison / `TRANSIENT_EXHAUSTED` do **not** enter `farther_pipeline_e2e_seconds` — failed work must not pollute latency p99 or the ≤30s ratio. Those outcomes increment `farther_pipeline_terminal_total` for the availability SLI instead.
+
+Stage means do not sum exactly to E2E (webhook clock vs `recorded_at`, batching, multi-replica); treat the strip as a diagnostic breakdown.
 Seeds live in [`postgres/seed-slos.sql`](postgres/seed-slos.sql) (applied on first `slo-catalog` volume create). Reset with:
 
 ```bash

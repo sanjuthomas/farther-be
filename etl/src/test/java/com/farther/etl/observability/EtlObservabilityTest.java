@@ -49,4 +49,30 @@ class EtlObservabilityTest {
                                 .totalTime(java.util.concurrent.TimeUnit.SECONDS))
                 .isEqualTo(12.0);
     }
+
+    @Test
+    void recordOutboxWaitTimer() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        EtlMetrics.recordOutboxWait(registry, java.time.Duration.ofMillis(250));
+        assertThat(registry.find(EtlMetrics.OUTBOX_WAIT).timer().count()).isEqualTo(1);
+    }
+
+    @Test
+    void recordPipelineTerminalCounter() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        EtlMetrics.recordPipelineTerminal(registry, "poison");
+        EtlMetrics.recordPipelineTerminal(registry, "loaded");
+        assertThat(
+                        registry.find(EtlMetrics.PIPELINE_TERMINAL)
+                                .tag("outcome", "poison")
+                                .counter()
+                                .count())
+                .isEqualTo(1.0);
+        assertThat(
+                        registry.find(EtlMetrics.PIPELINE_TERMINAL)
+                                .tag("outcome", "loaded")
+                                .counter()
+                                .count())
+                .isEqualTo(1.0);
+    }
 }

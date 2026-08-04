@@ -560,6 +560,7 @@ CREATE TABLE ops.feed_dlq (
     attempt_count      INT         NOT NULL DEFAULT 1,
     resubmit_event_id  TEXT,
     related_dlq_id     BIGINT,
+    mutated_by         TEXT,
     "in"               TIMESTAMPTZ NOT NULL,
     "out"              TIMESTAMPTZ NOT NULL,
     CONSTRAINT feed_dlq_version_positive CHECK (version_number >= 1),
@@ -599,5 +600,7 @@ COMMENT ON COLUMN ops.feed_dlq.resubmit_event_id IS
   'Webhook event_id used when this case was resubmitted from ops-console.';
 COMMENT ON COLUMN ops.feed_dlq.related_dlq_id IS
   'When status=ERRORED after resubmit, the new poison dlq_id that resulted.';
+COMMENT ON COLUMN ops.feed_dlq.mutated_by IS
+  'Ops actor (Keycloak preferred_username) for console mutations; NULL for system/ETL inserts.';
 COMMENT ON COLUMN ops.feed_dlq."in" IS 'Version validity start (inclusive).';
 COMMENT ON COLUMN ops.feed_dlq."out" IS 'Version validity end; live = 9999-12-31 23:59:59+00.';

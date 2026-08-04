@@ -22,6 +22,7 @@ from app.evals.ops_probe import (
     wait_for_feed_dlq,
     wait_for_feed_dlq_for_event,
     wait_for_feed_file_processed,
+    wait_for_live_dlq_status,
     wait_for_stager,
     wait_for_webhook_failed,
 )
@@ -70,6 +71,7 @@ class EvalCaseContext:
     log: LogFn
     portfolio_database_url: str | None = None
     ops_database_url: str | None = None
+    ops_console_base_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2497,6 +2499,132 @@ async def _type_mismatch_dlq(ctx: EvalCaseContext) -> None:
     )
 
 
+async def _type_mismatch_dlq_repair_resubmit(ctx: EvalCaseContext) -> None:
+    """TYPE_MISMATCH → ops-console repair → resubmit → portfolio load."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+    if not ctx.ops_console_base_url:
+        raise EvalSkipped("OPS_CONSOLE_BASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    ops_console = ctx.ops_console_base_url.rstrip("/")
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "type_mismatch_dlq_repair_resubmit" / run_id
+    t0 = datetime.now(UTC)
+    portfolio_url = ctx.portfolio_database_url
+
+    good_payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0],
+        now=t0,
+    )
+    client_id = good_payload["client_id"]
+    account_id = good_payload["accounts"][0]["account_id"]
+    equity_cusip = next(
+        h["cusip"] for h in good_payload["accounts"][0]["holdings"] if h["cusip"] != CASH_CUSIP
+    )
+
+    bad_payload = copy.deepcopy(good_payload)
+    for holding in bad_payload["accounts"][0]["holdings"]:
+        if holding["cusip"] != CASH_CUSIP:
+            holding["quantity"] = "not-a-number"
+            break
+
+    await ctx.log(f"Type-mismatch repair/resubmit: staging poison client_id={client_id}")
+    await _stage_payloads(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir / "poison",
+        run_id=run_id,
+        label="bad_quantity_type",
+        payloads=[bad_payload],
+        now=t0,
+    )
+    dlq = await wait_for_feed_dlq(
+        ops_database_url,
+        client_id=client_id,
+        error_code="TYPE_MISMATCH",
+        log=ctx.log,
+    )
+    before = await fetch_current_account(portfolio_url, account_id=account_id)
+    if before is not None:
+        raise AssertionError(f"Expected no portfolio before repair, got {before}")
+
+    repaired_body = json.dumps(good_payload, indent=2) + "\n"
+    headers = {"Authorization": f"Bearer {ctx.access_token}", "Content-Type": "application/json"}
+    await ctx.log(f"Repairing DLQ dlq_id={dlq.dlq_id} via ops-console")
+    repair_res = await ctx.http_client.put(
+        f"{ops_console}/api/dlq/{dlq.dlq_id}",
+        headers=headers,
+        json={"payload": repaired_body},
+        timeout=60.0,
+    )
+    if repair_res.status_code != 200:
+        raise AssertionError(
+            f"ops-console repair failed: status={repair_res.status_code} body={repair_res.text}"
+        )
+    repaired = repair_res.json()
+    if repaired.get("entry", {}).get("status") != "REPAIRED":
+        raise AssertionError(f"Expected REPAIRED after save, got {repaired.get('entry')}")
+
+    await ctx.log(f"Resubmitting DLQ dlq_id={dlq.dlq_id} via ops-console")
+    resubmit_res = await ctx.http_client.post(
+        f"{ops_console}/api/dlq/resubmit",
+        headers=headers,
+        json={"dlqIds": [dlq.dlq_id]},
+        timeout=60.0,
+    )
+    if resubmit_res.status_code != 200:
+        raise AssertionError(
+            f"ops-console resubmit failed: status={resubmit_res.status_code} "
+            f"body={resubmit_res.text}"
+        )
+    resubmit_body = resubmit_res.json()
+    resubmit_event_id = resubmit_body.get("eventId")
+    if not resubmit_event_id:
+        raise AssertionError(f"Resubmit response missing eventId: {resubmit_body}")
+
+    await wait_for_stager(
+        ops_database_url,
+        event_id=resubmit_event_id,
+        client_id=client_id,
+        expected_files=1,
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await wait_for_current_account(
+        portfolio_url,
+        account_id=account_id,
+        status="ACTIVE",
+        min_version=1,
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await wait_for_account_holdings(
+        portfolio_url,
+        account_id=account_id,
+        expected_current_cusips={equity_cusip, CASH_CUSIP},
+        min_versions={equity_cusip: 1},
+        timeout_s=180.0,
+        poll_s=0.5,
+        log=ctx.log,
+    )
+    await wait_for_live_dlq_status(
+        ops_database_url,
+        dlq_id=dlq.dlq_id,
+        status="PROCESSED",
+        timeout_s=180.0,
+        poll_s=1.0,
+        log=ctx.log,
+    )
+    await ctx.log(
+        f"Type-mismatch repair/resubmit ok: dlq_id={dlq.dlq_id} "
+        f"resubmit_event_id={resubmit_event_id} account={account_id}"
+    )
+
+
 async def _client_id_mismatch_dlq(ctx: EvalCaseContext) -> None:
     """Zip entry client_id ≠ JSON client_id → CLIENT_ID_MISMATCH DLQ; no portfolio write."""
     if not ctx.portfolio_database_url:
@@ -3685,6 +3813,23 @@ GOLDEN_CASES: list[EvalCase] = [
             "dlq",
             "validation",
             "holdings",
+        ),
+    ),
+    EvalCase(
+        case_id="type_mismatch_dlq_repair_resubmit",
+        name="Type mismatch DLQ repair and resubmit loads portfolio",
+        description=(
+            "Non-numeric quantity → TYPE_MISMATCH DLQ; ops-console repair with correct types; "
+            "resubmit; wait until portfolio tables are loaded and DLQ is PROCESSED."
+        ),
+        run=_type_mismatch_dlq_repair_resubmit,
+        section="dlq",
+        labels=(
+            "dlq",
+            "validation",
+            "holdings",
+            "resubmit",
+            "ops-console",
         ),
     ),
     EvalCase(

@@ -12,7 +12,8 @@ public record FeedFileOutboxRow(
         String fileName,
         String clientId,
         String absolutePath,
-        Instant webhookRecordedAt) {
+        Instant webhookRecordedAt,
+        Instant feedFileRecordedAt) {
 
     public FeedFileMessage toMessage() {
         FeedFileMessage message = new FeedFileMessage();

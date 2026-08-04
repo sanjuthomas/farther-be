@@ -335,13 +335,14 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
                   <th>Error</th>
                   <th>File</th>
                   <SortableTh label="Since" column="since" sort={sort} onSort={onSort} />
+                  <th>Actor</th>
                   <th />
                 </tr>
               </thead>
               <tbody>
                 {entries.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="meta">
+                    <td colSpan={10} className="meta">
                       No live DLQ entries.
                     </td>
                   </tr>
@@ -379,6 +380,7 @@ export function DlqListPage({ config, tokens, onOpenEntry }: Props) {
                           {row.fileName ?? shortPath(row.absolutePath ?? "")}
                         </td>
                         <td>{new Date(row.inAt).toLocaleString()}</td>
+                        <td className="mono">{row.mutatedBy ?? "—"}</td>
                         <td>
                           <button
                             type="button"
@@ -534,6 +536,7 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
               />{" "}
               · {entry.errorCode} · live v{entry.versionNumber} · {entry.clientId ?? "no client_id"}{" "}
               · {entry.fileName ?? "—"}
+              {entry.mutatedBy ? ` · by ${entry.mutatedBy}` : ""}
             </p>
           )}
         </div>
@@ -632,6 +635,7 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
                   <th>In</th>
                   <th>Out</th>
                   <th>Error</th>
+                  <th>Actor</th>
                   <th>Row</th>
                 </tr>
               </thead>
@@ -651,6 +655,7 @@ export function DlqDetailPage({ config, tokens, dlqId, onBack, onOpenEntry }: De
                       {v.live ? "CURRENT" : new Date(v.outAt).toLocaleString()}
                     </td>
                     <td className="mono">{v.errorCode}</td>
+                    <td className="mono">{v.mutatedBy ?? "—"}</td>
                     <td>{v.live ? <span className="pill ok">live</span> : "closed"}</td>
                   </tr>
                 ))}

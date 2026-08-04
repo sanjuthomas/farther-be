@@ -1,5 +1,6 @@
 package com.farther.etl.observability;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
@@ -10,11 +11,21 @@ public final class EtlMetrics {
 
     public static final String FEED_FILE = "farther.etl.feed_file";
 
+    /** Queue wait: {@code ops.feed_file.recorded_at} → ETL claim/process start. */
+    public static final String OUTBOX_WAIT = "farther.etl.outbox_wait";
+
     /**
      * Webhook accept ({@code ops.webhook_event.recorded_at}) → portfolio available (ETL marks
      * {@code feed_file.processed_at} after a successful load or duplicate-payload skip).
+     * Intentionally success-only — poison / exhausted must not pollute the latency SLO.
      */
     public static final String PIPELINE_E2E = "farther.pipeline.e2e";
+
+    /**
+     * Terminal feed_file outcomes for availability SLI (success and durable failure). Does not
+     * include claim_lost / transient_release.
+     */
+    public static final String PIPELINE_TERMINAL = "farther.pipeline.terminal";
 
     private EtlMetrics() {}
 
@@ -28,9 +39,28 @@ public final class EtlMetrics {
                 .record(nanos, TimeUnit.NANOSECONDS);
     }
 
+    public static void recordOutboxWait(MeterRegistry registry, Duration elapsed) {
+        if (elapsed == null || elapsed.isNegative()) {
+            return;
+        }
+        Timer.builder(OUTBOX_WAIT)
+                .description("Outbox queue wait (feed_file.recorded_at → ETL process start)")
+                .serviceLevelObjectives(
+                        Duration.ofMillis(100),
+                        Duration.ofMillis(500),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(30))
+                .minimumExpectedValue(Duration.ofMillis(1))
+                .maximumExpectedValue(Duration.ofMinutes(5))
+                .register(registry)
+                .record(elapsed);
+    }
+
     /**
      * Records end-to-end pipeline latency for OpenSLO (99% under 30s, 30-day rolling). Histogram
-     * includes an explicit {@code le="30"} bucket.
+     * includes an explicit {@code le="30"} bucket. Success / duplicate only.
      */
     public static void recordPipelineE2e(MeterRegistry registry, Duration elapsed) {
         if (elapsed == null || elapsed.isNegative()) {
@@ -48,5 +78,14 @@ public final class EtlMetrics {
                 .maximumExpectedValue(Duration.ofMinutes(5))
                 .register(registry)
                 .record(elapsed);
+    }
+
+    /** Counts terminal feed_file outcomes for availability / error-budget SLIs. */
+    public static void recordPipelineTerminal(MeterRegistry registry, String outcome) {
+        Counter.builder(PIPELINE_TERMINAL)
+                .description("Terminal ETL feed_file outcomes (success or durable failure)")
+                .tag("outcome", outcome == null || outcome.isBlank() ? "unknown" : outcome)
+                .register(registry)
+                .increment();
     }
 }

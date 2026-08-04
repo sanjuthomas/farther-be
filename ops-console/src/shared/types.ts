@@ -114,6 +114,8 @@ export type DlqEntry = {
   attemptCount: number;
   resubmitEventId: string | null;
   relatedDlqId: number | null;
+  /** preferred_username (or sub) of the last mutation actor; null for system-created NEW. */
+  mutatedBy: string | null;
   inAt: string;
   outAt: string;
 };
@@ -125,6 +127,7 @@ export type DlqVersionSummary = {
   outAt: string;
   errorCode: string;
   relatedDlqId: number | null;
+  mutatedBy: string | null;
   live: boolean;
 };
 

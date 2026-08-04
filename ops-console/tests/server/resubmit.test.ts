@@ -53,6 +53,7 @@ function repairedEntry(overrides: Partial<DlqEntry> = {}): DlqEntry {
     attemptCount: 1,
     resubmitEventId: null,
     relatedDlqId: null,
+    mutatedBy: null,
     inAt: "2026-08-03T12:00:00.000Z",
     outAt: "9999-12-31T23:59:59.000Z",
     ...overrides,
@@ -102,6 +103,7 @@ describe("resubmitRepairedDlqs", () => {
       ingestApiBaseUrl: "http://ingest-api:8080",
       accessToken: "tok",
       dlqIds: [7, 7],
+      mutatedBy: "ops-admin",
     });
 
     expect(fetchLiveDlqEntries).toHaveBeenCalledWith({}, [7]);
@@ -125,6 +127,7 @@ describe("resubmitRepairedDlqs", () => {
         eventId: "evt-new",
         fileName: "CLT-1.json",
         zipFileName: "resubmit.zip",
+        mutatedBy: "ops-admin",
       }),
     );
     expect(result.eventId).toBe("evt-new");
@@ -139,6 +142,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: null,
         dlqIds: [],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toBeInstanceOf(ResubmitValidationError);
 
@@ -150,6 +154,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: null,
         dlqIds: [7, 8],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toBeInstanceOf(DlqNotFoundError);
 
@@ -161,6 +166,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: null,
         dlqIds: [7],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toBeInstanceOf(DlqInvalidStateError);
 
@@ -172,6 +178,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: null,
         dlqIds: [7],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toBeInstanceOf(ResubmitValidationError);
   });
@@ -193,6 +200,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: null,
         dlqIds: [7, 8],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toThrow(/Duplicate client_id/);
 
@@ -215,6 +223,7 @@ describe("resubmitRepairedDlqs", () => {
         ingestApiBaseUrl: "http://i",
         accessToken: "tok",
         dlqIds: [7],
+        mutatedBy: "ops-admin",
       }),
     ).rejects.toBeInstanceOf(ResubmitIngestError);
   });

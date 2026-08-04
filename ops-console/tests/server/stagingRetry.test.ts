@@ -25,6 +25,7 @@ function liveRow(overrides: Record<string, unknown> = {}) {
     attempt_count: 3,
     resubmit_event_id: null,
     related_dlq_id: null,
+    mutated_by: null,
     in: new Date("2026-08-03T12:00:00.000Z"),
     out: DLQ_CURRENT_OUT,
     ...overrides,
@@ -87,15 +88,15 @@ describe("staging retry", () => {
       release: vi.fn(),
     }));
 
-    const result = await retryStagingFromFailedDlq({ query, connect } as never, 7);
+    const result = await retryStagingFromFailedDlq({ query, connect } as never, 7, "ops-admin");
     expect(result.webhookEventId).toBe(9);
     expect(result.entry.status).toBe("PROCESSED");
   });
 
   it("rejects non-STAGING_FAILED codes", async () => {
     const query = vi.fn(async () => ({ rows: [liveRow({ error_code: "TRANSIENT_EXHAUSTED" })] }));
-    await expect(retryStagingFromFailedDlq({ query } as never, 7)).rejects.toBeInstanceOf(
-      DlqInvalidStateError,
-    );
+    await expect(
+      retryStagingFromFailedDlq({ query } as never, 7, "ops-admin"),
+    ).rejects.toBeInstanceOf(DlqInvalidStateError);
   });
 });

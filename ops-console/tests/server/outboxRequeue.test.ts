@@ -27,6 +27,7 @@ function liveTransient(overrides: Record<string, unknown> = {}) {
     attempt_count: 3,
     resubmit_event_id: null,
     related_dlq_id: null,
+    mutated_by: null,
     in: new Date("2026-08-03T12:00:00.000Z"),
     out: CURRENT,
     ...overrides,
@@ -87,7 +88,7 @@ describe("outbox requeue", () => {
       }),
     };
 
-    const result = await requeueOutboxFromTransientDlq(db as never, 7);
+    const result = await requeueOutboxFromTransientDlq(db as never, 7, "ops-admin");
     expect(result.feedFileId).toBe(99);
     expect(result.entry.status).toBe("PROCESSED");
   });
@@ -98,7 +99,7 @@ describe("outbox requeue", () => {
       query: vi.fn(async () => ({ rows: [live] })),
       connect: vi.fn(),
     };
-    await expect(requeueOutboxFromTransientDlq(db as never, 7)).rejects.toBeInstanceOf(
+    await expect(requeueOutboxFromTransientDlq(db as never, 7, "ops-admin")).rejects.toBeInstanceOf(
       DlqInvalidStateError,
     );
   });

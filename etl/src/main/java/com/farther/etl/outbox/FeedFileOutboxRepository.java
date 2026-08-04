@@ -30,6 +30,7 @@ public class FeedFileOutboxRepository {
             WHERE target.id = candidate.id
             RETURNING target.id, target.webhook_event_id, target.event_id, target.zip_file_name,
                       target.file_name, target.client_id, target.absolute_path,
+                      target.recorded_at AS feed_file_recorded_at,
                       (SELECT we.recorded_at FROM ops.webhook_event we
                        WHERE we.id = target.webhook_event_id) AS webhook_recorded_at
             """;
@@ -92,8 +93,10 @@ public class FeedFileOutboxRepository {
         return jdbcTemplate.query(
                 CLAIM_UNPROCESSED,
                 (rs, rowNum) -> {
-                    Timestamp recorded = rs.getTimestamp("webhook_recorded_at");
-                    Instant webhookRecordedAt = recorded == null ? null : recorded.toInstant();
+                    Timestamp webhookTs = rs.getTimestamp("webhook_recorded_at");
+                    Instant webhookRecordedAt = webhookTs == null ? null : webhookTs.toInstant();
+                    Timestamp feedTs = rs.getTimestamp("feed_file_recorded_at");
+                    Instant feedFileRecordedAt = feedTs == null ? null : feedTs.toInstant();
                     return new FeedFileOutboxRow(
                             rs.getLong("id"),
                             rs.getLong("webhook_event_id"),
@@ -102,7 +105,8 @@ public class FeedFileOutboxRepository {
                             rs.getString("file_name"),
                             rs.getString("client_id"),
                             rs.getString("absolute_path"),
-                            webhookRecordedAt);
+                            webhookRecordedAt,
+                            feedFileRecordedAt);
                 },
                 owner,
                 lease,

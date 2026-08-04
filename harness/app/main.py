@@ -323,6 +323,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 output_dir=Path(settings.output_dir),
                 portfolio_database_url=settings.portfolio_database_url or None,
                 ops_database_url=settings.ops_database_url or None,
+                ops_console_base_url=settings.ops_console_base_url or None,
                 cases=cases,
             )
             async for event in runner.run():

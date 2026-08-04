@@ -65,6 +65,7 @@ export async function resubmitRepairedDlqs(opts: {
   ingestApiBaseUrl: string;
   accessToken: string | null;
   dlqIds: number[];
+  mutatedBy: string;
 }): Promise<ResubmitResult> {
   const uniqueIds = [...new Set(opts.dlqIds)];
   if (uniqueIds.length === 0) {
@@ -123,6 +124,7 @@ export async function resubmitRepairedDlqs(opts: {
         zipFileName: landed.zipFileName,
         fileName: `${clientId}.json`,
         absolutePath: landed.absolutePath,
+        mutatedBy: opts.mutatedBy,
       }),
     );
   }

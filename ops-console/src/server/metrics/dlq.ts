@@ -37,6 +37,7 @@ export type DlqRow = {
   attempt_count: number;
   resubmit_event_id: string | null;
   related_dlq_id: string | number | null;
+  mutated_by: string | null;
   in: Date;
   out: Date;
 };
@@ -60,6 +61,7 @@ export function mapEntry(row: DlqRow): DlqEntry {
     attemptCount: Number(row.attempt_count),
     resubmitEventId: row.resubmit_event_id ?? null,
     relatedDlqId: row.related_dlq_id == null ? null : Number(row.related_dlq_id),
+    mutatedBy: row.mutated_by ?? null,
     inAt: row.in.toISOString(),
     outAt: row.out.toISOString(),
   };
@@ -68,7 +70,7 @@ export function mapEntry(row: DlqRow): DlqEntry {
 export const SELECT_COLS = `
   id, dlq_id, version_number, status::text AS status, recorded_at, client_id, event_id,
   webhook_event_id, zip_file_name, file_name, absolute_path, payload, error_code, detail,
-  attempt_count, resubmit_event_id, related_dlq_id,
+  attempt_count, resubmit_event_id, related_dlq_id, mutated_by,
   "in", "out"
 `;
 
@@ -194,11 +196,12 @@ export async function fetchDlqVersionHistory(db: Db, dlqId: number): Promise<Dlq
     out: Date;
     error_code: string;
     related_dlq_id: string | number | null;
+    mutated_by: string | null;
     live: boolean;
   }>(
     `
     SELECT version_number, status::text AS status, "in", "out", error_code, related_dlq_id,
-           ("out" = $2) AS live
+           mutated_by, ("out" = $2) AS live
     FROM ops.feed_dlq
     WHERE dlq_id = $1
     ORDER BY version_number DESC
@@ -212,6 +215,7 @@ export async function fetchDlqVersionHistory(db: Db, dlqId: number): Promise<Dlq
     outAt: row.out.toISOString(),
     errorCode: row.error_code,
     relatedDlqId: row.related_dlq_id == null ? null : Number(row.related_dlq_id),
+    mutatedBy: row.mutated_by ?? null,
     live: Boolean(row.live),
   }));
 }
@@ -225,6 +229,7 @@ type AdvancePatch = {
   absolutePath?: string | null;
   resubmitEventId?: string | null;
   relatedDlqId?: number | null;
+  mutatedBy?: string | null;
 };
 
 async function advanceLiveVersion(
@@ -275,15 +280,17 @@ async function advanceLiveVersion(
     }
 
     const nextVersion = Number(current.version_number) + 1;
+    const mutatedBy =
+      patch.mutatedBy !== undefined ? patch.mutatedBy : (current.mutated_by ?? null);
     const inserted = await client.query<DlqRow>(
       `
       INSERT INTO ops.feed_dlq
         (dlq_id, version_number, status, recorded_at, client_id, event_id, webhook_event_id,
          zip_file_name, file_name, absolute_path, payload, error_code, detail,
-         attempt_count, resubmit_event_id, related_dlq_id, "in", "out")
+         attempt_count, resubmit_event_id, related_dlq_id, mutated_by, "in", "out")
       VALUES
         ($1, $2, $3::ops.feed_dlq_status, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-         $14, $15, $16, $17, $18)
+         $14, $15, $16, $17, $18, $19)
       RETURNING ${SELECT_COLS}
       `,
       [
@@ -303,6 +310,7 @@ async function advanceLiveVersion(
         current.attempt_count,
         patch.resubmitEventId !== undefined ? patch.resubmitEventId : current.resubmit_event_id,
         patch.relatedDlqId !== undefined ? patch.relatedDlqId : current.related_dlq_id,
+        mutatedBy,
         now,
         DLQ_CURRENT_OUT,
       ],
@@ -329,12 +337,14 @@ export async function saveRepairedDlqPayload(
   db: Db,
   dlqId: number,
   payload: string,
+  mutatedBy: string,
 ): Promise<DlqEntry> {
   return advanceLiveVersion(db, dlqId, ["NEW", "REPAIRED", "ERRORED"], {
     status: "REPAIRED",
     payload,
     relatedDlqId: null,
     resubmitEventId: null,
+    mutatedBy,
   });
 }
 
@@ -346,6 +356,7 @@ export async function markDlqResubmitted(
     zipFileName: string;
     fileName: string;
     absolutePath: string;
+    mutatedBy: string;
   },
 ): Promise<DlqEntry> {
   return advanceLiveVersion(db, dlqId, ["REPAIRED"], {
@@ -356,19 +367,30 @@ export async function markDlqResubmitted(
     absolutePath: opts.absolutePath,
     resubmitEventId: opts.eventId,
     relatedDlqId: null,
+    mutatedBy: opts.mutatedBy,
   });
 }
 
-export async function markDlqProcessed(db: Db, dlqId: number): Promise<DlqEntry> {
+export async function markDlqProcessed(
+  db: Db,
+  dlqId: number,
+  mutatedBy = "system:resubmit-monitor",
+): Promise<DlqEntry> {
   return advanceLiveVersion(db, dlqId, ["RESUBMITTED"], {
     status: "PROCESSED",
+    mutatedBy,
   });
 }
 
 /** Mark live DLQ PROCESSED after ops requeues the related outbox row (transient exhaust). */
-export async function markDlqProcessedAfterRequeue(db: Db, dlqId: number): Promise<DlqEntry> {
+export async function markDlqProcessedAfterRequeue(
+  db: Db,
+  dlqId: number,
+  mutatedBy: string,
+): Promise<DlqEntry> {
   return advanceLiveVersion(db, dlqId, ["NEW", "ERRORED"], {
     status: "PROCESSED",
+    mutatedBy,
   });
 }
 
@@ -376,10 +398,12 @@ export async function markDlqErrored(
   db: Db,
   dlqId: number,
   relatedDlqId: number | null,
+  mutatedBy = "system:resubmit-monitor",
 ): Promise<DlqEntry> {
   return advanceLiveVersion(db, dlqId, ["RESUBMITTED"], {
     status: "ERRORED",
     relatedDlqId,
+    mutatedBy,
   });
 }
 

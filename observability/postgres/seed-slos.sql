@@ -63,3 +63,67 @@ INSERT INTO service_level_objectives (
   }'::jsonb,
   'seed', TIMESTAMPTZ '2026-08-03T00:00:00Z'
 ) ON CONFLICT (logical_key, version) DO NOTHING;
+
+-- Availability companion: terminal success (loaded | duplicate_payload) / all terminals.
+-- Latency E2E is intentionally success-only so poison never pollutes the 30s SLI.
+
+INSERT INTO service_level_objectives (
+  logical_key, version, stale, api_version, kind, name, content, created_by, created_at
+) VALUES (
+  'openslo/v1/SLI/farther-pipeline-terminal-success',
+  1, false, 'openslo/v1', 'SLI', 'farther-pipeline-terminal-success',
+  '{
+    "apiVersion": "openslo/v1",
+    "kind": "SLI",
+    "metadata": {
+      "name": "farther-pipeline-terminal-success",
+      "displayName": "Feed pipeline terminal success ratio"
+    },
+    "spec": {
+      "description": "Ratio of terminal feed_file outcomes that are success (loaded or duplicate_payload) vs all terminals including poison and transient_exhausted.",
+      "ratioMetric": {
+        "good": {
+          "metricSource": {
+            "metricSourceRef": "prometheus",
+            "spec": {
+              "query": "sum(increase(farther_pipeline_terminal_total{outcome=~\"loaded|duplicate_payload\"}[5m]))"
+            }
+          }
+        },
+        "total": {
+          "metricSource": {
+            "metricSourceRef": "prometheus",
+            "spec": {
+              "query": "sum(increase(farther_pipeline_terminal_total[5m]))"
+            }
+          }
+        }
+      }
+    }
+  }'::jsonb,
+  'seed', TIMESTAMPTZ '2026-08-03T00:00:00Z'
+) ON CONFLICT (logical_key, version) DO NOTHING;
+
+INSERT INTO service_level_objectives (
+  logical_key, version, stale, api_version, kind, name, content, created_by, created_at
+) VALUES (
+  'openslo/v1/SLO/farther-pipeline-terminal-success-30d',
+  1, false, 'openslo/v1', 'SLO', 'farther-pipeline-terminal-success-30d',
+  '{
+    "apiVersion": "openslo/v1",
+    "kind": "SLO",
+    "metadata": {
+      "name": "farther-pipeline-terminal-success-30d",
+      "displayName": "Feed pipeline availability (30-day rolling)"
+    },
+    "spec": {
+      "service": "farther-feed-pipeline",
+      "description": "99% of terminal ETL feed_file outcomes are success (loaded or duplicate_payload) over a rolling 30-day window. Complements the latency SLO, which intentionally excludes poison so failed work does not pollute p99.",
+      "indicatorRef": "farther-pipeline-terminal-success",
+      "timeWindow": [{ "duration": "30d", "isRolling": true }],
+      "budgetingMethod": "Occurrences",
+      "objectives": [{ "displayName": "Terminal success target", "target": 0.99 }]
+    }
+  }'::jsonb,
+  'seed', TIMESTAMPTZ '2026-08-03T00:00:00Z'
+) ON CONFLICT (logical_key, version) DO NOTHING;

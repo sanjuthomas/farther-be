@@ -53,6 +53,7 @@ export async function resetFailedWebhookToAccepted(
 export async function retryStagingFromFailedDlq(
   db: Db,
   dlqId: number,
+  mutatedBy: string,
 ): Promise<{ webhookEventId: number; entry: DlqEntry }> {
   const live = await fetchLiveDlqEntry(db, dlqId);
   if (!live) {
@@ -73,6 +74,6 @@ export async function retryStagingFromFailedDlq(
   }
 
   const webhookEventId = await resetFailedWebhookToAccepted(db, live.webhookEventId);
-  const entry = await markDlqProcessedAfterRequeue(db, dlqId);
+  const entry = await markDlqProcessedAfterRequeue(db, dlqId, mutatedBy);
   return { webhookEventId, entry };
 }

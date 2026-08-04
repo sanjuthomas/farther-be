@@ -45,6 +45,7 @@ function resubmitted(overrides: Partial<DlqEntry> = {}): DlqEntry {
     attemptCount: 1,
     resubmitEventId: "evt-new",
     relatedDlqId: null,
+    mutatedBy: null,
     inAt: "2026-08-03T12:00:00.000Z",
     outAt: "9999-12-31T23:59:59.000Z",
     ...overrides,

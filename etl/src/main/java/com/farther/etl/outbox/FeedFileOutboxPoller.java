@@ -105,6 +105,7 @@ public class FeedFileOutboxPoller {
      * @return true when the row was marked processed (loaded or DLQ'd)
      */
     private boolean processClaimed(FeedFileOutboxRow row, String owner) {
+        recordOutboxWait(row);
         long start = System.nanoTime();
         PipelineMdc.putFeedFile(row.id(), row.webhookEventId(), row.eventId(), row.clientId());
         try {
@@ -147,6 +148,7 @@ public class FeedFileOutboxPoller {
                         });
                 EtlMetrics.recordFeedFile(
                         meterRegistry, "loaded", null, System.nanoTime() - startNanos);
+                EtlMetrics.recordPipelineTerminal(meterRegistry, "loaded");
                 recordPipelineE2e(row);
                 return true;
             } catch (DuplicatePayloadException ex) {
@@ -157,6 +159,7 @@ public class FeedFileOutboxPoller {
                 tx.executeWithoutResult(status -> outboxRepository.markProcessed(row.id(), owner));
                 EtlMetrics.recordFeedFile(
                         meterRegistry, "duplicate_payload", null, System.nanoTime() - startNanos);
+                EtlMetrics.recordPipelineTerminal(meterRegistry, "duplicate_payload");
                 recordPipelineE2e(row);
                 return true;
             } catch (ConcurrentVersionException ex) {
@@ -180,6 +183,7 @@ public class FeedFileOutboxPoller {
                             "duplicate_payload",
                             null,
                             System.nanoTime() - startNanos);
+                    EtlMetrics.recordPipelineTerminal(meterRegistry, "duplicate_payload");
                     recordPipelineE2e(row);
                     return true;
                 }
@@ -195,6 +199,7 @@ public class FeedFileOutboxPoller {
                             });
                     EtlMetrics.recordFeedFile(
                             meterRegistry, "poison", errorCode, System.nanoTime() - startNanos);
+                    EtlMetrics.recordPipelineTerminal(meterRegistry, "poison");
                     return true;
                 }
                 if (FeedFailureClassifier.isTransient(root)
@@ -217,6 +222,7 @@ public class FeedFileOutboxPoller {
                             });
                     EtlMetrics.recordFeedFile(
                             meterRegistry, "unknown", "UNKNOWN", System.nanoTime() - startNanos);
+                    EtlMetrics.recordPipelineTerminal(meterRegistry, "unknown");
                     return true;
                 }
                 sleepQuietly(unknownIntervalMs);
@@ -294,6 +300,7 @@ public class FeedFileOutboxPoller {
                     "transient_exhausted",
                     FeedErrorCode.TRANSIENT_EXHAUSTED.name(),
                     System.nanoTime() - startNanos);
+            EtlMetrics.recordPipelineTerminal(meterRegistry, "transient_exhausted");
             return true;
         }
         EtlMetrics.recordFeedFile(
@@ -309,7 +316,15 @@ public class FeedFileOutboxPoller {
         }
     }
 
-    /** E2E SLI: webhook accept → data available for query (successful load / duplicate skip). */
+    private void recordOutboxWait(FeedFileOutboxRow row) {
+        Instant staged = row.feedFileRecordedAt();
+        if (staged == null) {
+            return;
+        }
+        EtlMetrics.recordOutboxWait(meterRegistry, Duration.between(staged, Instant.now()));
+    }
+
+    /** E2E latency SLI: webhook accept → data available (successful load / duplicate skip). */
     private void recordPipelineE2e(FeedFileOutboxRow row) {
         Instant started = row.webhookRecordedAt();
         if (started == null) {

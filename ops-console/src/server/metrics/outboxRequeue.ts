@@ -46,6 +46,7 @@ export async function requeueFeedFileByAbsolutePath(db: Db, absolutePath: string
 export async function requeueOutboxFromTransientDlq(
   db: Db,
   dlqId: number,
+  mutatedBy: string,
 ): Promise<{ feedFileId: number; entry: DlqEntry }> {
   const live = await fetchLiveDlqEntry(db, dlqId);
   if (!live) {
@@ -66,6 +67,6 @@ export async function requeueOutboxFromTransientDlq(
   }
 
   const feedFileId = await requeueFeedFileByAbsolutePath(db, live.absolutePath.trim());
-  const entry = await markDlqProcessedAfterRequeue(db, dlqId);
+  const entry = await markDlqProcessedAfterRequeue(db, dlqId, mutatedBy);
   return { feedFileId, entry };
 }

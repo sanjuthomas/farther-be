@@ -2,7 +2,9 @@
 
 Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (unzip + unprocessed `ops.feed_file` outbox) → ETL claims and loads into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
-Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)**.
+Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**.
+
+Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md). Demo screenplay: **[architecture/DEMO_SCREENPLAY.md](architecture/DEMO_SCREENPLAY.md)**. Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
 
 ## End-to-end data flow
 
