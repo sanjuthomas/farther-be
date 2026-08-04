@@ -1970,9 +1970,25 @@ async def _view_three_day_holding_changes(ctx: EvalCaseContext) -> None:
         raise AssertionError("Day3 holdings keys must differ from day2")
     await _assert_view_matches_payload(portfolio_url, day3, log=ctx.log)
 
-    # Prior days remain isolated after later loads.
-    await _assert_view_matches_payload(portfolio_url, day1, log=ctx.log)
-    await _assert_view_matches_payload(portfolio_url, day2, log=ctx.log)
+    # Prior as_of days stay isolated; do not wait on current holdings (those are day3).
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=day1["client_id"],
+        as_of_date=_as_of_date(day1),
+        expected_keys=_expected_view_keys(day1),
+        expected_count=len(_expected_view_keys(day1)),
+        expected_quantities=_expected_view_quantities(day1),
+        log=ctx.log,
+    )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=day2["client_id"],
+        as_of_date=_as_of_date(day2),
+        expected_keys=_expected_view_keys(day2),
+        expected_count=len(_expected_view_keys(day2)),
+        expected_quantities=_expected_view_quantities(day2),
+        log=ctx.log,
+    )
 
     await ctx.log(
         "View three-day holding changes ok: "
