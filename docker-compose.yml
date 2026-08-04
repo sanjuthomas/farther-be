@@ -233,10 +233,6 @@ services:
         condition: service_started
       ops-console:
         condition: service_started
-      portfolio-ui:
-        condition: service_started
-      grafana:
-        condition: service_started
 
 volumes:
   postgres-data:

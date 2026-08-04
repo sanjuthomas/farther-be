@@ -206,6 +206,8 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 ## 12. Schema design: normalize the custodian feed
 
+**Companion:** [postgres/README.md](../postgres/README.md) — table catalog, versioning mechanics, deferred RI, and ER diagram.
+
 **Decision.** Accept a nested custodian JSON snapshot; persist a **normalized** write model.
 
 **How.**
@@ -217,7 +219,9 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 - Referential integrity via **deferred constraint triggers** (parent must have a live row at COMMIT)—compatible with ordered inserts inside one TX.
 - Ops keeps the raw webhook payload as JSONB for audit; portfolio does not.
 
-**Why.** Dashboards and integrity rules need relational structure. Keeping cash/total as derived (or as holdings) avoids duplicating amounts that the feed already expresses as lines.
+**Client requires an advisor (asymmetric).** Every client feed must carry a non-blank `advisor_id`. ETL rejects missing/blank at parse (`MISSING_FIELD` → `ops.feed_dlq`, no portfolio write). The write model mirrors that: `portfolio.client.advisor_id` is `NOT NULL`, and deferred trigger `client_requires_current_advisor` requires a **current** `portfolio.advisor` row at COMMIT (ETL upserts the advisor first in the same TX). The reverse is allowed: an advisor may exist with zero current clients (e.g. after `client_advisor_change` reassignment—advisors are insert-if-missing and never closed). Party ↔ advisor is 1:1 in this feed ([assumptions.md](../assumptions.md)).
+
+**Why.** Dashboards and integrity rules need relational structure. Keeping cash/total as derived (or as holdings) avoids duplicating amounts that the feed already expresses as lines. A client without an assigned advisor is not a valid book entry for this product; orphan advisors after reassignment are expected.
 
 ---
 
@@ -297,7 +301,7 @@ Assumptions target ~1k clients under ~30s end-to-end for the demo SLO, with room
 | 9 | Fan-out | Stager ×2 SKIP LOCKED; ETL ×4 outbox batch claims |
 | 10 | Scale-out + extension | Replicas/batch/config; stable core contracts |
 | 11 | Scheduler safety | synchronized poll, pool=2, stale reclaim, attempt cap |
-| 12 | Normalize feed | Relational write model; map/discard feed-only fields |
+| 12 | Normalize feed | Relational write model; map/discard feed-only fields; client requires current advisor |
 | 13 | CQRS | Versioned writes; `v_client_holding` reads |
 | 14 | Atomic per file | One TX; full open-account + holding snapshot |
 

@@ -2,7 +2,7 @@
 
 Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (unzip + unprocessed `ops.feed_file` outbox) → ETL claims and loads into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
-Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**.
+Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**. Schema design (entities, versioning, RI, ER diagram): **[postgres/README.md](postgres/README.md)**.
 
 Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md). Demo screenplay: **[architecture/DEMO_SCREENPLAY.md](architecture/DEMO_SCREENPLAY.md)**. Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
 
@@ -103,7 +103,7 @@ Bind mounts: `FEED_LANDING_HOST_PATH` (zips), `FEED_STAGING_HOST_PATH` (extracte
 
 | Area | Stack | Docs |
 |---|---|---|
-| Postgres (portfolio + ops schemas) | PostgreSQL 16 | [postgres/README.md](postgres/README.md) |
+| Postgres (portfolio + ops schemas) | PostgreSQL 16 | [postgres/README.md](postgres/README.md) (schema design + ER) |
 | Keycloak | OIDC / JWT | [keycloak/README.md](keycloak/README.md) |
 | Harness | Python FastAPI | [harness/README.md](harness/README.md) |
 | Ops Console | Hono + React | [ops-console/README.md](ops-console/README.md) |

@@ -144,7 +144,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 - Host dirs: landing `/Users/sanjuthomas/work/farther-feed/landing`, staging `/Users/sanjuthomas/work/farther-feed/staging` (`FEED_LANDING_HOST_PATH`, `FEED_STAGING_HOST_PATH`).
 - Portfolio versioning: advisor/client/security use SCD2 `"in"`/`"out"` (`CURRENT_OUT`); account/holding use `as_of_date` + `version_number` (no `"out"`). Never DELETE.
 - Account `status` is `portfolio.account_status` enum: `ACTIVE`, `PENDING`, `UPDATING`, `INACTIVE`, `SUSPENDED`, `CLOSED`. ETL normalizes feed aliases (`Under Review`→`PENDING`, `Restricted`→`INACTIVE`, etc.). Soft holds keep the holding snapshot; `CLOSED` requires an empty book (non-empty → `ops.feed_dlq`).
-- Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Holding requires an account row for the same `(account_id, as_of_date, account_version_number)`; client/security parents use live SCD2 rows at COMMIT.
+- Portfolio referential integrity: deferred constraint triggers (no declarative FKs). Holding requires an account row for the same `(account_id, as_of_date, account_version_number)`; client/security parents use live SCD2 rows at COMMIT. **Client requires a current advisor** (`advisor_id` NOT NULL + trigger); missing/blank feed `advisor_id` → `MISSING_FIELD` DLQ. Advisors may have zero current clients after reassignment.
 - CQRS read view: `portfolio.v_client_holding` — latest account/holding version per `as_of_date`, joined on `(account_id, as_of_date, account_version_number)` (client/security PIT at `account.in`). UI: `portfolio-ui/` at http://localhost:8095 (Keycloak client `portfolio-ui`).
 - `ingest-api`, `stager`, and `etl` all use **`farther`** (`ops.*` / `portfolio.*`).
 
@@ -188,6 +188,15 @@ farther-be/
   - Java: `mvn -B verify` (Spotless check + Checkstyle + JaCoCo)
   - Harness: `ruff check` / `ruff format --check` then `pytest` (`--cov-fail-under=80`)
   - Ops console / portfolio-ui: `npm run lint` / `npm run format:check` then `npm test` (Vitest thresholds lines/functions/statements 80, branches **70**)
+  - **Golden evals** (`.github/workflows/golden-evals.yml`): boots compose pipeline from scratch (postgres, Keycloak, ingest, stager, etl, ops-console, harness), password-grants an admin JWT, runs **integration then DLQ** suites via `python -m app.evals.cli --section all --fail-on-skip`. Also included in manual **ci**. Local:
+    ```bash
+    mkdir -p /tmp/farther-feed/{landing,staging}
+    export FEED_LANDING_HOST_PATH=/tmp/farther-feed/landing FEED_STAGING_HOST_PATH=/tmp/farther-feed/staging
+    docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build -d \
+      postgres keycloak ingest-api stager etl ops-console harness
+    docker compose -f docker-compose.yml -f docker-compose.ci.yml exec harness \
+      python -m app.evals.cli --section all --fail-on-skip
+    ```
 - **Before commit or push (mandatory for agents):** for every module you changed, run that module’s **same CI gate locally** and only commit/push when it passes. Do **not** commit/push on a red local gate (coverage, lint, format, or tests). Prefer the full module commands above—not a single test file—so branch/line thresholds match Actions. Examples:
 
 ```bash

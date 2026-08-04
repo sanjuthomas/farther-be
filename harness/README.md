@@ -16,9 +16,10 @@ Python **FastAPI** test UI for generating feeds, driving the webhook, and runnin
 3. **Webhook** — POST absolute path + SHA-256 to `ingest-api` (also used by generate/upload)
 4. **Integration tests** — golden evals over SSE (`/evals/run?section=integration`) — includes payload checksum skip, event_id idempotency, versioning, views, …
 5. **DLQ tests** — poison-feed cases over SSE (`/evals/run?section=dlq`) that must write `ops.feed_dlq`
-6. **Load test** — one N-client zip; times stager + portfolio stages
-7. **Stress tests** — N zips × M clients; webhooks ~100 ms apart
-8. **Dependency health** — probes Keycloak, ingest, stager (2/2), etl (4/4), ops-console, portfolio-ui, SLO dashboard (Grafana), farther Postgres
+6. **Headless golden evals (CI)** — `python -m app.evals.cli --section all` inside the harness container (Keycloak password grant; no browser)
+7. **Load test** — one N-client zip; times stager + portfolio stages
+8. **Stress tests** — N zips × M clients; webhooks ~100 ms apart
+9. **Dependency health** — probes Keycloak, ingest, stager (2/2), etl (4/4), ops-console, portfolio-ui, SLO dashboard (Grafana), farther Postgres
 
 Case catalog: [AGENTS.md](../AGENTS.md) (Harness section) and [EVAL_TODO.md](EVAL_TODO.md). Bind mount: `FEED_LANDING_HOST_PATH` (default host path under `~/work/farther-feed/landing`).
 
@@ -31,4 +32,11 @@ pip install -r requirements.txt
 pytest   # coverage gate ≥ 80%
 ```
 
-CI: [`.github/workflows/harness.yml`](../.github/workflows/harness.yml).
+Headless golden suites against a running compose stack (same as CI):
+
+```bash
+python -m app.evals.cli --section all --fail-on-skip
+# or: --section integration | --section dlq
+```
+
+CI: [`.github/workflows/harness.yml`](../.github/workflows/harness.yml) (unit) and [`.github/workflows/golden-evals.yml`](../.github/workflows/golden-evals.yml) (compose + both suites).

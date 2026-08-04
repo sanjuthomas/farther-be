@@ -1,0 +1,99 @@
+# Boots the feed pipeline from scratch and runs harness golden evals
+# (integration + DLQ) via Keycloak password grant — no external deps.
+name: golden-evals
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - "harness/**"
+      - "ingest-api/**"
+      - "stager/**"
+      - "etl/**"
+      - "ops-console/**"
+      - "postgres/**"
+      - "keycloak/**"
+      - "docker-compose.yml"
+      - "docker-compose.ci.yml"
+      - ".github/workflows/golden-evals.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "harness/**"
+      - "ingest-api/**"
+      - "stager/**"
+      - "etl/**"
+      - "ops-console/**"
+      - "postgres/**"
+      - "keycloak/**"
+      - "docker-compose.yml"
+      - "docker-compose.ci.yml"
+      - ".github/workflows/golden-evals.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: golden-evals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  golden:
+    name: Compose stack + integration + DLQ suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FEED_LANDING_HOST_PATH: ${{ github.workspace }}/.ci-feed/landing
+      FEED_STAGING_HOST_PATH: ${{ github.workspace }}/.ci-feed/staging
+      COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare landing and staging dirs
+        run: |
+          mkdir -p "$FEED_LANDING_HOST_PATH" "$FEED_STAGING_HOST_PATH"
+          chmod -R a+rwX .ci-feed
+
+      - name: Build and start pipeline services
+        run: |
+          docker compose up --build -d \
+            postgres keycloak ingest-api stager etl ops-console harness
+
+      - name: Wait for Keycloak, Postgres, ingest, stager, ETL, ops-console
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 90); do
+            kc=$(curl -sf -o /dev/null -w '%{http_code}' http://localhost:8083/realms/farther || true)
+            pg=$(docker compose exec -T postgres pg_isready -U farther -d farther >/dev/null 2>&1 && echo ok || echo no)
+            ingest=$(curl -sf -o /dev/null -w '%{http_code}' http://localhost:8080/actuator/health || true)
+            stager=$(curl -sf -o /dev/null -w '%{http_code}' http://localhost:8090/actuator/health || true)
+            etl=$(curl -sf -o /dev/null -w '%{http_code}' http://localhost:8086/actuator/health || true)
+            ops=$(curl -sf -o /dev/null -w '%{http_code}' http://localhost:8085/health || true)
+            echo "attempt=$i kc=$kc pg=$pg ingest=$ingest stager=$stager etl=$etl ops=$ops"
+            if [ "$kc" = "200" ] && [ "$pg" = "ok" ] && [ "$ingest" = "200" ] \
+              && [ "$stager" = "200" ] && [ "$etl" = "200" ] && [ "$ops" = "200" ]; then
+              echo "pipeline ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "timed out waiting for pipeline"
+          docker compose ps
+          docker compose logs --tail=80
+          exit 1
+
+      - name: Run golden evals (integration + DLQ)
+        run: |
+          docker compose exec -T harness \
+            python -m app.evals.cli --section all --fail-on-skip
+
+      - name: Dump compose status on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail=200
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v --remove-orphans

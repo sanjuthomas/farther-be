@@ -23,3 +23,6 @@ jobs:
 
   portfolio-ui:
     uses: ./.github/workflows/portfolio-ui.yml
+
+  golden-evals:
+    uses: ./.github/workflows/golden-evals.yml

@@ -74,7 +74,12 @@ CREATE INDEX client_out_idx ON portfolio.client ("out");
 CREATE INDEX client_advisor_id_idx ON portfolio.client (advisor_id);
 
 COMMENT ON TABLE portfolio.client IS
-  'Versioned client. Feed vocabulary uses client_id.';
+  'Versioned client. Feed vocabulary uses client_id. Every client requires a current advisor '
+  '(asymmetric: advisors may have zero current clients after reassignment).';
+COMMENT ON COLUMN portfolio.client.advisor_id IS
+  'Required business key of the assigned advisor. Feed must supply non-blank advisor_id '
+  '(ETL MISSING_FIELD DLQ otherwise). Deferred trigger client_requires_current_advisor '
+  'enforces a live portfolio.advisor row at COMMIT.';
 COMMENT ON COLUMN portfolio.client.event_timestamp IS
   'Feed last_updated stored as event_timestamp to avoid naming confusion.';
 

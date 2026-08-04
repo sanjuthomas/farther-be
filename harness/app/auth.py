@@ -71,6 +71,38 @@ async def refresh_access_token(
     return await _post_token(settings, data, client)
 
 
+async def password_grant_access_token(
+    settings: Settings,
+    *,
+    username: str,
+    password: str,
+    client: httpx.AsyncClient | None = None,
+) -> str:
+    """Resource-owner password grant for headless golden evals / CI automation."""
+    data = {
+        "grant_type": "password",
+        "client_id": settings.keycloak_client_id,
+        "username": username,
+        "password": password,
+    }
+    if client is None:
+        async with httpx.AsyncClient(timeout=30.0) as owned_client:
+            response = await owned_client.post(settings.oidc_token_url, data=data)
+    else:
+        response = await client.post(settings.oidc_token_url, data=data)
+
+    if response.status_code >= 400:
+        raise RuntimeError(f"Password grant failed: {response.status_code} {response.text}")
+    payload = response.json()
+    access_token = payload.get("access_token")
+    if not isinstance(access_token, str) or not access_token.strip():
+        raise RuntimeError("Password grant response missing access_token")
+    roles = extract_roles_from_access_token(access_token)
+    if "admin" not in roles:
+        raise RuntimeError(f"Password grant token missing admin role (roles={roles})")
+    return access_token
+
+
 async def _post_token(
     settings: Settings,
     data: dict[str, str],

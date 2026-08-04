@@ -82,3 +82,4 @@ Open-account coverage is **all-or-nothing** (see AGENTS.md): omitting a current 
 
 1. Harness eval for ops requeue of `TRANSIENT_EXHAUSTED` (optional; unit-covered today)
 2. Treat `STAGING_FILE_MISSING` as transient before terminal DLQ (P2)
+3. ~~Compose golden-eval CI (integration + DLQ)~~ — **done** (`golden-evals.yml` + `app.evals.cli`)

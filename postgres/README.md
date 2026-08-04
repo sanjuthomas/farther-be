@@ -65,6 +65,7 @@ DDL: [`init/01_schema.sql`](init/01_schema.sql) (portfolio section). Applied aut
 | Removed holdings | Absent from a day snapshot ⇒ no holding row for that `as_of_date` |
 | CQRS | Write model = versioned tables. Read view: `portfolio.v_client_holding` — latest account/holding for `as_of_date`, joined on `holding.account_version_number = account.version_number` |
 | Referential integrity | **No declarative FKs.** Deferred `CONSTRAINT TRIGGER`s at **COMMIT** |
+| Client ↔ advisor | **Required on the client.** Feed `advisor_id` must be non-blank (`MISSING_FIELD` DLQ otherwise). `client.advisor_id` is `NOT NULL`; trigger `client_requires_current_advisor` needs a live advisor at COMMIT. Advisors may have zero current clients (reassignment does not close the old advisor). |
 
 ### Versioning mechanics
 
@@ -91,6 +92,8 @@ Checked at **COMMIT** (insert order inside the transaction does not matter):
 | `account_requires_current_client` | `account.client_id` | `client` |
 | `holding_requires_account_for_day` | `holding.(account_id, as_of_date, account_version_number)` | `account` same day + version |
 | `holding_requires_current_security` | `holding.security_id` | `security` |
+
+**Asymmetry:** a client cannot exist without a current advisor (feed + schema). An advisor **can** exist without any current client—ETL never closes advisors on reassignment.
 
 ### ER diagram
 
@@ -188,7 +191,7 @@ erDiagram
 | `client_id` | text | Business key from feed |
 | `version_number` | int | |
 | `first_name`, `last_name`, `email` | text | From feed |
-| `advisor_id` | text | Must reference a **current** advisor at commit |
+| `advisor_id` | text | **Required** (`NOT NULL`). Must reference a **current** advisor at commit. Missing/blank on the feed → ETL `MISSING_FIELD` DLQ (no row written) |
 | `event_timestamp` | timestamptz | Feed `last_updated` |
 | `in` / `out` | timestamptz | |
 
