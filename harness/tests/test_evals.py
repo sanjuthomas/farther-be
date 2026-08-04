@@ -266,12 +266,14 @@ def test_golden_cases_include_expected_ids() -> None:
         "view_snapshot_matches_feed",
         "view_no_cross_feed_security_blowup",
         "view_as_of_date_isolation",
+        "view_three_day_holding_changes",
         "view_multi_account_grouping",
         "view_after_sell_and_readd",
         "view_empty_holdings_day",
         "account_status_lifecycle",
         "account_status_aliases",
         "total_value_rejected",
+        "future_last_updated_dlq",
         "closed_with_holdings_dlq",
         "unknown_account_status_dlq",
         "account_opened_date_immutable_dlq",
@@ -296,6 +298,7 @@ def test_golden_cases_include_expected_ids() -> None:
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
+        "future_last_updated_dlq",
         "closed_with_holdings_dlq",
         "unknown_account_status_dlq",
         "account_opened_date_immutable_dlq",
@@ -323,6 +326,7 @@ def test_cases_for_section_filters_dlq() -> None:
         "partial_account_feed_dlq",
         "malformed_json_no_partial_write",
         "total_value_rejected",
+        "future_last_updated_dlq",
         "closed_with_holdings_dlq",
         "unknown_account_status_dlq",
         "account_opened_date_immutable_dlq",
@@ -1014,6 +1018,7 @@ async def test_view_golden_cases_pass(tmp_path: Path, monkeypatch) -> None:
         "view_snapshot_matches_feed",
         "view_no_cross_feed_security_blowup",
         "view_as_of_date_isolation",
+        "view_three_day_holding_changes",
         "view_multi_account_grouping",
         "view_after_sell_and_readd",
         "view_empty_holdings_day",
@@ -1073,6 +1078,7 @@ async def test_view_golden_cases_pass(tmp_path: Path, monkeypatch) -> None:
     assert any("View snapshot matches feed ok:" in m for m in log_messages)
     assert any("View no cross-feed security blowup ok:" in m for m in log_messages)
     assert any("View as-of isolation ok:" in m for m in log_messages)
+    assert any("View three-day holding changes ok:" in m for m in log_messages)
     assert any("View multi-account grouping ok:" in m for m in log_messages)
     assert any("View after sell and re-add ok:" in m for m in log_messages)
     assert any("View empty holdings day ok:" in m for m in log_messages)
@@ -1158,6 +1164,7 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
     recorded = datetime(2026, 8, 2, 12, 0, 0, tzinfo=UTC)
     case_ids = {
         "total_value_rejected",
+        "future_last_updated_dlq",
         "closed_with_holdings_dlq",
         "unknown_account_status_dlq",
         "account_balances_update",
@@ -1255,6 +1262,7 @@ async def test_high_priority_integrity_cases_pass(tmp_path: Path, monkeypatch) -
     assert done["payload"]["summary"]["passed"] == len(case_ids)
     logs = [e["payload"]["message"] for e in events if e["type"] == "log"]
     assert any("Total value rejected ok:" in m for m in logs)
+    assert any("Future last_updated DLQ ok:" in m for m in logs)
     assert any("CLOSED with holdings DLQ ok:" in m for m in logs)
     assert any("Unknown account status DLQ ok:" in m for m in logs)
     assert any("Account balances update ok:" in m for m in logs)

@@ -120,6 +120,16 @@ class FeedFailureClassifierTest {
                 .isEqualTo(FeedErrorCode.UNKNOWN_STATUS);
         assertThat(
                         FeedFailureClassifier.errorCode(
+                                new IllegalArgumentException(
+                                        "last_updated must not be in the future (got 2099-01-01T00:00:00Z, now=2026-08-04T12:00:00Z)")))
+                .isEqualTo(FeedErrorCode.FUTURE_LAST_UPDATED);
+        assertThat(
+                        FeedFailureClassifier.isPoison(
+                                new IllegalArgumentException(
+                                        "last_updated must not be in the future")))
+                .isTrue();
+        assertThat(
+                        FeedFailureClassifier.errorCode(
                                 new IllegalArgumentException("accounts must be non-empty")))
                 .isEqualTo(FeedErrorCode.MISSING_FIELD);
         assertThat(FeedFailureClassifier.errorCode(new IllegalArgumentException("other")))

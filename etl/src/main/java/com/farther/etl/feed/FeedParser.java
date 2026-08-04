@@ -7,6 +7,8 @@ import com.farther.etl.entity.Holding;
 import com.farther.etl.entity.Security;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.PropertyNamingStrategies;
@@ -15,13 +17,15 @@ import tools.jackson.databind.PropertyNamingStrategies;
 public class FeedParser {
 
     private final ObjectMapper mapper;
+    private final Clock clock;
 
-    public FeedParser(ObjectMapper objectMapper) {
+    public FeedParser(ObjectMapper objectMapper, Clock clock) {
         this.mapper =
                 objectMapper
                         .rebuild()
                         .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
                         .build();
+        this.clock = clock;
     }
 
     public ClientPortfolio parseBytes(byte[] bytes, Path path) throws IOException {
@@ -29,7 +33,7 @@ public class FeedParser {
         return finalize(portfolio, path);
     }
 
-    private static ClientPortfolio finalize(ClientPortfolio portfolio, Path path) {
+    private ClientPortfolio finalize(ClientPortfolio portfolio, Path path) {
         hydrate(portfolio);
         validate(portfolio, path);
         return portfolio;
@@ -60,7 +64,7 @@ public class FeedParser {
         }
     }
 
-    private static void validate(ClientPortfolio portfolio, Path path) {
+    private void validate(ClientPortfolio portfolio, Path path) {
         Client client = portfolio.getClient();
         if (client.getClientId() == null || client.getClientId().isBlank()) {
             throw new IllegalArgumentException("client_id is required" + pathSuffix(path));
@@ -72,6 +76,16 @@ public class FeedParser {
         }
         if (portfolio.getLastUpdated() == null) {
             throw new IllegalArgumentException("last_updated is required" + pathSuffix(path));
+        }
+        Instant now = clock.instant();
+        if (portfolio.getLastUpdated().isAfter(now)) {
+            throw new IllegalArgumentException(
+                    "last_updated must not be in the future (got "
+                            + portfolio.getLastUpdated()
+                            + ", now="
+                            + now
+                            + ")"
+                            + pathSuffix(path));
         }
         if (portfolio.getAccounts() == null || portfolio.getAccounts().isEmpty()) {
             throw new IllegalArgumentException("accounts must be non-empty" + pathSuffix(path));

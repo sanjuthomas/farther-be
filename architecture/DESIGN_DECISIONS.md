@@ -137,7 +137,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 
 **How.**
 
-- Poison feeds (`PoisonFeedException` / `FeedErrorCode`: `MALFORMED_JSON`, `TOTAL_VALUE`, `PARTIAL_ACCOUNT_FEED`, `ACCOUNT_IMMUTABLE`, `CLOSED_WITH_HOLDINGS`, …) → insert `ops.feed_dlq` → **then** set `processed_at`.
+- Poison feeds (`PoisonFeedException` / `FeedErrorCode`: `MALFORMED_JSON`, `TOTAL_VALUE`, `FUTURE_LAST_UPDATED`, `PARTIAL_ACCOUNT_FEED`, `ACCOUNT_IMMUTABLE`, `CLOSED_WITH_HOLDINGS`, …) → insert `ops.feed_dlq` → **then** set `processed_at`.
 - Transient/unknown failures do not mark the outbox row processed until DLQ or success (unknown retries then DLQ).
 - Terminal stager `FAILED` keeps the webhook row for ops visibility and pairs with `STAGING_FAILED` DLQ so ops can reset to `ACCEPTED`; vendor may also re-send a new file (new `absolute_path`).
 - Table-only DLQ in `ops.feed_dlq`—simple to query from ops tooling.

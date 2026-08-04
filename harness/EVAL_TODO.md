@@ -21,12 +21,14 @@ Status: `[ ]` not started · `[~]` partial / documented gap · `[x]` done
 - [x] `view_snapshot_matches_feed` — feed A,B,C ↔ `v_client_holding` rows/qty
 - [x] `view_no_cross_feed_security_blowup` — shared CUSIP history must not inflate target rows
 - [x] `view_as_of_date_isolation` — day1 AB / day2 A stay isolated in the view
+- [x] `view_three_day_holding_changes` — same client+accounts, 3 days, distinct holdings/qty asserted in the view
 - [x] `view_multi_account_grouping` — two accounts, counts + cash per account
 - [x] `view_after_sell_and_readd` — AB→A→B→AB reflected per `as_of_date`
 - [x] `view_empty_holdings_day` — sell-all of securities → cash-only view rows that day; prior day intact
 - [x] `account_status_lifecycle` — ACTIVE→PENDING→UPDATING→INACTIVE→SUSPENDED keep AB; CLOSED clears
 - [x] `account_status_aliases` — Under Review / Account Updated / Restricted / … → canonical enum
 - [x] `total_value_rejected` — bad total_value → `ops.feed_dlq` (`TOTAL_VALUE`); no current portfolio rows
+- [x] `future_last_updated_dlq` — future `last_updated` → `ops.feed_dlq` (`FUTURE_LAST_UPDATED`); no portfolio write
 - [x] `closed_with_holdings_dlq` — `CLOSED` + holdings → `ops.feed_dlq` (`CLOSED_WITH_HOLDINGS`); no portfolio write
 - [x] `unknown_account_status_dlq` — unrecognized status → `ops.feed_dlq` (`UNKNOWN_STATUS`); no portfolio write
 - [x] `account_opened_date_immutable_dlq` — changed `opened_date` → `ACCOUNT_IMMUTABLE`; seeded rows unchanged

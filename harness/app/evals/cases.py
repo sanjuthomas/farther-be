@@ -1113,6 +1113,7 @@ async def _load_snapshot_payload(
     unique_cusip: bool = True,
     account_holding_offsets: list[list[int]] | None = None,
     status: str = "ACTIVE",
+    cash_balance: float | None = None,
 ) -> dict:
     """POST one snapshot zip and wait for stager; return the client payload."""
     payload = build_holding_snapshot_payload(
@@ -1126,6 +1127,7 @@ async def _load_snapshot_payload(
         unique_cusip=unique_cusip,
         account_holding_offsets=account_holding_offsets,
         status=status,
+        cash_balance=cash_balance,
     )
     await _stage_payloads(
         ctx,
@@ -1835,6 +1837,119 @@ async def _view_as_of_date_isolation(ctx: EvalCaseContext) -> None:
     await ctx.log(f"View as-of isolation ok: {_as_of_date(day1)}=AB, {_as_of_date(day2)}=A")
 
 
+async def _assert_view_matches_payload(
+    portfolio_url: str,
+    payload: dict,
+    *,
+    log,
+) -> None:
+    """Wait until write-model + v_client_holding match this feed day's keys and quantities."""
+    for account in payload["accounts"]:
+        await wait_for_account_holdings(
+            portfolio_url,
+            account_id=account["account_id"],
+            expected_current_cusips={h["cusip"] for h in account["holdings"]},
+            log=log,
+        )
+    await wait_for_view_holdings(
+        portfolio_url,
+        client_id=payload["client_id"],
+        as_of_date=_as_of_date(payload),
+        expected_keys=_expected_view_keys(payload),
+        expected_count=len(_expected_view_keys(payload)),
+        expected_quantities=_expected_view_quantities(payload),
+        log=log,
+    )
+
+
+def _account_ids(payload: dict) -> list[str]:
+    return [account["account_id"] for account in payload["accounts"]]
+
+
+async def _view_three_day_holding_changes(ctx: EvalCaseContext) -> None:
+    """Same client + accounts across three as_of days; holdings/qty change each day."""
+    if not ctx.portfolio_database_url:
+        raise EvalSkipped("PORTFOLIO_DATABASE_URL not configured")
+
+    ops_database_url = _require_ops_database_url(ctx)
+    run_id = new_run_id()
+    out_dir = ctx.output_dir / "evals" / "view_three_day_holding_changes" / run_id
+    # Fixed noon UTC so each +1 day lands on a distinct calendar as_of_date.
+    t0 = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    portfolio_url = ctx.portfolio_database_url
+
+    # Day 1: two accounts — ACC-0 has A,B; ACC-1 has A,B,C (baseline opening book).
+    day1 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day1_baseline",
+        account_holding_offsets=[[0, 1], [0, 1, 2]],
+        quantity_by_offset={0: 10.0, 1: 20.0, 2: 30.0},
+        cash_balance=1000.0,
+        now=t0,
+    )
+    await _assert_view_matches_payload(portfolio_url, day1, log=ctx.log)
+
+    # Day 2: same accounts; sell A, keep/resize B, add/resize C; higher cash.
+    day2 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day2_rebalance",
+        account_holding_offsets=[[1, 2], [1, 2]],
+        quantity_by_offset={1: 25.0, 2: 18.0},
+        cash_balance=1500.0,
+        now=t0 + timedelta(days=1),
+    )
+    if _account_ids(day2) != _account_ids(day1) or day2["client_id"] != day1["client_id"]:
+        raise AssertionError(
+            "Expected same client_id and account_ids across days: "
+            f"day1 client={day1['client_id']} accounts={_account_ids(day1)} "
+            f"day2 client={day2['client_id']} accounts={_account_ids(day2)}"
+        )
+    if _expected_view_keys(day2) == _expected_view_keys(day1):
+        raise AssertionError("Day2 holdings keys must differ from day1")
+    if _expected_view_quantities(day2) == _expected_view_quantities(day1):
+        raise AssertionError("Day2 holding quantities must differ from day1")
+    await _assert_view_matches_payload(portfolio_url, day2, log=ctx.log)
+
+    # Day 3: same accounts; ACC-0 C only; ACC-1 re-adds A + larger C; lower cash.
+    day3 = await _load_snapshot_payload(
+        ctx,
+        ops_database_url=ops_database_url,
+        out_dir=out_dir,
+        run_id=run_id,
+        label="day3_trim",
+        account_holding_offsets=[[2], [0, 2]],
+        quantity_by_offset={0: 12.0, 2: 40.0},
+        cash_balance=800.0,
+        now=t0 + timedelta(days=2),
+    )
+    if _account_ids(day3) != _account_ids(day1) or day3["client_id"] != day1["client_id"]:
+        raise AssertionError(
+            "Expected same client_id and account_ids on day3: "
+            f"day1={_account_ids(day1)} day3={_account_ids(day3)}"
+        )
+    if _expected_view_keys(day3) == _expected_view_keys(day2):
+        raise AssertionError("Day3 holdings keys must differ from day2")
+    await _assert_view_matches_payload(portfolio_url, day3, log=ctx.log)
+
+    # Prior days remain isolated after later loads.
+    await _assert_view_matches_payload(portfolio_url, day1, log=ctx.log)
+    await _assert_view_matches_payload(portfolio_url, day2, log=ctx.log)
+
+    await ctx.log(
+        "View three-day holding changes ok: "
+        f"{_as_of_date(day1)} keys={sorted(_expected_view_keys(day1))} "
+        f"{_as_of_date(day2)} keys={sorted(_expected_view_keys(day2))} "
+        f"{_as_of_date(day3)} keys={sorted(_expected_view_keys(day3))} "
+        f"accounts={_account_ids(day1)}"
+    )
+
+
 async def _view_multi_account_grouping(ctx: EvalCaseContext) -> None:
     """Two accounts on one client appear as separate view groups."""
     if not ctx.portfolio_database_url:
@@ -2266,6 +2381,28 @@ async def _total_value_rejected(ctx: EvalCaseContext) -> None:
         run_id=run_id,
         now=t0,
         ok_message="Total value rejected ok",
+    )
+
+
+async def _future_last_updated_dlq(ctx: EvalCaseContext) -> None:
+    """last_updated in the future → ops.feed_dlq (FUTURE_LAST_UPDATED); no portfolio write."""
+    t0 = datetime.now(UTC)
+    run_id = new_run_id()
+    future = t0 + timedelta(days=1)
+    payload = build_holding_snapshot_payload(
+        run_id=run_id,
+        holding_offsets=[0, 1],
+        now=future,
+    )
+    await _assert_poison_dlq_no_portfolio(
+        ctx,
+        case_dir="future_last_updated_dlq",
+        label="future_as_of",
+        error_code="FUTURE_LAST_UPDATED",
+        payload=payload,
+        run_id=run_id,
+        now=future,
+        ok_message="Future last_updated DLQ ok",
     )
 
 
@@ -3501,6 +3638,22 @@ GOLDEN_CASES: list[EvalCase] = [
         ),
     ),
     EvalCase(
+        case_id="view_three_day_holding_changes",
+        name="View tracks three-day holding changes",
+        description=(
+            "Same client and accounts across three as_of days with distinct holding "
+            "sets and quantities; v_client_holding matches each day (keys + qty) and "
+            "prior days stay stable after later loads."
+        ),
+        run=_view_three_day_holding_changes,
+        labels=(
+            "view",
+            "holdings",
+            "as-of",
+            "multi-account",
+        ),
+    ),
+    EvalCase(
         case_id="view_multi_account_grouping",
         name="View groups holdings by account",
         description=(
@@ -3714,6 +3867,21 @@ GOLDEN_CASES: list[EvalCase] = [
             "dlq",
             "validation",
             "balances",
+        ),
+    ),
+    EvalCase(
+        case_id="future_last_updated_dlq",
+        name="Future last_updated goes to DLQ",
+        description=(
+            "Client feed with last_updated after current UTC writes ops.feed_dlq "
+            "(FUTURE_LAST_UPDATED); only historic snapshots are accepted; no portfolio write."
+        ),
+        run=_future_last_updated_dlq,
+        section="dlq",
+        labels=(
+            "dlq",
+            "validation",
+            "as-of",
         ),
     ),
     EvalCase(

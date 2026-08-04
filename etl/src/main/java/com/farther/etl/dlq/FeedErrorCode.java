@@ -13,6 +13,8 @@ public enum FeedErrorCode {
     DATA_INTEGRITY,
     ACCOUNT_IMMUTABLE,
     PARTIAL_ACCOUNT_FEED,
+    /** Feed {@code last_updated} is after current UTC — only historic snapshots are accepted. */
+    FUTURE_LAST_UPDATED,
     TRANSIENT_EXHAUSTED,
     /** Stager unzip/checksum exhausted attempt budget (written by stager, not ETL). */
     STAGING_FAILED,

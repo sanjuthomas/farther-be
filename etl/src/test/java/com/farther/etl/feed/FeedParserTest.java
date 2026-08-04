@@ -8,6 +8,9 @@ import com.farther.etl.entity.ClientPortfolio;
 import com.farther.etl.entity.Holding;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,11 +18,13 @@ import tools.jackson.databind.json.JsonMapper;
 
 class FeedParserTest {
 
+    private static final Instant NOW = Instant.parse("2026-08-04T12:00:00Z");
+
     private FeedParser parser;
 
     @BeforeEach
     void setUp() {
-        parser = new FeedParser(JsonMapper.builder().build());
+        parser = new FeedParser(JsonMapper.builder().build(), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Test
@@ -110,6 +115,50 @@ class FeedParserTest {
                 """))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("accounts must be non-empty");
+    }
+
+    @Test
+    void rejectsFutureLastUpdated() {
+        assertThatThrownBy(
+                        () ->
+                                parse(
+                                        """
+                {
+                  "client_id": "CLT-1",
+                  "advisor_id": "ADV-1",
+                  "last_updated": "2026-08-05T00:00:00Z",
+                  "accounts": [{"account_id": "A", "status": "ACTIVE", "total_value": 0, "holdings": []}]
+                }
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("last_updated must not be in the future")
+                .hasMessageContaining("2026-08-05T00:00:00Z");
+    }
+
+    @Test
+    void acceptsLastUpdatedEqualToClockNow() throws Exception {
+        ClientPortfolio portfolio =
+                parse(
+                        """
+                {
+                  "client_id": "CLT-1",
+                  "advisor_id": "ADV-1",
+                  "last_updated": "2026-08-04T12:00:00Z",
+                  "accounts": [
+                    {
+                      "account_id": "ACC-1",
+                      "account_type": "INDIVIDUAL",
+                      "custodian": "Apex",
+                      "opened_date": "2023-03-15",
+                      "status": "ACTIVE",
+                      "total_value": 0.00,
+                      "holdings": []
+                    }
+                  ]
+                }
+                """);
+
+        assertThat(portfolio.getLastUpdated()).isEqualTo(NOW);
     }
 
     @Test

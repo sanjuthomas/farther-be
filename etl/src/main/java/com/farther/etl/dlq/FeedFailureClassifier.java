@@ -71,6 +71,7 @@ public final class FeedFailureClassifier {
         String message = t.getMessage() == null ? "" : t.getMessage().toLowerCase();
         return message.contains("total_value mismatch")
                 || message.contains("unknown account status")
+                || message.contains("must not be in the future")
                 || message.contains("is required");
     }
 
@@ -115,6 +116,9 @@ public final class FeedFailureClassifier {
         }
         if (message.contains("Unknown account status")) {
             return FeedErrorCode.UNKNOWN_STATUS;
+        }
+        if (message.contains("must not be in the future")) {
+            return FeedErrorCode.FUTURE_LAST_UPDATED;
         }
         if (message.contains("is required") || message.contains("must be non-empty")) {
             return FeedErrorCode.MISSING_FIELD;
