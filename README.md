@@ -10,15 +10,18 @@ Conceptual scale-out variants (not what compose runs today): **[architecture/](a
 
 ```mermaid
 flowchart LR
-  Zip[Feed zip] --> Ingest[Ingest]
-  Ingest --> Stager[Stager]
-  Stager --> Outbox[Outbox]
+  Zip[Feed zip] --> Landing[Landing]
+  Landing --> Ingest[Ingest]
+  Ingest -->|ACCEPTED event| Event[Webhook event]
+  Event -->|claim| Stager[Stager]
+  Landing -->|read zip| Stager
+  Stager -->|unzip| Outbox[Outbox]
   Outbox --> ETL[ETL]
   ETL --> Book[Portfolio book]
   Book --> Read[Portfolio UI]
 ```
 
-Zip lands → ingest accepts the webhook → stager extracts client JSON into an outbox → ETL loads a versioned portfolio book → Portfolio UI reads it.
+Zip lands in the landing zone → ingest verifies the zip and records an accepted webhook event (it does not call stager) → stager claims the event, reads the zip from landing, and writes outbox rows → ETL loads a versioned portfolio book → Portfolio UI reads it.
 
 Detailed diagram (ports, volumes, tables): **[architecture/data-flow.md](architecture/data-flow.md)**.
 
