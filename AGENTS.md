@@ -25,11 +25,12 @@ Architecture and design rationale: **[architecture/DESIGN_DECISIONS.md](architec
 | `etl` | Spring Boot 4.1.0 + Lombok | `8086–8089` (×4) | Polls outbox (`SKIP LOCKED` batch 50, lease 60s), parses staging JSON, versioned write to `portfolio.*` (load + `processed_at` one TX) |
 | Observability Mesh | Collector / Prometheus / Grafana / SLO catalog | `4317–4318`, `8889`, `9092`, `3000`, `9090`, `9097`, `5434` | Metrics scrape + OpenSLO E2E SLO (see [observability/README.md](observability/README.md)) |
 
-Bring everything up with:
+Bring everything up with (scaled workers; clean DB via tmpfs + `down -v`):
 
 ```bash
 mkdir -p .farther-feed/landing .farther-feed/staging
-docker compose up --build
+docker compose down -v
+docker compose up --build --scale stager=2 --scale etl=4
 ```
 
 ## Auth model

@@ -9,6 +9,8 @@ One Postgres 16 database **`farther`** (host port **5433**) holds two schemas:
 
 Credentials: `farther` / `farther`.
 
+Local compose keeps Postgres on **tmpfs** (no named data volume), so `docker compose down` / recreate re-runs [`init/`](init/) and you always get a clean schema. Prefer `docker compose down -v` before `up` so any older named volumes from prior setups are removed too.
+
 Connect:
 
 ```bash
@@ -22,8 +24,8 @@ psql postgresql://farther:farther@localhost:5433/farther -c '\dt ops.*'
 
 Schema DDL is **CREATE-only** under [`init/`](init/). There is no `migrations/` ALTER trail. One script drops both schemas and recreates them.
 
-- First boot: Docker entrypoint runs `init/` once on an empty data volume.
-- Schema change: edit [`01_schema.sql`](init/01_schema.sql), then re-apply (destructive — wipes portfolio + ops data):
+- First boot / every fresh container: Docker entrypoint runs `init/` on empty data (compose uses tmpfs for local Postgres).
+- Schema change while the DB is already up: edit [`01_schema.sql`](init/01_schema.sql), then re-apply (destructive — wipes portfolio + ops data):
 
 ```bash
 docker compose exec -T postgres psql -U farther -d farther -v ON_ERROR_STOP=1 \

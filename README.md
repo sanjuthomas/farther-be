@@ -24,12 +24,21 @@ Detailed diagram (ports, volumes, tables): **[architecture/data-flow.md](archite
 
 ## Quick start
 
+Requires **Docker Desktop** (or Engine + Compose). Copy and paste:
+
 ```bash
+cd /tmp
+rm -rf farther-be
+git clone https://github.com/sanjuthomas/farther-be.git
+cd farther-be
 mkdir -p .farther-feed/landing .farther-feed/staging
-docker compose up --build
-# Scaled workers (default in compose deploy / typical local):
-#   docker compose up --build --scale stager=2 --scale etl=4
+docker compose down -v
+docker compose up --build --scale stager=2 --scale etl=4
 ```
+
+`down -v` clears leftover containers/volumes; Postgres data is ephemeral (tmpfs), so each start re-applies `postgres/init` for a clean `portfolio` + `ops` schema. Feed dirs are under `./.farther-feed/` (override with `FEED_LANDING_HOST_PATH` / `FEED_STAGING_HOST_PATH`).
+
+When healthy, open **http://localhost:8081** (login `admin` / `admin`).
 
 | URL / host | Service | User interface |
 |---|---|---|
@@ -42,7 +51,7 @@ docker compose up --build
 | http://localhost:8086–8089/actuator/health | etl (×4) | No |
 | `localhost:5433` | Postgres (`farther`: portfolio + ops) | No — CLI: `farther` / `farther` |
 
-Bind mounts: host `./.farther-feed/landing` and `./.farther-feed/staging` (relative to the compose file / repo root). Override with `FEED_LANDING_HOST_PATH` / `FEED_STAGING_HOST_PATH`.
+Bind mounts: host `./.farther-feed/landing` and `./.farther-feed/staging` (relative to the compose file / repo root). Override with `FEED_LANDING_HOST_PATH` / `FEED_STAGING_HOST_PATH`. Postgres is tmpfs-backed for a clean schema on every fresh start.
 
 ## Deep dive
 
