@@ -7,6 +7,9 @@
 | 3 | Is this a full (master) snapshot or a delta feed? It appears to be a full snapshot. | Treat it as the custodian’s **master opening-balance feed** (full snapshot), not a delta. | TODO |
 | 4 | What is the intended use of `market_value` and `price` in the feed? | Because this is treated as an opening-balance feed, `price` is assumed to be the **prior trading day’s closing price**. Store `market_value` and `price` as provided so we can calculate portfolio change over time. | TODO |
 | 5 | What does account status mean ("status": "ACTIVE")? Are there other statuses? | I have improvised and see the details below. | TODO |
+| 6 | How should we handle a client feed that does **not** carry an account that already exists as open (non-`CLOSED`) in our book for that feed day? | Treat the client feed as a **full snapshot of open accounts**. Omitting any such existing account → **`ops.feed_dlq`** with `PARTIAL_ACCOUNT_FEED`; do not apply a partial book. Closed accounts may be omitted. | TODO |
+| 7 | What if `last_updated` is not older than processing time (i.e. is in the future relative to current UTC)? | Reject the feed as poison → **`ops.feed_dlq`** with `FUTURE_LAST_UPDATED`. Only historic (or current) snapshots are accepted; no portfolio write. | TODO |
+| 8 | What if the client JSON content checksum shows that exact feed body was already processed? | Treat it as an **idempotent skip**, not a failure. ETL records SHA-256 in `ops.feed_payload_applied`; a duplicate marks the outbox row processed with `terminal_outcome=duplicate_payload` and **does not** write portfolio again and **does not** DLQ. | TODO |
 
 ### Operational and Verification Statuses
 | Canonical status | Maps from (examples) | Holdings |
