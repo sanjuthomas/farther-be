@@ -4,7 +4,7 @@ Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook i
 
 Design rationale (no dual writes, DLQ, versioning, fan-out, CQRS, …): **[architecture/DESIGN_DECISIONS.md](architecture/DESIGN_DECISIONS.md)**. Schema design (entities, versioning, RI, ER diagram): **[postgres/README.md](postgres/README.md)**.
 
-Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md). Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
+Conceptual scale-out variants (not what compose runs today): **[architecture/](architecture/)** — [Kafka + CDC (on-prem)](architecture/fan-out-kafka-on-prem.md), [AWS native](architecture/fan-out-aws-native.md), [multi-custodian isolation](architecture/multi-custodian-scale-out.md). Adversarial architecture review: **[architecture/adversarial-review.md](architecture/adversarial-review.md)**.
 
 ## End-to-end data flow
 

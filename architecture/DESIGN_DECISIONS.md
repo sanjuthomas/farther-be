@@ -183,7 +183,7 @@ Ops and portfolio share one database **`farther`** (schemas **`ops`** + **`portf
 - Async pipeline, idempotent upserts, failure isolation—designed for a growing client base (`assumptions.md`).
 - Documented out-of-scope extensions: materialized read refresh beyond `v_client_holding` (`AGENTS.md`). Payload SHA-256 skip (`ops.feed_payload_applied`) and DLQ ops-console repair/resubmit/requeue are **in**.
 - Outbox batch size / lease and replica counts are configuration, not code forks.
-- Conceptual next-step fan-out designs (not running in compose): [Kafka + CDC on-prem](fan-out-kafka-on-prem.md), [AWS native S3/Lambda](fan-out-aws-native.md).
+- Conceptual next-step fan-out designs (not running in compose): [Kafka + CDC on-prem](fan-out-kafka-on-prem.md), [AWS native S3/Lambda](fan-out-aws-native.md), [multi-custodian isolation](multi-custodian-scale-out.md).
 
 **“Closed for change”** here means: core contracts stay stable—checksum-before-accept, one-file-one-TX, DLQ-before-mark-processed, selective versioning—while you can add replicas, evals, and UI surfaces without rewriting the spine.
 

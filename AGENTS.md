@@ -157,7 +157,7 @@ UI: landing page has **Start integration tests**, a live log stream (SSE `/evals
 ```
 farther-be/
   AGENTS.md
-  architecture/             # DESIGN_DECISIONS, data-flow, DEMO_SCREENPLAY, Kafka/AWS fan-out, adversarial review
+  architecture/             # DESIGN_DECISIONS, data-flow, DEMO_SCREENPLAY, Kafka/AWS fan-out, multi-custodian, adversarial review
   README.md                 # overview + dataflow; links to service READMEs
   docker-compose.yml
   build-tools/              # shared Checkstyle config for Java modules
