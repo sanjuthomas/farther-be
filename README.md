@@ -1,6 +1,6 @@
 # farther-be
 
-Screencast[https://www.youtube.com/watch?v=58kJJlOUJRQ]
+Screencast: https://www.youtube.com/watch?v=58kJJlOUJRQ
 
 Wealth-management **client portfolio feed pipeline**: Keycloak-secured webhook ingest → stager (unzip + unprocessed `ops.feed_file` outbox) → ETL claims and loads into a versioned Postgres write model, plus a test harness, ops console, and portfolio read UI.
 
